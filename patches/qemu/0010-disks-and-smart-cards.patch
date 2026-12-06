@@ -1,0 +1,633 @@
+Disks and smart cards of Windows in macOS.
+
+- virtio-blk-pci works with macOS 27, which shows its disk as an internal one: a drive of the PC,
+  or an image file, given to macOS whole.
+- ccid-card-pcsc puts the card of a reader of this PC into the guest's CCID reader (usb-ccid):
+  macOS talks to the card through Windows' smart card service, so a YubiKey, a CAC or PIV card
+  works in macOS's Keychain and Safari, and in Windows' programs too.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/usb/ccid-card-pcsc.c b/hw/usb/ccid-card-pcsc.c
+new file mode 100644
+index 0000000..8a05481
+--- /dev/null
++++ b/hw/usb/ccid-card-pcsc.c
+@@ -0,0 +1,558 @@
++/*
++ * Smart card of a reader of this Windows host, in the guest's CCID reader
++ *
++ * The guest's usb-ccid reader holds the card that is in a reader of this host:
++ * a YubiKey, a CAC or PIV card, any card Windows' smart card service sees. The
++ * guest's commands (APDUs) go to the card through Windows' PC/SC (WinSCard),
++ * and its answers come back. Windows' own programs can use the card meanwhile,
++ * unless the card is the guest's alone (exclusive=on).
++ *
++ *   -device usb-ccid -device ccid-card-pcsc,reader=YubiKey
++ *
++ * reader is a reader's name as Windows lists it, or a part of it; without it,
++ * the card is the first reader's.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/error-report.h"
++#include "qemu/main-loop.h"
++#include "qemu/module.h"
++#include "qemu/thread.h"
++#include "qemu/aio-wait.h"
++#include "block/thread-pool.h"
++#include "hw/core/qdev-properties.h"
++#include "migration/vmstate.h"
++#include "ccid.h"
++#include "qom/object.h"
++
++#include <winscard.h>
++
++#define TYPE_CCID_PCSC "ccid-card-pcsc"
++OBJECT_DECLARE_SIMPLE_TYPE(PcscCard, CCID_PCSC)
++
++/* The longest answer: an extended APDU's 65536 bytes and the status */
++#define PCSC_MAX_ANSWER (65536 + 2)
++#define PCSC_MAX_ATR 36
++
++typedef LONG (WINAPI *PcscEstablishContext)(DWORD, LPCVOID, LPCVOID,
++                                             LPSCARDCONTEXT);
++typedef LONG (WINAPI *PcscReleaseContext)(SCARDCONTEXT);
++typedef LONG (WINAPI *PcscListReaders)(SCARDCONTEXT, LPCWSTR, LPWSTR,
++                                        LPDWORD);
++typedef LONG (WINAPI *PcscGetStatusChange)(SCARDCONTEXT, DWORD,
++                                            LPSCARD_READERSTATEW, DWORD);
++typedef LONG (WINAPI *PcscCancel)(SCARDCONTEXT);
++typedef LONG (WINAPI *PcscConnect)(SCARDCONTEXT, LPCWSTR, DWORD, DWORD,
++                                    LPSCARDHANDLE, LPDWORD);
++typedef LONG (WINAPI *PcscReconnect)(SCARDHANDLE, DWORD, DWORD, DWORD,
++                                      LPDWORD);
++typedef LONG (WINAPI *PcscDisconnect)(SCARDHANDLE, DWORD);
++typedef LONG (WINAPI *PcscStatus)(SCARDHANDLE, LPWSTR, LPDWORD, LPDWORD,
++                                   LPDWORD, LPBYTE, LPDWORD);
++typedef LONG (WINAPI *PcscTransmit)(SCARDHANDLE, LPCSCARD_IO_REQUEST,
++                                     LPCBYTE, DWORD, LPSCARD_IO_REQUEST,
++                                     LPBYTE, LPDWORD);
++typedef HANDLE (WINAPI *PcscAccessStartedEvent)(void);
++
++static struct {
++    PcscEstablishContext establish;
++    PcscReleaseContext release;
++    PcscListReaders list;
++    PcscGetStatusChange status_change;
++    PcscCancel cancel;
++    PcscConnect connect;
++    PcscReconnect reconnect;
++    PcscDisconnect disconnect;
++    PcscStatus status;
++    PcscTransmit transmit;
++    PcscAccessStartedEvent started_event;
++} pcsc;
++
++struct PcscCard {
++    CCIDCardState base;
++
++    /* Properties */
++    char *reader;
++    bool exclusive;
++
++    QemuThread watcher;
++    bool stopping;
++    HANDLE stop_event;          /* wakes the watcher while it waits */
++    SCARDCONTEXT watch_ctx;     /* the watcher's, which unrealize cancels */
++    SCARDCONTEXT io_ctx;        /* the card's connection's */
++    bool have_ctx;              /* guarded by lock, as watch_ctx is */
++
++    /* The card, guarded by lock; io_lock keeps one command at a time. */
++    QemuMutex lock;
++    QemuMutex io_lock;
++    SCARDHANDLE card;
++    DWORD protocol;
++    uint8_t atr[PCSC_MAX_ATR];
++    DWORD atr_len;
++    WCHAR reader_name[256];
++
++    /* What the main loop is to tell the guest's reader */
++    QEMUBH *bh;
++    bool present;               /* the watcher's view */
++    bool inserted;              /* what the guest's reader was told */
++    unsigned inflight;
++};
++
++typedef struct PcscCommand {
++    PcscCard *s;
++    uint8_t *apdu;
++    DWORD apdu_len;
++    uint8_t answer[PCSC_MAX_ANSWER];
++    DWORD answer_len;
++    LONG result;
++} PcscCommand;
++
++static bool pcsc_load(Error **errp)
++{
++    HMODULE dll;
++
++    if (pcsc.transmit) {
++        return true;
++    }
++    dll = LoadLibraryW(L"winscard.dll");
++    if (!dll) {
++        error_setg_win32(errp, GetLastError(),
++                         "ccid-card-pcsc: cannot load winscard.dll");
++        return false;
++    }
++    pcsc.establish = (PcscEstablishContext)GetProcAddress(
++        dll, "SCardEstablishContext");
++    pcsc.release = (PcscReleaseContext)GetProcAddress(dll,
++                                                      "SCardReleaseContext");
++    pcsc.list = (PcscListReaders)GetProcAddress(dll, "SCardListReadersW");
++    pcsc.status_change = (PcscGetStatusChange)GetProcAddress(
++        dll, "SCardGetStatusChangeW");
++    pcsc.cancel = (PcscCancel)GetProcAddress(dll, "SCardCancel");
++    pcsc.connect = (PcscConnect)GetProcAddress(dll, "SCardConnectW");
++    pcsc.reconnect = (PcscReconnect)GetProcAddress(dll, "SCardReconnect");
++    pcsc.disconnect = (PcscDisconnect)GetProcAddress(dll, "SCardDisconnect");
++    pcsc.status = (PcscStatus)GetProcAddress(dll, "SCardStatusW");
++    pcsc.transmit = (PcscTransmit)GetProcAddress(dll, "SCardTransmit");
++    pcsc.started_event = (PcscAccessStartedEvent)GetProcAddress(
++        dll, "SCardAccessStartedEvent");
++    if (!pcsc.establish || !pcsc.release || !pcsc.list ||
++        !pcsc.status_change || !pcsc.cancel || !pcsc.connect ||
++        !pcsc.reconnect || !pcsc.disconnect || !pcsc.status ||
++        !pcsc.transmit || !pcsc.started_event) {
++        pcsc.transmit = NULL;
++        error_setg(errp, "ccid-card-pcsc: winscard.dll lacks a function");
++        return false;
++    }
++    return true;
++}
++
++/* The reader this card follows, of the readers Windows has now */
++static bool pcsc_pick_reader(PcscCard *s, WCHAR *out, size_t cap)
++{
++    WCHAR *names = NULL, *name;
++    DWORD len = 0;
++    WCHAR *wanted = NULL;
++    bool found = false;
++
++    if (pcsc.list(s->watch_ctx, NULL, NULL, &len) != SCARD_S_SUCCESS ||
++        !len) {
++        return false;
++    }
++    names = g_new0(WCHAR, len + 1);
++    if (pcsc.list(s->watch_ctx, NULL, names, &len) != SCARD_S_SUCCESS) {
++        g_free(names);
++        return false;
++    }
++    if (s->reader && *s->reader) {
++        int n = MultiByteToWideChar(CP_UTF8, 0, s->reader, -1, NULL, 0);
++        wanted = g_new0(WCHAR, n + 1);
++        MultiByteToWideChar(CP_UTF8, 0, s->reader, -1, wanted, n);
++        CharUpperW(wanted);
++    }
++    /* The exact name first, then a name that has the property in it */
++    for (int pass = 0; pass < 2 && !found; pass++) {
++        for (name = names; *name && !found; name += wcslen(name) + 1) {
++            bool match;
++            if (!wanted) {
++                match = true;
++            } else {
++                WCHAR *upper = g_new0(WCHAR, wcslen(name) + 1);
++                wcscpy(upper, name);
++                CharUpperW(upper);
++                match = pass == 0 ? !wcscmp(upper, wanted) :
++                                    wcsstr(upper, wanted) != NULL;
++                g_free(upper);
++            }
++            if (match && wcslen(name) < cap) {
++                wcscpy(out, name);
++                found = true;
++            }
++        }
++    }
++    g_free(wanted);
++    g_free(names);
++    return found;
++}
++
++static void pcsc_bh(void *opaque)
++{
++    PcscCard *s = opaque;
++    bool present;
++
++    qemu_mutex_lock(&s->lock);
++    present = s->present;
++    qemu_mutex_unlock(&s->lock);
++    if (present && !s->inserted) {
++        s->inserted = true;
++        ccid_card_card_inserted(&s->base);
++    } else if (!present && s->inserted) {
++        s->inserted = false;
++        ccid_card_card_removed(&s->base);
++    }
++}
++
++/* Connects to the card in the reader; the watcher calls it with no lock. */
++static void pcsc_attach(PcscCard *s)
++{
++    SCARDHANDLE card;
++    DWORD protocol, state, atr_len = PCSC_MAX_ATR, name_len = 0;
++    uint8_t atr[PCSC_MAX_ATR];
++    LONG r;
++
++    r = pcsc.connect(s->io_ctx, s->reader_name,
++                     s->exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED,
++                     SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1, &card, &protocol);
++    if (r != SCARD_S_SUCCESS) {
++        warn_report("ccid-card-pcsc: cannot connect to the card in '%ls' "
++                    "(0x%08lx)", s->reader_name, (unsigned long)r);
++        return;
++    }
++    r = pcsc.status(card, NULL, &name_len, &state, &protocol, atr, &atr_len);
++    if (r != SCARD_S_SUCCESS || !atr_len) {
++        warn_report("ccid-card-pcsc: cannot read the card's ATR (0x%08lx)",
++                    (unsigned long)r);
++        pcsc.disconnect(card, SCARD_LEAVE_CARD);
++        return;
++    }
++    qemu_mutex_lock(&s->io_lock);
++    qemu_mutex_lock(&s->lock);
++    s->card = card;
++    s->protocol = protocol;
++    memcpy(s->atr, atr, atr_len);
++    s->atr_len = atr_len;
++    s->present = true;
++    qemu_mutex_unlock(&s->lock);
++    qemu_mutex_unlock(&s->io_lock);
++    info_report("ccid-card-pcsc: the card in '%ls' is in the guest's reader",
++                s->reader_name);
++    qemu_bh_schedule(s->bh);
++}
++
++static void pcsc_detach(PcscCard *s)
++{
++    SCARDHANDLE card;
++
++    qemu_mutex_lock(&s->io_lock);
++    qemu_mutex_lock(&s->lock);
++    card = s->card;
++    s->card = 0;
++    s->present = false;
++    qemu_mutex_unlock(&s->lock);
++    if (card) {
++        pcsc.disconnect(card, SCARD_LEAVE_CARD);
++    }
++    qemu_mutex_unlock(&s->io_lock);
++    qemu_bh_schedule(s->bh);
++}
++
++/*
++ * Makes the watcher's and the card's PC/SC contexts. Windows runs its smart
++ * card service while a reader is plugged in: until then, this waits for it.
++ */
++static bool pcsc_contexts(PcscCard *s)
++{
++    HANDLE wait[2] = { pcsc.started_event(), s->stop_event };
++    SCARDCONTEXT watch, io;
++
++    while (!qatomic_read(&s->stopping)) {
++        if (pcsc.establish(SCARD_SCOPE_USER, NULL, NULL, &watch) ==
++            SCARD_S_SUCCESS) {
++            if (pcsc.establish(SCARD_SCOPE_USER, NULL, NULL, &io) ==
++                SCARD_S_SUCCESS) {
++                qemu_mutex_lock(&s->lock);
++                s->watch_ctx = watch;
++                s->io_ctx = io;
++                s->have_ctx = true;
++                qemu_mutex_unlock(&s->lock);
++                return true;
++            }
++            pcsc.release(watch);
++        }
++        WaitForMultipleObjects(wait[0] ? 2 : 1, wait[0] ? wait : wait + 1,
++                               FALSE, 2000);
++    }
++    return false;
++}
++
++static void pcsc_release_contexts(PcscCard *s)
++{
++    qemu_mutex_lock(&s->lock);
++    s->have_ctx = false;
++    qemu_mutex_unlock(&s->lock);
++    pcsc.release(s->io_ctx);
++    pcsc.release(s->watch_ctx);
++}
++
++/* Whether @r means the smart card service has stopped */
++static bool pcsc_service_gone(LONG r)
++{
++    return r == SCARD_E_NO_SERVICE || r == SCARD_E_SERVICE_STOPPED ||
++           r == SCARD_E_INVALID_HANDLE;
++}
++
++/* Follows the reader: a card that comes is the guest's, one that goes not. */
++static void *pcsc_watch(void *opaque)
++{
++    PcscCard *s = opaque;
++    SCARD_READERSTATEW state[1];
++
++    while (!qatomic_read(&s->stopping)) {
++        WCHAR name[256];
++        LONG r = SCARD_S_SUCCESS;
++
++        if (!pcsc_contexts(s)) {
++            break;
++        }
++        while (!qatomic_read(&s->stopping) && !pcsc_service_gone(r)) {
++            if (!pcsc_pick_reader(s, name, ARRAY_SIZE(name))) {
++                /* Until a reader comes: Windows' pseudo reader tells of it */
++                memset(state, 0, sizeof(state));
++                state[0].szReader = L"\\\\?PnP?\\Notification";
++                state[0].dwCurrentState = SCARD_STATE_UNAWARE;
++                r = pcsc.status_change(s->watch_ctx, 0, state, 1);
++                if (r == SCARD_S_SUCCESS || r == SCARD_E_TIMEOUT) {
++                    state[0].dwCurrentState = state[0].dwEventState;
++                    r = pcsc.status_change(s->watch_ctx, 5000, state, 1);
++                }
++                if (r == SCARD_E_TIMEOUT || r == SCARD_E_CANCELLED) {
++                    r = SCARD_S_SUCCESS;
++                } else if (r != SCARD_S_SUCCESS && !pcsc_service_gone(r)) {
++                    WaitForSingleObject(s->stop_event, 1000);
++                }
++                continue;
++            }
++            qemu_mutex_lock(&s->lock);
++            wcscpy(s->reader_name, name);
++            qemu_mutex_unlock(&s->lock);
++
++            memset(state, 0, sizeof(state));
++            state[0].szReader = s->reader_name;
++            state[0].dwCurrentState = SCARD_STATE_UNAWARE;
++            while (!qatomic_read(&s->stopping)) {
++                r = pcsc.status_change(s->watch_ctx, 2000, state, 1);
++                if (r == SCARD_E_TIMEOUT) {
++                    /* A card another program held when it came: try again */
++                    bool connected;
++                    qemu_mutex_lock(&s->lock);
++                    connected = s->card != 0;
++                    qemu_mutex_unlock(&s->lock);
++                    if (!connected &&
++                        (state[0].dwCurrentState & SCARD_STATE_PRESENT) &&
++                        !(state[0].dwCurrentState & SCARD_STATE_MUTE)) {
++                        pcsc_attach(s);
++                    }
++                    continue;
++                }
++                if (r != SCARD_S_SUCCESS) {
++                    break;
++                }
++                state[0].dwCurrentState = state[0].dwEventState &
++                                          ~SCARD_STATE_CHANGED;
++                if (state[0].dwEventState &
++                    (SCARD_STATE_UNKNOWN | SCARD_STATE_UNAVAILABLE |
++                     SCARD_STATE_IGNORE)) {
++                    break; /* the reader went away */
++                }
++                if ((state[0].dwEventState & SCARD_STATE_PRESENT) &&
++                    !(state[0].dwEventState & SCARD_STATE_MUTE)) {
++                    bool connected;
++                    qemu_mutex_lock(&s->lock);
++                    connected = s->card != 0;
++                    qemu_mutex_unlock(&s->lock);
++                    if (!connected) {
++                        pcsc_attach(s);
++                    }
++                } else if (state[0].dwEventState & SCARD_STATE_EMPTY) {
++                    pcsc_detach(s);
++                }
++            }
++            pcsc_detach(s);
++            if (r == SCARD_E_CANCELLED) {
++                r = SCARD_S_SUCCESS;
++            }
++        }
++        pcsc_detach(s);
++        pcsc_release_contexts(s);
++    }
++    return NULL;
++}
++
++static int pcsc_transmit_worker(void *opaque)
++{
++    PcscCommand *cmd = opaque;
++    PcscCard *s = cmd->s;
++    SCARD_IO_REQUEST pci;
++    SCARDHANDLE card;
++    DWORD protocol;
++
++    qemu_mutex_lock(&s->io_lock);
++    qemu_mutex_lock(&s->lock);
++    card = s->card;
++    protocol = s->protocol;
++    qemu_mutex_unlock(&s->lock);
++    cmd->result = SCARD_W_REMOVED_CARD;
++    for (int attempt = 0; card && attempt < 2; attempt++) {
++        pci.dwProtocol = protocol;
++        pci.cbPciLength = sizeof(pci);
++        cmd->answer_len = sizeof(cmd->answer);
++        cmd->result = pcsc.transmit(card, &pci, cmd->apdu, cmd->apdu_len,
++                                    NULL, cmd->answer, &cmd->answer_len);
++        if (cmd->result != SCARD_W_RESET_CARD) {
++            break;
++        }
++        /* Another program reset the card: the guest's session goes on. */
++        if (pcsc.reconnect(card, s->exclusive ? SCARD_SHARE_EXCLUSIVE :
++                           SCARD_SHARE_SHARED,
++                           SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
++                           SCARD_LEAVE_CARD, &protocol) != SCARD_S_SUCCESS) {
++            break;
++        }
++        qemu_mutex_lock(&s->lock);
++        s->protocol = protocol;
++        qemu_mutex_unlock(&s->lock);
++    }
++    qemu_mutex_unlock(&s->io_lock);
++    return 0;
++}
++
++static void pcsc_transmit_done(void *opaque, int ret)
++{
++    PcscCommand *cmd = opaque;
++    PcscCard *s = cmd->s;
++
++    if (cmd->result == SCARD_S_SUCCESS && cmd->answer_len >= 2) {
++        ccid_card_send_apdu_to_guest(&s->base, cmd->answer, cmd->answer_len);
++    } else {
++        ccid_card_card_error(&s->base, (uint64_t)(uint32_t)cmd->result);
++    }
++    g_free(cmd->apdu);
++    g_free(cmd);
++    s->inflight--;
++}
++
++static void pcsc_apdu_from_guest(CCIDCardState *base, const uint8_t *apdu,
++                                 uint32_t len)
++{
++    PcscCard *s = CCID_PCSC(base);
++    PcscCommand *cmd = g_new0(PcscCommand, 1);
++
++    cmd->s = s;
++    cmd->apdu = g_memdup2(apdu, len);
++    cmd->apdu_len = len;
++    s->inflight++;
++    thread_pool_submit_aio(pcsc_transmit_worker, cmd, pcsc_transmit_done, cmd);
++}
++
++static const uint8_t *pcsc_get_atr(CCIDCardState *base, uint32_t *len)
++{
++    PcscCard *s = CCID_PCSC(base);
++    static uint8_t atr[PCSC_MAX_ATR];
++
++    qemu_mutex_lock(&s->lock);
++    memcpy(atr, s->atr, s->atr_len);
++    *len = s->atr_len;
++    qemu_mutex_unlock(&s->lock);
++    return atr;
++}
++
++static void pcsc_realize(CCIDCardState *base, Error **errp)
++{
++    PcscCard *s = CCID_PCSC(base);
++
++    if (!pcsc_load(errp)) {
++        return;
++    }
++    s->stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
++    if (!s->stop_event) {
++        error_setg_win32(errp, GetLastError(), "ccid-card-pcsc: no event");
++        return;
++    }
++    qemu_mutex_init(&s->lock);
++    qemu_mutex_init(&s->io_lock);
++    s->bh = qemu_bh_new(pcsc_bh, s);
++    qemu_thread_create(&s->watcher, "ccid-card-pcsc", pcsc_watch, s,
++                       QEMU_THREAD_JOINABLE);
++}
++
++static void pcsc_unrealize(CCIDCardState *base)
++{
++    PcscCard *s = CCID_PCSC(base);
++
++    qatomic_set(&s->stopping, true);
++    SetEvent(s->stop_event);
++    qemu_mutex_lock(&s->lock);
++    if (s->have_ctx) {
++        pcsc.cancel(s->watch_ctx);
++    }
++    qemu_mutex_unlock(&s->lock);
++    qemu_thread_join(&s->watcher);
++    AIO_WAIT_WHILE(NULL, s->inflight > 0);
++    qemu_bh_delete(s->bh);
++    CloseHandle(s->stop_event);
++    qemu_mutex_destroy(&s->io_lock);
++    qemu_mutex_destroy(&s->lock);
++}
++
++static const VMStateDescription pcsc_vmstate = {
++    .name = "ccid-card-pcsc",
++    .unmigratable = 1,
++};
++
++static const Property pcsc_properties[] = {
++    DEFINE_PROP_STRING("reader", PcscCard, reader),
++    DEFINE_PROP_BOOL("exclusive", PcscCard, exclusive, false),
++};
++
++static void pcsc_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    CCIDCardClass *cc = CCID_CARD_CLASS(klass);
++
++    cc->realize = pcsc_realize;
++    cc->unrealize = pcsc_unrealize;
++    cc->get_atr = pcsc_get_atr;
++    cc->apdu_from_guest = pcsc_apdu_from_guest;
++    set_bit(DEVICE_CATEGORY_INPUT, dc->categories);
++    dc->desc = "smart card of a reader of this Windows host";
++    dc->vmsd = &pcsc_vmstate;
++    device_class_set_props(dc, pcsc_properties);
++}
++
++static const TypeInfo pcsc_card_info = {
++    .name          = TYPE_CCID_PCSC,
++    .parent        = TYPE_CCID_CARD,
++    .instance_size = sizeof(PcscCard),
++    .class_init    = pcsc_class_init,
++};
++
++static void pcsc_register_types(void)
++{
++    type_register_static(&pcsc_card_info);
++}
++
++type_init(pcsc_register_types)
+diff --git a/hw/usb/meson.build b/hw/usb/meson.build
+index 35c3837..3473ec5 100644
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -53,6 +53,9 @@ endif
+ 
+ # smartcard
+ system_ss.add(when: 'CONFIG_USB_SMARTCARD', if_true: files('dev-smartcard-reader.c'))
++if host_os == 'windows'
++  system_ss.add(when: 'CONFIG_USB_SMARTCARD', if_true: files('ccid-card-pcsc.c'))
++endif
+ 
+ if cacard.found()
+   usbsmartcard_ss = ss.source_set()
+diff --git a/hw/virtio/virtio-blk-pci.c b/hw/virtio/virtio-blk-pci.c
+index 3eecc23..a7b1bd8 100644
+--- a/hw/virtio/virtio-blk-pci.c
++++ b/hw/virtio/virtio-blk-pci.c
+@@ -36,6 +36,7 @@ DECLARE_INSTANCE_CHECKER(VirtIOBlkPCI, VIRTIO_BLK_PCI,
+ struct VirtIOBlkPCI {
+     VirtIOPCIProxy parent_obj;
+     VirtIOBlock vdev;
++    bool ascending_capabilities;
+ };
+ 
+ static const Property virtio_blk_pci_properties[] = {
+@@ -44,6 +45,8 @@ static const Property virtio_blk_pci_properties[] = {
+                     VIRTIO_PCI_FLAG_USE_IOEVENTFD_BIT, true),
+     DEFINE_PROP_UINT32("vectors", VirtIOPCIProxy, nvectors,
+                        DEV_NVECTORS_UNSPECIFIED),
++    DEFINE_PROP_BOOL("x-ascending-capabilities", VirtIOBlkPCI,
++                     ascending_capabilities, false),
+ };
+ 
+ static void virtio_blk_pci_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
+@@ -60,7 +63,10 @@ static void virtio_blk_pci_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
+         vpci_dev->nvectors = conf->num_queues + 1;
+     }
+ 
+-    qdev_realize(vdev, BUS(&vpci_dev->bus), errp);
++    if (qdev_realize(vdev, BUS(&vpci_dev->bus), errp) &&
++        dev->ascending_capabilities) {
++        virtio_pci_ascending_capabilities(vpci_dev);
++    }
+ }
+ 
+ static void virtio_blk_pci_class_init(ObjectClass *klass, const void *data)
+diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
+index f75a141..cfeb2a8 100644
+--- a/hw/vmapple/vmapple.c
++++ b/hw/vmapple/vmapple.c
+@@ -805,6 +805,7 @@ static GlobalProperty vmapple_compat_defaults[] = {
+     { "virtio-sound-pci", "x-ascending-capabilities", "on" },
+     { "virtio-serial-pci-base", "x-ascending-capabilities", "on" },
+     { "virtio-fs-local-pci-base", "x-ascending-capabilities", "on" },
++    { "virtio-blk-pci-base", "x-ascending-capabilities", "on" },
+     /*
+      * macOS's virtio driver takes a queue's memory from anywhere in a 4 KiB
+      * page, and rounds the address of the used ring in it down to a page. The

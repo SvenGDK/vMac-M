@@ -1,0 +1,13 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>vmacmsrvctl</AssemblyName>
+    <RootNamespace>VMacM.Vmacmsrvctl</RootNamespace>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\VMacM.Core\VMacM.Core.csproj" />
+    <Reference Include="System.ServiceProcess" />
+  </ItemGroup>
+</Project>

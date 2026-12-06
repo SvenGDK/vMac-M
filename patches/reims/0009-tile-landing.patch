@@ -1,0 +1,127 @@
+Tiles of a picture land where macOS asks.
+
+macOS decodes an image stored as a grid of tiles, such as a HEIC photo, one tile at a time (a
+VTTileDecompressionSession, CMPhoto's). Each tile's `dtil` names where the tile lands in the output
+buffer, `,opb`, and the buffer, `,uui`. The host read `,obp` and `,uiu`, found neither, and landed
+every tile at the buffer's first column and row: the image showed one tile in its top left corner
+and the zeros of its new buffer everywhere else, which YCbCr shows green, as in the preview of
+System Settings' Appearance pane. The host now reads the keys as macOS sends them, and names the
+buffer in the tile's `TDem` by `,uui`, as in a frame's.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder.rs b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+index c5657d6..4c6c96f 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder.rs
+@@ -52,10 +52,10 @@
+ //!   it), so a session's tiles land only in the format `TDrs` names, laid out as the guest lent
+ //!   each buffer.
+ //!   `dtil` decodes one tile's sample (`,sbf`, in fragments as `dfrm`'s) into the one surface it
+-//!   lends: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,obp` in it
+-//!   ([`TileRegion`]). The host emits the tile (`TDem`: its `,til`, status, info flags and the
+-//!   buffer's `,uiu`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which says noErr, and lets
+-//!   go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has none left to finish.
++//!   lends: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,opb` in it
++//!   ([`TileRegion`]), the buffer named by its `,uui`. The host emits the tile (`TDem`: its
++//!   `,til`, status, info flags and the buffer's `,uui`, waiting [`EMIT_REPLY_WAIT`]) before
++//!   the reply, which says noErr, and lets go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has none left to finish.
+ //! - **The rest**: `dsup` lists `UsingHardwareAcceleratedVideoDecoder` (true, read-only),
+ //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
+ //!   `Paravirtualized` is the guest's own, and a `dset` of it gets no reply; `dcan` answers
+@@ -184,9 +184,9 @@ pub struct TileRegion {
+     pub width: u32,
+     /// The rows that land (`,tcd`).
+     pub height: u32,
+-    /// The output buffer's column they land at (`,obp`).
++    /// The output buffer's column they land at (`,opb`).
+     pub x: u32,
+-    /// The output buffer's row they land at (`,obp`).
++    /// The output buffer's row they land at (`,opb`).
+     pub y: u32,
+ }
+ 
+@@ -742,7 +742,7 @@ impl Worker {
+         let size = (message.i32_pair(names::TILE_SOURCE_SIZE, ValueType::Size)?)
+             .ok_or(WireError::Malformed("no tile size"))?;
+         let at = (message.i32_pair(names::TILE_OUTPUT_POINT, ValueType::Point)?).unwrap_or((0, 0));
+-        let buffer = message.uuid(names::TILE_BUFFER_UUID)?;
++        let buffer = message.uuid(names::PIXEL_BUFFER_UUID)?;
+         let serialization = message
+             .sample_buffer(names::SAMPLE_BUFFER)?
+             .ok_or(WireError::Malformed("no sample buffer"))?;
+@@ -799,7 +799,7 @@ impl Worker {
+             message.s32(names::ERROR, status);
+             message.u32(names::INFO_FLAGS, 0);
+             if let Some(uuid) = buffer {
+-                message.uuid(names::TILE_BUFFER_UUID, uuid);
++                message.uuid(names::PIXEL_BUFFER_UUID, uuid);
+             }
+         });
+         if let Ok(reply) = sent {
+@@ -1120,7 +1120,7 @@ fn pixel_format(stream: &Stream, full_range: bool) -> Option<PixelFormat> {
+     )
+ }
+ 
+-/// A `dtil`'s region from its `,tco`, `,tcd` and `,obp`: `None` for a negative or empty one, one
++/// A `dtil`'s region from its `,tco`, `,tcd` and `,opb`: `None` for a negative or empty one, one
+ /// from an odd column or row of the picture, or one off [`TILE_PIXEL_ALIGNMENT`] in its output. Its
+ /// width and height may be odd, as an image's last column and row of tiles' are.
+ fn tile_region(origin: (i32, i32), size: (i32, i32), at: (i32, i32)) -> Option<TileRegion> {
+diff --git a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+index e7403ee..96cee3c 100644
+--- a/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
++++ b/crates/reims-vgpu-video/src/paravirt/decoder/tests.rs
+@@ -360,7 +360,7 @@ impl Guest {
+                 m.s64(names::TILE, tile);
+                 m.i32_pair(names::TILE_SOURCE_ORIGIN, ValueType::Point, origin);
+                 m.i32_pair(names::TILE_SOURCE_SIZE, ValueType::Size, size);
+-                m.uuid(names::TILE_BUFFER_UUID, buffer);
++                m.uuid(names::PIXEL_BUFFER_UUID, buffer);
+                 m.i32_pair(names::TILE_OUTPUT_POINT, ValueType::Point, at);
+                 m.u32(names::DECODE_FLAGS, 1);
+                 m.sample_buffer_with_limit(names::SAMPLE_BUFFER, usize::MAX, sample);
+@@ -377,7 +377,7 @@ impl Guest {
+         assert_eq!(message.s64(names::TILE).unwrap(), Some(tile));
+         assert_eq!(status_of(&emitted), Some(status));
+         assert_eq!(info_of(&emitted), Some(0));
+-        assert_eq!(message.uuid(names::TILE_BUFFER_UUID).unwrap(), Some(buffer));
++        assert_eq!(message.uuid(names::PIXEL_BUFFER_UUID).unwrap(), Some(buffer));
+         self.answer(&tdem, 0, None);
+         let (header, reply) = self.next_of(b"dtil");
+         assert_eq!(header.reply_id, 200 + tile as u64);
+@@ -1360,6 +1360,16 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go()
+     assert!(guest.quiet());
+ }
+ 
++/// The keys of a `dtil` as macOS's VideoToolbox spells them, read from a guest's own (a HEIC
++/// grid's second tile: `,opb` held (512, 0)): the tile's landing point `,opb` and its buffer
++/// `,uui`. Spelled otherwise, each tile landed at the buffer's first column and row, and the rest
++/// of the picture kept the buffer's zeros, which YCbCr shows green
++#[test]
++fn a_tile_message_s_keys_are_spelled_as_macos_sends_them() {
++    assert_eq!(names::TILE_OUTPUT_POINT, FourCc::new(*b",opb"));
++    assert_eq!(names::PIXEL_BUFFER_UUID, FourCc::new(*b",uui"));
++}
++
+ #[test]
+ fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
+     let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+diff --git a/crates/reims-vgpu-video/src/paravirt/names.rs b/crates/reims-vgpu-video/src/paravirt/names.rs
+index e4c3a79..912318c 100644
+--- a/crates/reims-vgpu-video/src/paravirt/names.rs
++++ b/crates/reims-vgpu-video/src/paravirt/names.rs
+@@ -90,10 +90,9 @@ pub(crate) const TILE: FourCc = FourCc::new(*b",til");
+ pub(crate) const TILE_SOURCE_ORIGIN: FourCc = FourCc::new(*b",tco");
+ /// `,tcd`: the columns and rows of the tile's picture that land, `=32s`.
+ pub(crate) const TILE_SOURCE_SIZE: FourCc = FourCc::new(*b",tcd");
+-/// `,obp`: where in the output buffer they land, `=32p`.
+-pub(crate) const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",obp");
+-/// `,uiu`: a tile's output buffer's UUID, `=uui`.
+-pub(crate) const TILE_BUFFER_UUID: FourCc = FourCc::new(*b",uiu");
++/// `,opb`: where in the output buffer they land, `=32p`; a tile's output buffer is named by
++/// its [`PIXEL_BUFFER_UUID`], in its `dtil` and its `TDem`.
++pub(crate) const TILE_OUTPUT_POINT: FourCc = FourCc::new(*b",opb");
+ /// `,cba`: a tile session's output buffer attributes, `=pls`.
+ pub(crate) const TILE_BUFFER_ATTRIBUTES: FourCc = FourCc::new(*b",cba");
+ /// `,trd`: a tile session's tile requirements, `=pls`.

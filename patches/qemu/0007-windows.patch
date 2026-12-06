@@ -1,0 +1,636 @@
+Windows.
+
+- Each virtual processor has a core of its own, the fast cores first.
+- Timers end on time instead of up to 2 ms late.
+- Windows neither slows QEMU down to save power nor makes it wait for other programs.
+- Sound starts without a pause in macOS.
+- The microphone can be switched on, off or changed while macOS runs. Before, recording stopped for good and
+  filled the log.
+- Closing a network connection works in a build with link-time optimization too.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/audio/dsound_template.h b/audio/dsound_template.h
+index bb552ef..9ef9001 100644
+--- a/audio/dsound_template.h
++++ b/audio/dsound_template.h
+@@ -143,6 +143,9 @@ static void dsound_fini_out (HWVoiceOut *hw)
+ #endif
+ 
+     if (ds->FIELD) {
++#ifndef DSBTYPE_IN
++        dsound_started_out(ds, true);
++#endif
+         hr = glue(IFACE, _Stop)(ds->FIELD);
+         if (FAILED(hr)) {
+             dsound_logerr(hr, "Could not stop " NAME);
+diff --git a/audio/dsoundaudio.c b/audio/dsoundaudio.c
+index 6177145..4734414 100644
+--- a/audio/dsoundaudio.c
++++ b/audio/dsoundaudio.c
+@@ -94,12 +94,25 @@ typedef struct {
+     uint32_t gaps;
+     /* The trim of the voice's rate. */
+     DSoundTrim trim;
++    /* The thread that starts the voice, whether it is done, and the result. */
++    bool starting;
++    bool started;
++    HRESULT start_hr;
++    QemuThread starter;
+ } DSoundVoiceOut;
+ 
++/*
++ * Windows ends a capture buffer for good when its device goes away, such as a
++ * headset that is switched off.  The voice has no buffer then: the guest gets
++ * silence at the pace of a recording, until there is a device again.
++ */
+ typedef struct {
+     HWVoiceIn hw;
+     LPDIRECTSOUNDCAPTUREBUFFER dsound_capture_buffer;
+     bool first_time;
++    /* The pace of the silence, and when to look for a device again. */
++    RateCtl silence;
++    int64_t retry_ns;
+ } DSoundVoiceIn;
+ 
+ static const char *dserror(HRESULT hr)
+@@ -291,6 +304,49 @@ static int dsound_restore_out (LPDIRECTSOUNDBUFFER dsb, AudioDsound *s)
+     return 0;
+ }
+ 
++static void *dsound_start_out_thread(void *opaque)
++{
++    DSoundVoiceOut *ds = opaque;
++    HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++
++    ds->start_hr = IDirectSoundBuffer_Play(ds->dsound_buffer, 0, 0,
++                                           DSBPLAY_LOOPING);
++    if (SUCCEEDED(com)) {
++        CoUninitialize();
++    }
++    qatomic_store_release(&ds->started, true);
++    return NULL;
++}
++
++/*
++ * Have the voice play. Windows takes some 50 ms to wake a device that was idle,
++ * so a thread of its own waits for it, and the guest runs on: what it plays
++ * meanwhile is played from then on.
++ */
++static void dsound_start_out(DSoundVoiceOut *ds)
++{
++    ds->starting = true;
++    ds->started = false;
++    qemu_thread_create(&ds->starter, "dsound-start", dsound_start_out_thread,
++                       ds, QEMU_THREAD_JOINABLE);
++}
++
++/* Whether the voice isn't just being started. With @wait, wait for that. */
++static bool dsound_started_out(DSoundVoiceOut *ds, bool wait)
++{
++    if (ds->starting) {
++        if (!wait && !qatomic_load_acquire(&ds->started)) {
++            return false;
++        }
++        qemu_thread_join(&ds->starter);
++        ds->starting = false;
++        if (FAILED(ds->start_hr)) {
++            dsound_logerr(ds->start_hr, "Could not start playing buffer");
++        }
++    }
++    return true;
++}
++
+ #include "dsound_template.h"
+ #define DSBTYPE_IN
+ #include "dsound_template.h"
+@@ -378,6 +434,7 @@ static void dsound_enable_out(HWVoiceOut *hw, bool enable)
+         error_report("dsound: Attempt to control voice without a buffer");
+         return;
+     }
++    dsound_started_out(ds, true);
+ 
+     if (enable) {
+         if (dsound_get_status_out(dsb, &status, s)) {
+@@ -392,12 +449,7 @@ static void dsound_enable_out(HWVoiceOut *hw, bool enable)
+         dsound_clear_sample(hw, dsb, s);
+         /* The next read of the cursors places the write position. */
+         ds->first_time = true;
+-
+-        hr = IDirectSoundBuffer_Play(dsb, 0, 0, DSBPLAY_LOOPING);
+-        if (FAILED(hr)) {
+-            dsound_logerr(hr, "Could not start playing buffer");
+-            return;
+-        }
++        dsound_start_out(ds);
+     } else {
+         if (dsound_get_status_out(dsb, &status, s)) {
+             return;
+@@ -482,6 +534,9 @@ static size_t dsound_buffer_get_free(HWVoiceOut *hw)
+     HRESULT hr;
+     DWORD ppos, wpos;
+ 
++    if (!dsound_started_out(ds, false)) {
++        return 0;
++    }
+     hr = IDirectSoundBuffer_GetCurrentPosition(dsb, &ppos, &wpos);
+     if (FAILED(hr)) {
+         dsound_logerr(hr, "Could not get playback buffer position");
+@@ -551,6 +606,11 @@ static void *dsound_get_buffer_out(HWVoiceOut *hw, size_t *size)
+     int err;
+     void *ret;
+ 
++    if (!dsound_started_out(ds, false)) {
++        *size = 0;
++        return NULL;
++    }
++
+     /* Never over audio not yet played. */
+     req_size = MIN(*size, hw->size_emul - hw->pos_emul);
+     req_size = MIN(req_size, hw->size_emul - ds->filled);
+@@ -590,6 +650,84 @@ static size_t dsound_put_buffer_out(HWVoiceOut *hw, void *buf, size_t len)
+     return len;
+ }
+ 
++/* Have recordings come from the device that is Windows' default now, if any. */
++static bool dsound_find_capture(AudioDsound *s)
++{
++    if (s->dsound_capture) {
++        IDirectSoundCapture_Release(s->dsound_capture);
++        s->dsound_capture = NULL;
++    }
++    /* A guest's device may start a voice from any thread. */
++    CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    if (FAILED(CoCreateInstance(&CLSID_DirectSoundCapture, NULL, CLSCTX_ALL,
++                                &IID_IDirectSoundCapture,
++                                (void **)&s->dsound_capture))) {
++        s->dsound_capture = NULL;
++    } else if (FAILED(IDirectSoundCapture_Initialize(s->dsound_capture,
++                                                     NULL))) {
++        IDirectSoundCapture_Release(s->dsound_capture);
++        s->dsound_capture = NULL;
++    }
++    return s->dsound_capture;
++}
++
++static int dsound_open_in(HWVoiceIn *hw, struct audsettings *as)
++{
++    if (dsound_find_capture(AUDIO_DSOUND(hw->s)) &&
++        dsound_init_in(hw, as) == 0) {
++        return 0;
++    }
++    audio_pcm_init_info(&hw->info, as);
++    hw->samples = audio_buffer_frames(hw->s->dev->u.dsound.in, as, 92880);
++    hw->size_emul = hw->samples * hw->info.bytes_per_frame;
++    return 0;
++}
++
++static void dsound_lose_in(DSoundVoiceIn *ds)
++{
++    IDirectSoundCaptureBuffer_Release(ds->dsound_capture_buffer);
++    ds->dsound_capture_buffer = NULL;
++    audio_rate_start(&ds->silence);
++}
++
++/* For a voice that records without a device.  Whether it has one now. */
++static bool dsound_reopen_in(HWVoiceIn *hw)
++{
++    DSoundVoiceIn *ds = (DSoundVoiceIn *)hw;
++    AudioDsound *s = AUDIO_DSOUND(hw->s);
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++    struct audsettings as = {
++        .freq = hw->info.freq,
++        .nchannels = hw->info.nchannels,
++        .fmt = hw->info.af,
++    };
++    WAVEFORMATEX wfx;
++    DSCBUFFERDESC bd = {
++        .dwSize = sizeof(bd),
++        .dwBufferBytes = hw->size_emul,
++        .lpwfxFormat = &wfx,
++    };
++
++    if (now < ds->retry_ns) {
++        return false;
++    }
++    ds->retry_ns = now + 2 * NANOSECONDS_PER_SECOND;
++    if (!dsound_find_capture(s) || waveformat_from_audio_settings(&wfx, &as) ||
++        FAILED(IDirectSoundCapture_CreateCaptureBuffer(
++                   s->dsound_capture, &bd, &ds->dsound_capture_buffer, NULL))) {
++        ds->dsound_capture_buffer = NULL;
++        return false;
++    }
++    if (FAILED(IDirectSoundCaptureBuffer_Start(ds->dsound_capture_buffer,
++                                               DSCBSTART_LOOPING))) {
++        IDirectSoundCaptureBuffer_Release(ds->dsound_capture_buffer);
++        ds->dsound_capture_buffer = NULL;
++        return false;
++    }
++    ds->first_time = true;
++    return true;
++}
++
+ static void dsound_enable_in(HWVoiceIn *hw, bool enable)
+ {
+     HRESULT hr;
+@@ -598,7 +736,7 @@ static void dsound_enable_in(HWVoiceIn *hw, bool enable)
+     LPDIRECTSOUNDCAPTUREBUFFER dscb = ds->dsound_capture_buffer;
+ 
+     if (!dscb) {
+-        error_report("dsound: Attempt to control capture voice without a buffer");
++        audio_rate_start(&ds->silence);
+         return;
+     }
+ 
+@@ -641,16 +779,28 @@ static void *dsound_get_buffer_in(HWVoiceIn *hw, size_t *size)
+     DSoundVoiceIn *ds = (DSoundVoiceIn *) hw;
+     LPDIRECTSOUNDCAPTUREBUFFER dscb = ds->dsound_capture_buffer;
+     HRESULT hr;
++    static const uint8_t silence[4096];
+     DWORD rpos, act_size;
+     size_t req_size;
+     int err;
+     void *ret;
+ 
+-    hr = IDirectSoundCaptureBuffer_GetCurrentPosition(dscb, NULL, &rpos);
+-    if (FAILED(hr)) {
+-        dsound_logerr(hr, "Could not get capture buffer position");
+-        *size = 0;
+-        return NULL;
++    if (!dscb && dsound_reopen_in(hw)) {
++        dscb = ds->dsound_capture_buffer;
++    }
++    if (dscb) {
++        hr = IDirectSoundCaptureBuffer_GetCurrentPosition(dscb, NULL, &rpos);
++        if (FAILED(hr)) {
++            dsound_logerr(hr, "Could not get capture buffer position");
++            dsound_lose_in(ds);
++            dscb = NULL;
++        }
++    }
++    if (!dscb) {
++        req_size = QEMU_ALIGN_DOWN(sizeof(silence), hw->info.bytes_per_frame);
++        *size = audio_rate_get_bytes(&ds->silence, &hw->info,
++                                     MIN(*size, req_size));
++        return (void *)silence;
+     }
+ 
+     if (ds->first_time) {
+@@ -682,8 +832,12 @@ static void dsound_put_buffer_in(HWVoiceIn *hw, void *buf, size_t len)
+ {
+     DSoundVoiceIn *ds = (DSoundVoiceIn *) hw;
+     LPDIRECTSOUNDCAPTUREBUFFER dscb = ds->dsound_capture_buffer;
+-    int err = dsound_unlock_in(dscb, buf, NULL, len, 0);
++    int err;
+ 
++    if (!dscb) {
++        return;
++    }
++    err = dsound_unlock_in(dscb, buf, NULL, len, 0);
+     if (err) {
+         error_report("dsound: Failed to unlock buffer");
+         return;
+@@ -761,32 +915,6 @@ audio_dsound_realize(AudioBackend *abe, Audiodev *dev, Error **errp)
+         return false;
+     }
+ 
+-    /*
+-     * Capture is optional: a host with no recording device (no microphone)
+-     * still plays sound. Without the capture object, an input voice fails to
+-     * initialize (dsound_init_in).
+-     */
+-    hr = CoCreateInstance (
+-        &CLSID_DirectSoundCapture,
+-        NULL,
+-        CLSCTX_ALL,
+-        &IID_IDirectSoundCapture,
+-        (void **) &s->dsound_capture
+-        );
+-    if (FAILED (hr)) {
+-        dsound_logerr(hr, "Could not create DirectSoundCapture instance, "
+-                      "no recording");
+-        s->dsound_capture = NULL;
+-    } else {
+-        hr = IDirectSoundCapture_Initialize (s->dsound_capture, NULL);
+-        if (FAILED(hr)) {
+-            dsound_logerr(hr, "Could not initialize DirectSoundCapture, "
+-                          "no recording");
+-            IDirectSoundCapture_Release (s->dsound_capture);
+-            s->dsound_capture = NULL;
+-        }
+-    }
+-
+     hr = IDirectSound_SetCooperativeLevel (
+         s->dsound,
+         GetDesktopWindow(),
+@@ -821,7 +949,7 @@ static void audio_dsound_class_init(ObjectClass *klass, const void *data)
+     k->put_buffer_out = dsound_put_buffer_out;
+     k->enable_out = dsound_enable_out;
+ 
+-    k->init_in = dsound_init_in;
++    k->init_in = dsound_open_in;
+     k->fini_in = dsound_fini_in;
+     k->read = audio_generic_read;
+     k->get_buffer_in = dsound_get_buffer_in;
+diff --git a/include/system/os-win32.h b/include/system/os-win32.h
+index c2d16b2..0828334 100644
+--- a/include/system/os-win32.h
++++ b/include/system/os-win32.h
+@@ -104,6 +104,17 @@ static inline void os_set_proc_name(const char *dummy) {}
+ void os_set_line_buffering(void);
+ void os_setup_early_signal_handling(void);
+ 
++/*
++ * Have the calling thread run on a core that no other thread has which called
++ * this, in this or in another process: one of the fastest, as long as there are
++ * any.  Where there is none left, Windows goes on choosing for it.
++ *
++ * Windows parks most cores of a PC with little to do.  The threads it wakes then
++ * wait for each other on the few that are left, for up to 20 ms, until it finds
++ * that more are needed.  A thread that can run on one alone makes it wake that.
++ */
++void os_run_on_own_core(void);
++
+ int getpagesize(void);
+ 
+ #if !defined(EPROTONOSUPPORT)
+@@ -265,10 +276,6 @@ ssize_t qemu_recv_wrap(int sockfd, void *buf, size_t len, int flags);
+ ssize_t qemu_recvfrom_wrap(int sockfd, void *buf, size_t len, int flags,
+                            struct sockaddr *addr, socklen_t *addrlen);
+ 
+-EXCEPTION_DISPOSITION
+-win32_close_exception_handler(struct _EXCEPTION_RECORD*, void*,
+-                              struct _CONTEXT*, void*);
+-
+ void *qemu_win32_map_alloc(size_t size, HANDLE *h, Error **errp);
+ void *qemu_win32_ram_alloc(size_t size, uint64_t *align, HANDLE *h,
+                            Error **errp);
+diff --git a/os-win32.c b/os-win32.c
+index c1bff80..f215c4a 100644
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -40,6 +40,128 @@ static BOOL WINAPI qemu_ctrl_handler(DWORD type)
+     return TRUE;
+ }
+ 
++/*
++ * Windows takes a program without a window, or whose window is behind others,
++ * for one to save power on: it runs it on the processor's efficient cores and
++ * lets its timers be late.  The guest may be at work all the same.
++ */
++static void os_disable_power_throttling(void)
++{
++    PROCESS_POWER_THROTTLING_STATE state = {
++        .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
++        .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
++                       PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
++    };
++
++    if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
++                               &state, sizeof(state))) {
++        /* Windows 10 knows no late timers. */
++        state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
++        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
++                              &state, sizeof(state));
++    }
++}
++
++/*
++ * At the usual priority, a thread that is woken for a timer or a device now and
++ * then runs only 10 to 30 ms later, even where most processors are idle, and
++ * the guest then misses a frame or a moment of sound.  That doesn't happen in
++ * the high class, the main loop's thread coming first in it.
++ */
++static void os_raise_priority(void)
++{
++    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++}
++
++/* Have the calling thread run on @core alone, if no other thread has it. */
++static bool os_take_core(const SYSTEM_CPU_SET_INFORMATION *core)
++{
++    /* The thread that has the core's mutex has it until it ends. */
++    g_autofree char *name = g_strdup_printf("Local\\qemu-core-%lu",
++                                            (long)core->CpuSet.Id);
++    HANDLE mutex = CreateMutexA(NULL, FALSE, name);
++    DWORD got = mutex ? WaitForSingleObject(mutex, 0) : WAIT_FAILED;
++
++    if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) {
++        GROUP_AFFINITY affinity = {
++            .Group = core->CpuSet.Group,
++            .Mask = (KAFFINITY)1 << core->CpuSet.LogicalProcessorIndex,
++        };
++
++        if (SetThreadGroupAffinity(GetCurrentThread(), &affinity, NULL)) {
++            return true;
++        }
++        ReleaseMutex(mutex);
++    }
++    if (mutex) {
++        CloseHandle(mutex);
++    }
++    return false;
++}
++
++void os_run_on_own_core(void)
++{
++    BOOL (WINAPI *get_sets)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE,
++                            ULONG);
++    g_autofree SYSTEM_CPU_SET_INFORMATION **cores = NULL;
++    g_autofree char *info = NULL;
++    SYSTEM_CPU_SET_INFORMATION *set;
++    unsigned n = 0, n_all = 0;
++    BYTE fastest = 0, slowest = UCHAR_MAX;
++    ULONG len = 0;
++
++    get_sets = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"),
++                                      "GetSystemCpuSetInformation");
++    if (!get_sets) {
++        return;
++    }
++    get_sets(NULL, 0, &len, GetCurrentProcess(), 0);
++    info = g_malloc(len + 1);
++    if (len == 0 ||
++        !get_sets((void *)info, len, &len, GetCurrentProcess(), 0)) {
++        return;
++    }
++
++    /*
++     * One logical processor of each core: the last, as Windows handles most
++     * interrupts on the first of all.
++     */
++    cores = g_new(SYSTEM_CPU_SET_INFORMATION *, len / sizeof(*set) + 1);
++    for (ULONG i = 0; i < len; i += set->Size) {
++        set = (void *)(info + i);
++        n_all++;
++        fastest = MAX(fastest, set->CpuSet.EfficiencyClass);
++        slowest = MIN(slowest, set->CpuSet.EfficiencyClass);
++        if (n && cores[n - 1]->CpuSet.Group == set->CpuSet.Group &&
++            cores[n - 1]->CpuSet.CoreIndex == set->CpuSet.CoreIndex) {
++            n--;
++        }
++        cores[n++] = set;
++    }
++    if (n == n_all && fastest == slowest) {
++        /* Leave some to everything else. */
++        return;
++    }
++
++    /*
++     * The fastest cores first.  Of the others, four next to each other share a
++     * cache, as a rule: take one of each four before the next of them.
++     */
++    for (unsigned pass = 0; pass <= 4; pass++) {
++        unsigned n_slow = 0;
++
++        for (unsigned i = 0; i < n; i++) {
++            bool fast = cores[i]->CpuSet.EfficiencyClass == fastest;
++
++            if (pass == (fast ? 0 : 1 + n_slow++ % 4) &&
++                os_take_core(cores[i])) {
++                return;
++            }
++        }
++    }
++}
++
+ static TIMECAPS mm_tc;
+ 
+ static void os_undo_timer_resolution(void)
+@@ -53,6 +175,8 @@ void os_setup_early_signal_handling(void)
+     timeGetDevCaps(&mm_tc, sizeof(mm_tc));
+     timeBeginPeriod(mm_tc.wPeriodMin);
+     atexit(os_undo_timer_resolution);
++    os_disable_power_throttling();
++    os_raise_priority();
+ }
+ 
+ void os_set_line_buffering(void)
+diff --git a/util/main-loop.c b/util/main-loop.c
+index e59af0e..157ab7f 100644
+--- a/util/main-loop.c
++++ b/util/main-loop.c
+@@ -494,10 +494,30 @@ static void pollfds_poll(GArray *pollfds, int nfds, fd_set *rfds,
+     }
+ }
+ 
++/*
++ * A timer that ends a wait on time.  The waits themselves count in ms, and end
++ * with a tick of Windows' clock, so that the guest's timers would be 1 or 2 ms
++ * late.  NULL where there is none: before Windows 10.
++ */
++static HANDLE os_wait_timer(void)
++{
++    static HANDLE timer;
++    static bool tried;
++
++    if (!tried) {
++        tried = true;
++        timer = CreateWaitableTimerExW(NULL, NULL,
++                                       CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                       TIMER_ALL_ACCESS);
++    }
++    return timer;
++}
++
+ static int os_host_main_loop_wait(int64_t timeout)
+ {
+     GMainContext *context = g_main_context_default();
+     GPollFD poll_fds[1024 * 2]; /* this is probably overkill */
++    HANDLE timer;
+     int select_ret = 0;
+     int g_poll_ret, ret, i, n_poll_fds;
+     PollingEntry *pe;
+@@ -552,11 +572,27 @@ static int os_host_main_loop_wait(int64_t timeout)
+ 
+     poll_timeout_ns = qemu_soonest_timeout(poll_timeout_ns, timeout);
+ 
++    /* The timer is the last thing to wait for, and the only one unnamed. */
++    i = n_poll_fds + w->num;
++    if (poll_timeout_ns > 0 && poll_timeout_ns < 100 * SCALE_MS &&
++        i < ARRAY_SIZE(poll_fds) && (timer = os_wait_timer())) {
++        LARGE_INTEGER due = { .QuadPart = -DIV_ROUND_UP(poll_timeout_ns, 100) };
++
++        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
++            poll_fds[i] = (GPollFD) {
++                .fd = (DWORD_PTR)timer,
++                .events = G_IO_IN,
++            };
++            i++;
++            poll_timeout_ns = -1;
++        }
++    }
++
+     bql_unlock();
+ 
+     replay_mutex_unlock();
+ 
+-    g_poll_ret = qemu_poll_ns(poll_fds, n_poll_fds + w->num, poll_timeout_ns);
++    g_poll_ret = qemu_poll_ns(poll_fds, i, poll_timeout_ns);
+ 
+     replay_mutex_lock();
+ 
+diff --git a/util/oslib-win32.c b/util/oslib-win32.c
+index 21999c7..2979927 100644
+--- a/util/oslib-win32.c
++++ b/util/oslib-win32.c
+@@ -503,12 +503,17 @@ int qemu_bind_wrap(int sockfd, const struct sockaddr *addr,
+     return ret;
+ }
+ 
+-QEMU_USED EXCEPTION_DISPOSITION
+-win32_close_exception_handler(struct _EXCEPTION_RECORD *exception_record,
+-                              void *registration, struct _CONTEXT *context,
+-                              void *dispatcher)
++#ifndef STATUS_HANDLE_NOT_CLOSABLE
++#define STATUS_HANDLE_NOT_CLOSABLE ((DWORD)0xc0000235)
++#endif
++
++static LONG CALLBACK win32_not_closable(EXCEPTION_POINTERS *info)
+ {
+-    return EXCEPTION_EXECUTE_HANDLER;
++    /* Windows raises it for a handle that is protected, under a debugger. */
++    if (info->ExceptionRecord->ExceptionCode == STATUS_HANDLE_NOT_CLOSABLE) {
++        return EXCEPTION_CONTINUE_EXECUTION;
++    }
++    return EXCEPTION_CONTINUE_SEARCH;
+ }
+ 
+ #undef close
+@@ -516,6 +521,8 @@ int qemu_close_socket_osfhandle(int fd)
+ {
+     SOCKET s = _get_osfhandle(fd);
+     DWORD flags = 0;
++    void *handler;
++    int ret;
+ 
+     /*
+      * If we were to just call _close on the descriptor, it would close the
+@@ -536,16 +543,17 @@ int qemu_close_socket_osfhandle(int fd)
+         return -1;
+     }
+ 
+-    __try1(win32_close_exception_handler) {
+-        /*
+-         * close() returns EBADF since we PROTECT_FROM_CLOSE the underlying
+-         * handle, but the FD is actually freed
+-         */
+-        if (close(fd) < 0 && errno != EBADF) {
+-            return -1;
+-        }
++    /*
++     * close() returns EBADF since we PROTECT_FROM_CLOSE the underlying
++     * handle, but the FD is actually freed
++     */
++    handler = AddVectoredExceptionHandler(1, win32_not_closable);
++    ret = close(fd);
++    if (handler) {
++        RemoveVectoredExceptionHandler(handler);
+     }
+-    __except1 {
++    if (ret < 0 && errno != EBADF) {
++        return -1;
+     }
+ 
+     if (!SetHandleInformation((HANDLE)s, flags, flags)) {

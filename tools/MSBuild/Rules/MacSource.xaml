@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- A source file: Swift, Objective-C, C, C++, a header or a Metal shader, which Xcode builds. -->
+<Rule Name="MacSource" DisplayName="General" PageTemplate="generic" Description="Source files of the Mac"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFile" HasConfigurationCondition="False" ItemType="MacSource" />
+  </Rule.DataSource>
+  <Rule.Categories>
+    <Category Name="Advanced" DisplayName="Advanced" />
+    <Category Name="Misc" DisplayName="Misc" />
+  </Rule.Categories>
+  <DynamicEnumProperty Name="{}{ItemType}" DisplayName="Build Action" Category="Advanced"
+                       Description="How Visual Studio treats the file. Xcode's targets decide what it builds." EnumProvider="ItemTypes" />
+  <StringProperty Name="Identity" Visible="False" ReadOnly="True" Category="Misc">
+    <StringProperty.DataSource>
+      <DataSource Persistence="Intrinsic" ItemType="MacSource" PersistedName="Identity" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="FullPath" DisplayName="Full Path" ReadOnly="True" Category="Misc" Description="Location of the file.">
+    <StringProperty.DataSource>
+      <DataSource Persistence="Intrinsic" ItemType="MacSource" PersistedName="FullPath" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="FileNameAndExtension" DisplayName="File Name" ReadOnly="True" Category="Misc" Description="Name of the file.">
+    <StringProperty.DataSource>
+      <DataSource Persistence="Intrinsic" ItemType="MacSource" PersistedName="FileNameAndExtension" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="URL" ReadOnly="True" Visible="False">
+    <StringProperty.DataSource>
+      <DataSource Persistence="Intrinsic" ItemType="MacSource" PersistedName="FullPath" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="Extension" ReadOnly="True" Visible="False">
+    <StringProperty.DataSource>
+      <DataSource Persistence="Intrinsic" ItemType="MacSource" PersistedName="Extension" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <BoolProperty Name="Visible" Visible="False" />
+  <StringProperty Name="DependentUpon" Visible="False" />
+  <StringProperty Name="Link" Visible="False" />
+</Rule>

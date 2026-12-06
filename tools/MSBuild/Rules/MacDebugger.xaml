@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- vMac-M's debugger: Xcode's LLDB in macOS, for this Mac, a simulated device or a connected one. -->
+<Rule Name="VMacMDebugger" DisplayName="Mac (vMac-M)" PageTemplate="debugger" Description="Runs what the project builds in macOS, under Xcode's debugger"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.DataSource>
+    <DataSource Persistence="UserFile" />
+  </Rule.DataSource>
+  <StringProperty Name="MacDebugArguments" DisplayName="Arguments"
+                  Description="The program's arguments, as a shell would split them." />
+  <StringProperty Name="MacDebugEnvironment" DisplayName="Environment"
+                  Description="Environment variables for the program: NAME=VALUE, one per line or separated by semicolons." />
+  <StringProperty Name="MacDebugWorkingDirectory" DisplayName="Working folder"
+                  Description="The folder the program runs in, a folder of Windows in the project. Empty: the project's folder in macOS." />
+  <BoolProperty Name="MacDebugStopOnEntry" DisplayName="Stop at the start" Description="The debugger stops before the program's first instruction." />
+</Rule>

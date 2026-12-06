@@ -1,0 +1,159 @@
+The window of a VM that vMac-M starts.
+
+- REIMS_VGPU_TITLE names the window, as the taskbar shows it: "macOS" rather than "Reims vGPU".
+- REIMS_VGPU_ICON, an .ico file, is the window's icon in the taskbar.
+- vMac-M's window message "vMac-M.Window" hides the window from the screen while macOS draws on in
+  it (wParam 1), and shows it again (wParam 0). vMac-M then shows macOS's windows one by one, each
+  in a window of its own on Windows' desktop (Coherence).
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index 06c4de1..b654d74 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -65,12 +65,18 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+ pub const TITLE: &str = "Reims vGPU";
+ 
+ /// The title of the window of the display on `port`: [`TITLE`], then " (port N)" for a port N
+-/// other than 0. The display's name is not in it.
++/// other than 0. The display's name is not in it. `REIMS_VGPU_TITLE` names the VM instead, as its
++/// taskbar button shows it: the title is that name, then " (display N)" for the N-th display past
++/// the first.
+ pub fn title(port: u64) -> String {
+-    if port == 0 {
+-        TITLE.to_owned()
+-    } else {
+-        format!("{TITLE} (port {port})")
++    let name = std::env::var("REIMS_VGPU_TITLE")
++        .ok()
++        .filter(|name| !name.trim().is_empty());
++    match (name, port) {
++        (Some(name), 0) => name,
++        (Some(name), port) => format!("{name} (display {})", port + 1),
++        (None, 0) => TITLE.to_owned(),
++        (None, port) => format!("{TITLE} (port {port})"),
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+index ef701e6..d3e7ff1 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+@@ -4,14 +4,24 @@
+ //! leaves to Windows' own yes (read from SDL 3.4.18's code, `WIN_WindowProc`), and Windows then ends
+ //! the process, the VM with it. A window that holds the shutdown ([`hold`]) says no in its place, so
+ //! Windows tells the person that macOS is running, and goes on only if they shut down anyway.
++//!
++//! The same window procedure takes vMac-M's message ("vMac-M.Window"): with wParam 1 the window
++//! leaves the screen, the taskbar's previews and Alt+Tab while macOS draws on in it, as DWM's
++//! cloak keeps it composed; vMac-M then shows macOS's windows one by one, each a thumbnail of a part
++//! of it (Coherence). wParam 0 brings the window back. `REIMS_VGPU_ICON`, an .ico file, is the
++//! window's icon in the taskbar.
+ 
+-use std::sync::atomic::{AtomicIsize, Ordering};
++use std::ffi::c_void;
++use std::os::windows::ffi::OsStrExt;
++use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+ 
+ use sdl3_sys::everything::SDL_Window;
+ use windows_sys::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, WPARAM};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+-    CallWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, SetWindowLongPtrW, WM_QUERYENDSESSION,
+-    WNDPROC,
++    CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, GetSystemMetrics,
++    GetWindowLongPtrW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW,
++    MSGFLT_ALLOW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
++    SendMessageW, SetWindowLongPtrW, WM_QUERYENDSESSION, WM_SETICON, WNDPROC,
+ };
+ use windows_sys::core::{BOOL, PCWSTR, w};
+ 
+@@ -20,6 +30,17 @@ unsafe extern "system" {
+     fn ShutdownBlockReasonCreate(hwnd: HWND, reason: PCWSTR) -> BOOL;
+ }
+ 
++#[link(name = "dwmapi")]
++unsafe extern "system" {
++    fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const c_void, size: u32) -> i32;
++}
++
++/// DWMWINDOWATTRIBUTE's DWMWA_CLOAK
++const DWMWA_CLOAK: u32 = 13;
++
++/// vMac-M's message to the window (the module doc), once registered
++static VMAC_MESSAGE: AtomicU32 = AtomicU32::new(0);
++
+ /// What Windows tells the person who shuts it down or signs out while the VM runs.
+ const REASON: PCWSTR = w!("macOS is running. Shut it down first, or it loses what isn't saved.");
+ 
+@@ -41,9 +62,49 @@ pub(super) unsafe fn hold(window: *mut SDL_Window) {
+     // SAFETY: the window's handle, on the thread that made it and takes its messages, so none comes
+     // between; the procedure passes every message on to the one it replaces.
+     unsafe {
++        let message = RegisterWindowMessageW(w!("vMac-M.Window"));
++        VMAC_MESSAGE.store(message, Ordering::Relaxed);
+         SDL_PROC.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Ordering::Relaxed);
+         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as usize as isize);
+         ShutdownBlockReasonCreate(hwnd, REASON);
++        if message != 0 {
++            // vMac-M may run at another integrity level than QEMU.
++            ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, std::ptr::null_mut());
++        }
++        set_icon(hwnd);
++    }
++}
++
++/// Gives the window the icon `REIMS_VGPU_ICON` names (the module doc), where it names one.
++///
++/// # Safety
++///
++/// On the UI thread, which made `hwnd`.
++unsafe fn set_icon(hwnd: HWND) {
++    let Some(path) = std::env::var_os("REIMS_VGPU_ICON").filter(|p| !p.is_empty()) else {
++        return;
++    };
++    let path: Vec<u16> = path.encode_wide().chain(Some(0)).collect();
++    for (kind, width, height) in [
++        (ICON_BIG, SM_CXICON, SM_CYICON),
++        (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
++    ] {
++        // SAFETY: a NUL-terminated path; the icon lives as long as the process, as the window's.
++        unsafe {
++            let icon = LoadImageW(
++                std::ptr::null_mut(),
++                path.as_ptr(),
++                IMAGE_ICON,
++                GetSystemMetrics(width),
++                GetSystemMetrics(height),
++                LR_LOADFROMFILE,
++            );
++            if icon.is_null() {
++                log::warn!(target: "reims_vgpu_window", "REIMS_VGPU_ICON: Windows cannot load it");
++                return;
++            }
++            SendMessageW(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM);
++        }
+     }
+ }
+ 
+@@ -58,6 +119,20 @@ unsafe extern "system" fn window_proc(
+     if message == WM_QUERYENDSESSION {
+         return FALSE as LRESULT;
+     }
++    let vmac = VMAC_MESSAGE.load(Ordering::Relaxed);
++    if vmac != 0 && message == vmac {
++        let cloak = BOOL::from(wparam != 0);
++        // SAFETY: the window's own handle, with an attribute of a BOOL's size.
++        let result = unsafe {
++            DwmSetWindowAttribute(
++                hwnd,
++                DWMWA_CLOAK,
++                (&raw const cloak).cast(),
++                size_of::<BOOL>() as u32,
++            )
++        };
++        return LRESULT::from(result >= 0);
++    }
+     // SAFETY: SDL's procedure, which [`hold`] read before it set this one, or none, which is an
+     // empty WNDPROC; the message is the window's own.
+     unsafe {

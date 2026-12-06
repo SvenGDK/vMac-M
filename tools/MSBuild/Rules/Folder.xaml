@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Rule Name="Folder" DisplayName="General" PageTemplate="generic" Description="Folder properties"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFileFolderItems" HasConfigurationCondition="False" ItemType="Folder" />
+  </Rule.DataSource>
+  <StringProperty Name="Identity" Visible="False" ReadOnly="True" Category="Misc" />
+  <StringProperty Name="FullPath" DisplayName="Full Path" ReadOnly="True" Category="Misc" Description="Location of the folder." />
+  <StringProperty Name="FolderName" DisplayName="Folder Name" ReadOnly="True" Category="Misc" Description="Name of the folder." />
+</Rule>

@@ -1,0 +1,234 @@
+Mouse movements.
+
+macOS gets the next movement once it has followed the one before. Fast mice report up to 1000 a
+second, which piled up until the pointer was seconds behind.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index d358f54..adff962 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -187,6 +187,22 @@ OBJECT_DECLARE_SIMPLE_TYPE(ReimsGraphicsPCIState, REIMS_GRAPHICS_PCI)
+  */
+ #define REIMS_GRAPHICS_PCI_READ_LATE_MS 3000
+ 
++/*
++ * A mouse reports up to a thousand moves a second, and macOS takes milliseconds
++ * for each on an emulated processor: they would pile up in the guest, and its
++ * pointer, with all it clicks, would be seconds behind.
++ *
++ * So the guest gets a move no sooner than the display's next refresh, and only
++ * while its cursor is no more than a move behind: macOS may move it for one only
++ * with the next.  Moves that wait are one, to where the pointer is by now.  Where
++ * the cursor doesn't follow, the next goes out all the same, after a time that is
++ * short where the guest hides it, and so reports no moves of it.
++ */
++#define REIMS_GRAPHICS_PCI_MOVES 2
++#define REIMS_GRAPHICS_PCI_MOVE_MS 16
++#define REIMS_GRAPHICS_PCI_MOVE_HIDDEN_MS 33
++#define REIMS_GRAPHICS_PCI_MOVE_LATE_MS 250
++
+ typedef struct ReimsGraphicsEvent ReimsGraphicsEvent;
+ typedef struct ReimsGraphicsPoolAsk ReimsGraphicsPoolAsk;
+ 
+@@ -261,6 +277,12 @@ struct ReimsGraphicsPCIState {
+ 
+     /* Mutable state (BQL protected) */
+     uint32_t input_buttons; /* RVG_WINDOW_BUTTON_* bits the guest was sent */
++    /* where it was sent the pointer, the last first */
++    RvgDisplayCoord input_at[REIMS_GRAPHICS_PCI_MOVES];
++    unsigned input_ahead;   /* how many of them its cursor has not reached */
++    int64_t input_sent;     /* when it was sent the last, in ms */
++    ReimsGraphicsEvent *move; /* the pointer's move that waits, or NULL */
++    QEMUTimer *move_timer;    /* sends it */
+     int irqfd_virq;         /* the vector's MSI route while MSI-X is enabled */
+     bool irqfd_unmasked;    /* the irqfd is the route's */
+     /* Atomic, set under the BQL: whether a raise writes the irqfd. */
+@@ -621,6 +643,91 @@ static void reims_graphics_input_pointer(ReimsGraphicsPCIState *s,
+                               event->pointer.buttons);
+     s->input_buttons = event->pointer.buttons;
+     qemu_input_event_sync();
++
++    /* A click where the pointer is moves no cursor. */
++    if (event->pointer.x != s->input_at[0].x ||
++        event->pointer.y != s->input_at[0].y) {
++        for (unsigned i = REIMS_GRAPHICS_PCI_MOVES - 1; i > 0; i--) {
++            s->input_at[i] = s->input_at[i - 1];
++        }
++        s->input_at[0].x = event->pointer.x;
++        s->input_at[0].y = event->pointer.y;
++        s->input_ahead = MIN(s->input_ahead + 1, REIMS_GRAPHICS_PCI_MOVES);
++    }
++    s->input_sent = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++    timer_del(s->move_timer);
++    g_clear_pointer(&s->move, reims_graphics_event_free);
++}
++
++/* Send the move that waits, if there is one. */
++static void reims_graphics_move_send(void *opaque)
++{
++    ReimsGraphicsPCIState *s = opaque;
++    ReimsGraphicsEvent *event = g_steal_pointer(&s->move);
++
++    if (event) {
++        ReimsGraphicsHead *head = &s->heads[event->head];
++
++        if (head->con) {
++            reims_graphics_input_pointer(s, head->con, event);
++        }
++        reims_graphics_event_free(event);
++    }
++}
++
++/* When the guest may get the next move (REIMS_GRAPHICS_PCI_MOVE_MS). */
++static int64_t reims_graphics_move_due(ReimsGraphicsPCIState *s, uint32_t head)
++{
++    int64_t wait = REIMS_GRAPHICS_PCI_MOVE_MS;
++
++    if (s->input_ahead == REIMS_GRAPHICS_PCI_MOVES) {
++        wait = s->heads[head].cursor_show ? REIMS_GRAPHICS_PCI_MOVE_LATE_MS
++                                          : REIMS_GRAPHICS_PCI_MOVE_HIDDEN_MS;
++    }
++    return s->input_sent + wait;
++}
++
++/* Whether @event is a move that has to wait, which keeps it. */
++static bool reims_graphics_move_waits(ReimsGraphicsPCIState *s,
++                                      ReimsGraphicsEvent *event)
++{
++    int64_t due = reims_graphics_move_due(s, event->head);
++
++    if (event->pointer.buttons != s->input_buttons ||
++        qemu_clock_get_ms(QEMU_CLOCK_REALTIME) >= due) {
++        return false;
++    }
++    g_clear_pointer(&s->move, reims_graphics_event_free);
++    s->move = event;
++    timer_mod(s->move_timer, due);
++    return true;
++}
++
++/*
++ * The guest moved or showed its cursor: it is done with the moves until there.
++ * It rounds them to its own coordinates.  Where it has the cursor elsewhere, as
++ * with one it moves itself, it is done with the first of them.
++ */
++static void reims_graphics_move_seen(ReimsGraphicsPCIState *s,
++                                     ReimsGraphicsHead *head)
++{
++    RvgDisplayCoord at;
++    unsigned i;
++
++    if (!s->device || s->input_ahead == 0) {
++        return;
++    }
++    at = rvg_graphics_device_cursor_position_at(s->device, head->index);
++    for (i = 0; i < s->input_ahead; i++) {
++        if (ABS((int)at.x - (int)s->input_at[i].x) <= 2 &&
++            ABS((int)at.y - (int)s->input_at[i].y) <= 2) {
++            break;
++        }
++    }
++    s->input_ahead = MIN(i, s->input_ahead - 1);
++    if (s->move) {
++        timer_mod(s->move_timer, reims_graphics_move_due(s, s->move->head));
++    }
+ }
+ 
+ /*
+@@ -642,6 +749,33 @@ static void reims_graphics_input_wheel_axis(QemuConsole *con,
+     }
+ }
+ 
++/*
++ * Queue @distance, a scroll event's in 1/256 of the host's point, as 1/256
++ * pixel.
++ *
++ * On Windows the library counts 10 points a notch of the wheel, and macOS
++ * takes them as they are: it speeds up a mouse's notches, not smooth
++ * scrolling.  So a notch scrolls as many lines here as Windows is set to, 3
++ * by default, of 13 points.
++ */
++static void reims_graphics_input_scroll_axis(QemuConsole *con, InputAxis axis,
++                                             int64_t distance,
++                                             InputScrollPhase phase,
++                                             InputScrollMomentum momentum)
++{
++#ifdef _WIN32
++    UINT lines = 3;
++
++    SystemParametersInfoW(axis == INPUT_AXIS_Y ? SPI_GETWHEELSCROLLLINES :
++                                                 SPI_GETWHEELSCROLLCHARS,
++                          0, &lines, 0);
++    /* A page at a time, WHEEL_PAGESCROLL, is 30 lines */
++    distance = distance * MIN(lines, 30) * 4 / 3;
++    distance = MIN(MAX(distance, INT32_MIN), INT32_MAX);
++#endif
++    qemu_input_queue_scroll(con, axis, distance, phase, momentum);
++}
++
+ /*
+  * A scroll event: smooth scrolling where the device that takes the wheel
+  * takes it, the event's notches elsewhere, up and left above 0.
+@@ -681,11 +815,10 @@ static void reims_graphics_input_scroll(QemuConsole *con,
+     if (scroll->momentum < ARRAY_SIZE(momenta)) {
+         momentum = momenta[scroll->momentum];
+     }
+-    /* 1/256 of the host's point, as 1/256 pixel. */
+-    qemu_input_queue_scroll(con, INPUT_AXIS_Y, scroll->dy, phase,
+-                            momentum);
+-    qemu_input_queue_scroll(con, INPUT_AXIS_X, scroll->dx, phase,
+-                            momentum);
++    reims_graphics_input_scroll_axis(con, INPUT_AXIS_Y, scroll->dy, phase,
++                                     momentum);
++    reims_graphics_input_scroll_axis(con, INPUT_AXIS_X, scroll->dx, phase,
++                                     momentum);
+     qemu_input_event_sync();
+ }
+ 
+@@ -785,9 +918,14 @@ static void reims_graphics_event_bh(void *opaque)
+         }
+         switch (event->kind) {
+         case REIMS_GRAPHICS_EVENT_POINTER:
++            if (reims_graphics_move_waits(s, event)) {
++                continue;
++            }
+             reims_graphics_input_pointer(s, head->con, event);
+             break;
+         case REIMS_GRAPHICS_EVENT_SCROLL:
++            /* It is for what is under the pointer by now. */
++            reims_graphics_move_send(s);
+             reims_graphics_input_scroll(head->con, &event->scroll);
+             break;
+         case REIMS_GRAPHICS_EVENT_KEY:
+@@ -805,9 +943,11 @@ static void reims_graphics_event_bh(void *opaque)
+         case REIMS_GRAPHICS_EVENT_CURSOR_SHOW:
+             head->cursor_show = event->show;
+             reims_graphics_cursor_update(head);
++            reims_graphics_move_seen(s, head);
+             break;
+         case REIMS_GRAPHICS_EVENT_CURSOR_MOVE:
+             reims_graphics_cursor_update(head);
++            reims_graphics_move_seen(s, head);
+             break;
+         default:
+             g_assert_not_reached();
+@@ -2723,6 +2863,8 @@ static void reims_graphics_pci_realize(PCIDevice *dev, Error **errp)
+ 
+     /* The windows' input runs from here on; the callbacks need the BHs. */
+     s->event_bh = qemu_bh_new(reims_graphics_event_bh, s);
++    s->move_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
++                                 reims_graphics_move_send, s);
+     s->pool_bh = qemu_bh_new(reims_graphics_pool_bh, s);
+     status = rvg_graphics_device_create(&config, &s->device);
+     if (status != RVG_OK) {
+@@ -2849,6 +2991,8 @@ static void reims_graphics_pci_finalize(Object *obj)
+     if (s->event_bh) {
+         qemu_bh_delete(s->event_bh);
+     }
++    timer_free(s->move_timer);
++    g_clear_pointer(&s->move, reims_graphics_event_free);
+     while ((event = QSIMPLEQ_FIRST(&s->events)) != NULL) {
+         QSIMPLEQ_REMOVE_HEAD(&s->events, next);
+         reims_graphics_event_free(event);

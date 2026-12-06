@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!--
+  vMac-M's projects of the Mac (.macproj): Visual Studio's project for an Xcode project, an Xcode
+  workspace or a Swift package that builds, tests and runs in vMac-M's macOS. The project file names
+  what to build (MacProject) and imports this file and vMac-M.Mac.targets, from vMac-M's folder,
+  which Install.cmd registers for this Windows user (HKEY_CURRENT_USER\Software\vMac-M, MSBuild).
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <VMacMMSBuildDir>$(MSBuildThisFileDirectory)</VMacMMSBuildDir>
+    <VMacMCtl Condition="'$(VMacMCtl)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\vmacmctl.exe'))</VMacMCtl>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <Platform Condition="'$(Platform)' == ''">AnyCPU</Platform>
+    <!-- The configuration Xcode builds: Visual Studio's own, as Xcode's projects have Debug and Release -->
+    <MacConfiguration Condition="'$(MacConfiguration)' == ''">$(Configuration)</MacConfiguration>
+    <MacDestination Condition="'$(MacDestination)' == ''">mac</MacDestination>
+    <!-- F5 and Ctrl+F5 run through vMac-M's debugger (the extension's VMacMDebugger) -->
+    <DebuggerFlavor Condition="'$(DebuggerFlavor)' == ''">VMacMDebugger</DebuggerFlavor>
+    <!-- Where the project names no VM: the default VM of Tools > Options > vMac-M, else vmacmctl's choice -->
+    <MacVm Condition="'$(MacVm)' == ''">$([MSBuild]::GetRegistryValue('HKEY_CURRENT_USER\Software\vMac-M', 'DefaultVm'))</MacVm>
+    <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">obj\</BaseIntermediateOutputPath>
+    <IntermediateOutputPath Condition="'$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)\</IntermediateOutputPath>
+    <OutputPath Condition="'$(OutputPath)' == ''">$(IntermediateOutputPath)</OutputPath>
+    <!-- What Solution Explorer leaves out: build output, version control, Xcode's state of each user -->
+    <DefaultMacExcludes>bin\**;obj\**;.vs\**;.git\**;.vmac-m\**;**\.build\**;**\.swiftpm\**;**\DerivedData\**;**\xcuserdata\**;**\*.xcuserstate;**\.DS_Store;**\*.xcodeproj\**;**\*.xcworkspace\**;$(MSBuildProjectFile);$(MSBuildProjectFile).user</DefaultMacExcludes>
+  </PropertyGroup>
+
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|AnyCPU">
+      <Configuration>Debug</Configuration>
+      <Platform>AnyCPU</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|AnyCPU">
+      <Configuration>Release</Configuration>
+      <Platform>AnyCPU</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <!-- Each user's settings: the destination, the debugger's arguments -->
+  <Import Project="$(MSBuildProjectFullPath).user" Condition="Exists('$(MSBuildProjectFullPath).user')" />
+</Project>

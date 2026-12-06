@@ -1,0 +1,199 @@
+The display.
+
+macOS can turn its display off and on again. Before, the picture stayed frozen once the display had
+been off, as macOS waited for an answer that never came.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index c12d451ee..c3d989c02 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -2019,6 +2019,11 @@ impl<P: Platform> ShownView<P> {
+     }
+ }
+ 
++/// How many refreshes of the display a release of the surface it shows waits for a present
++/// ([`Presented::let_go_of_released`]): a second at 60 Hz, which a slow guest's compositor may take
++/// for the first frame of a new size.
++const RELEASED_REFRESHES: u32 = 60;
++
+ /// What a present shows: a surface's texture (`None`: the scanout), by the surface's id, or what the
+ /// display shows already (`RGFX_PRESENT_KEEP`), with only its colour changed.
+ pub(crate) enum Shows<P: Platform> {
+@@ -2036,9 +2041,10 @@ pub(crate) enum Shows<P: Platform> {
+ /// has finished ([`PresentAnswers`], [`DrawnPresents::after`]). The window draws a present when
+ /// it is made, and again where the window needs a frame (a new layout, the cursor): each present
+ /// is the guest's own, and none is batched or repeated by the GPU's work. The texture's block is
+-/// held until the next present, the device's reset or the device's end, and each draw of it until
+-/// it has finished ([`DisplayHold`]); the texture itself is let go of at the device's refresh
+-/// after the next present, or at its reset (`retired`).
++/// held until the next present, the device's reset or the device's end, or until the guest gives
++/// the block back and presents nothing after it ([`Presented::let_go_of_released`]), and each draw
++/// of it until it has finished ([`DisplayHold`]); the texture itself is let go of at the device's
++/// refresh after the next present, or at its reset (`retired`).
+ pub(crate) struct Presented<P: Platform> {
+     /// The texture shown; `None` shows the scanout.
+     pub(crate) texture: Mutex<Option<ShownTexture<P>>>,
+@@ -2063,6 +2069,12 @@ pub(crate) struct Presented<P: Platform> {
+     /// The display's colour (`color`), and how many times a present or the reset changed it,
+     /// which the sink's buffers of it are named by.
+     color: Mutex<(u64, Arc<DisplayColor>)>,
++    /// The refreshes since the guest gave back the block of the surface shown, with no present
++    /// after it: the refresh thread's alone.
++    released: AtomicU32,
++    /// The guest took back the surface the display showed, and has presented nothing since: the
++    /// window shows black.
++    dark: AtomicBool,
+ }
+ 
+ /// For the tests: the timing lines' clock stays at 0.
+@@ -2089,6 +2101,8 @@ impl<P: Platform> Presented<P> {
+             formats: Mutex::new(None),
+             answers: PresentAnswers::new(now),
+             color: Mutex::new((0, Arc::default())),
++            released: AtomicU32::new(0),
++            dark: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -2198,7 +2212,10 @@ impl<P: Platform> Presented<P> {
+         }
+         let hold = match shows {
+             Shows::Kept => None,
+-            Shows::Surface(id, texture) => self.swap(id, texture),
++            Shows::Surface(id, texture) => {
++                self.dark.store(false, Ordering::Release);
++                self.swap(id, texture)
++            }
+         };
+         match self.window.get() {
+             Some(window) => {
+@@ -2277,6 +2294,7 @@ impl<P: Platform> Presented<P> {
+             *color = (color.0.wrapping_add(1), Arc::default());
+         }
+         self.let_go_of_retired("the device's reset");
++        self.dark.store(false, Ordering::Release);
+         let previous = self.surface_id.swap(0, Ordering::AcqRel);
+         let shown = self.texture.lock().take();
+         let (shown, hold) = shown.map(|s| ((s.texture, s.view), s.hold)).unzip();
+@@ -2327,9 +2345,44 @@ impl<P: Platform> Presented<P> {
+     /// answered, then the textures it showed before them are let go of (`retired`).
+     fn refreshed(&self) {
+         self.answers.refreshed();
++        self.let_go_of_released();
+         self.let_go_of_retired("a refresh");
+     }
+ 
++    /// Lets go of the surface the display shows where the guest gave its block back
++    /// [`RELEASED_REFRESHES`] refreshes ago and has presented nothing since: the window shows black
++    /// until it does.
++    ///
++    /// A compositor that goes on presents before that, and the display's hold ends with it. As an
++    /// arm64 guest's display sleeps, WindowServer drops every surface it draws into, the one on the
++    /// screen among them, and tells the device nothing of the panel. Once the display wakes it asks
++    /// for the surface's block again, and the kext keeps that ask waiting for the release's answer:
++    /// with the hold kept until the next present, WindowServer never got to it.
++    fn let_go_of_released(&self) {
++        let released =
++            (self.texture.lock().as_ref()).is_some_and(|s| !s.hold.answers.lock().is_empty());
++        if !released {
++            self.released.store(0, Ordering::Relaxed);
++            return;
++        }
++        if self.released.fetch_add(1, Ordering::Relaxed) + 1 < RELEASED_REFRESHES {
++            return;
++        }
++        self.released.store(0, Ordering::Relaxed);
++        self.dark.store(true, Ordering::Release);
++        // The release waiting for it may be answered here, with no lock held.
++        drop(self.swap(0, None));
++        if let Some(window) = self.window.get() {
++            window.new_frame();
++        }
++    }
++
++    /// Whether the window shows black, the guest having taken back the surface it showed
++    /// ([`Self::let_go_of_released`]).
++    pub(crate) fn dark(&self) -> bool {
++        self.dark.load(Ordering::Acquire)
++    }
++
+     /// The sink draws a surface of pixel format `surface` into a drawable of `drawable`: logged
+     /// when the pair changes.
+     pub(crate) fn seen_format(&self, surface: u64, drawable: u64) {
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index aa97f4113..3ffad7ec0 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -957,7 +957,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 presents.reading(hold);
+             }
+             if let Some(cursor) = cursor
+-                && !self.shown.asleep()
++                && !self.dark()
+             {
+                 self.encode_cursor(&command_buffer, texture, region, cursor, &mut recorded);
+             }
+@@ -1233,7 +1233,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         recorded: &mut Encoded,
+     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+         self.forget_if_recovered();
+-        if self.shown.asleep() {
++        if self.dark() {
+             // The display's panel is off: black, whatever the guest shows.
+             let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+             fold(recorded, self.clear(&command_buffer, texture));
+@@ -1313,6 +1313,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         Some((command_buffer, None))
+     }
+ 
++    /// Whether the window shows black: the display's panel is off, or the guest took back the
++    /// surface it showed, as one that does not tell of its panel does ([`Presented::dark`]).
++    fn dark(&self) -> bool {
++        self.shown.asleep() || self.presented.dark()
++    }
++
+     /// A command buffer of the sink's queue for a draw of a presented surface.
+     fn surface_command_buffer(&self) -> Option<P::CommandBuffer> {
+         no_catch(self.queue.command_buffer(OnFault::Die))
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index d024eba82..795288832 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -9972,6 +9972,35 @@ fn a_waiting_present_holds_its_surface_s_block() {
+     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+ }
+ 
++/// A guest that gives back the block of the surface the display shows, and presents nothing after
++/// it, as an arm64 guest's does whose display sleeps, is answered after a while: the display lets go
++/// of the surface, and shows black until the next present
++#[test]
++fn a_surface_taken_back_with_no_present_after_it_is_let_go_of() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, _platform) = headless_on(&raised);
++    let (mut guest, _ring) = surface_and_queue(&device);
++    let status = answered(&device, &mut guest, present_surface(0x77));
++    assert_eq!(status, RGFX_STATUS_OK);
++    assert_eq!(shown_width(&device), Some(64));
++    let presented = &device.control.presented[0];
++    assert!(!presented.dark());
++
++    guest.send(&device, object_destroy(obj(1, 3)));
++    guest.send(&device, object_destroy(obj(1, 2)));
++    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
++    let release = guest.seqno;
++    assert!(quiet(&guest), "a present may still take the surface's place");
++    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
++    assert_eq!(shown_width(&device), None);
++    assert!(presented.dark());
++
++    guest.send(&device, present_surface(0));
++    let scanout = guest.seqno;
++    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
++    assert!(!presented.dark(), "the guest presents again");
++}
++
+ /// Presents are shown in the order made: one with nothing to wait for, made after one that waits,
+ /// waits behind it; a present waiting for a queue that is destroyed is shown, as nothing of that
+ /// queue will finish; and a writer naming no queue the host holds holds nothing

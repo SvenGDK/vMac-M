@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The properties every project of Visual Studio's project system has: its identity and configuration. -->
+<Rule Name="ConfigurationGeneral" DisplayName="General" PageTemplate="generic" Description="General" Order="1"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.Categories>
+    <Category Name="General" DisplayName="General" />
+  </Rule.Categories>
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFile" Label="Configuration" />
+  </Rule.DataSource>
+  <StringProperty Name="ProjectGuid" Visible="False">
+    <StringProperty.DataSource>
+      <DataSource Persistence="ProjectFile" Label="Globals" HasConfigurationCondition="False" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringListProperty Name="ProjectTypeGuids" Visible="False" />
+  <StringProperty Name="Configuration" Visible="False" />
+  <StringProperty Name="Platform" Visible="False" />
+  <StringProperty Name="MSBuildProjectDirectory" Visible="False" />
+  <StringProperty Name="MSBuildProjectFullPath" Visible="False" />
+  <StringProperty Name="TargetPath" Visible="False" />
+  <StringProperty Name="OutputPath" Visible="False" />
+  <StringProperty Name="IntDir" Visible="False" />
+  <StringProperty Name="DefaultContentType" Visible="False" />
+  <StringProperty Name="Name" Visible="False" />
+  <BoolProperty Name="ShowAllFiles" Visible="False">
+    <BoolProperty.DataSource>
+      <DataSource Persistence="UserFile" HasConfigurationCondition="False" />
+    </BoolProperty.DataSource>
+  </BoolProperty>
+  <BoolProperty Name="AutoRefresh" Visible="False">
+    <BoolProperty.DataSource>
+      <DataSource Persistence="UserFile" HasConfigurationCondition="False" />
+    </BoolProperty.DataSource>
+  </BoolProperty>
+</Rule>

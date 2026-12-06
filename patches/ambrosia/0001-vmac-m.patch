@@ -1,0 +1,1672 @@
+vMac-M's build of Ambrosia 0.1.3: 0.1.3+vmac-m.1.
+
+- The kernel's PAC calls cost no trap: each hvc #0 that a PAC spin follows becomes movn x0, #0,
+  the answer the hypervisor gives, about 10,000 calls a second while macOS builds code.
+- The kernel collection unpacks with an LZFSE decoder of Ambrosia's own, which writes straight into
+  the collection's buffer: 0.43 s under TCG instead of compcol's 1.16 s.
+- The collection's symbols are read once, for every name the boot looks up: the vtable
+  discriminators and the Auxiliary KC took 0.73 s, now under 0.1 s.
+- A bind takes an exported definition of its name over a member's local one, and a vtable's end is
+  the next address of any symbol of the collection.
+- The image is built for speed and without strict alignment; the MMU comes on before anything
+  else runs, and until then the page tables are written one entry at a time.
+- A configuration patch looks for its first byte before it compares the rest.
+
+CHANGELOG.md has the details.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1a4962b..6924f4c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,46 @@ Every release of Ambrosia, newest first. The format follows
+ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each
+ release's image is published with the release.
+ 
++## 0.1.3+vmac-m.1 - vMac-M's build of 0.1.3
++
++0.1.3 with vMac-M's changes, which vMac-M builds and ships with its
++programs. Under TCG on an Intel Core i9-13900K, the time from QEMU's start
++to the kernel's entry fell from 3.0 s to 1.4 s, and Ambrosia's own part of
++it from 2.26 s to 0.65 s (medians of three boots each).
++
++- The kernel's PAC calls cost no trap. Each `hvc #0` that a PAC spin follows
++  becomes `movn x0, #0`, which gives x0 the -1 (NOT_SUPPORTED) the hypervisor
++  answers with, and the spin a `nop` as before. Some of these calls come at
++  each switch of a process: a guest building Swift code and running
++  benchmarks made about 10,000 a second. The log says `19 PAC calls answered in place`
++  ([docs/boot-process.md](docs/boot-process.md#the-pac-nop-pass)).
++- The kernel collection's symbols are read once, for the names the boot
++  looks up: the donor vtables and the names the placed kexts import. The
++  vtable discriminators took 0.37 s and the Auxiliary KC 0.36 s before; both
++  now take under 0.1 s.
++- The kernel collection unpacks with an LZFSE decoder of Ambrosia's own
++  (`crates/ambrosia/src/lzfse.rs`), which writes straight into the
++  collection's buffer, 8 bytes at a time where the buffer has room past a
++  copy. A collection of 81.7 MB unpacked in 0.43 s under TCG, against 1.16 s
++  with compcol's decoder, which passes the stream through buffers of its own;
++  on the host's CPU, in 86 ms against 214 ms. Its output matched compcol's
++  byte for byte. It takes the compressed (`bvx2`) and stored (`bvx-`) blocks
++  Apple's encoder writes; a stream with any other kind of block, or one it
++  finds damaged, goes to compcol as before.
++- A bind takes an exported definition of its name (external, not private, in
++  a section) over any other, as the kernel's linker does: a member's local
++  symbol no longer takes the place of another member's export. A name that
++  only some member defines locally still resolves to that definition.
++- A vtable's end is the next address of any symbol of the collection, so two
++  definitions of one name no longer hide an address that bounds it.
++- The image is built for speed (`opt-level = 3`) and without strict
++  alignment, so reads of fields from byte slices are single loads. The MMU
++  comes on before anything else runs; until then the image writes its page
++  tables one entry at a time, as device memory, which all memory is with the
++  MMU off, requires.
++- A configuration patch looks for its first byte before it compares the
++  rest.
++
+ ## 0.1.3 - Restore boot and multiple displays
+ 
+ - A graphics device can drive more than one display. Revision 2 of the
+diff --git a/Cargo.lock b/Cargo.lock
+index cc87ba6..bdb292d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4,7 +4,7 @@ version = 4
+ 
+ [[package]]
+ name = "ambrosia"
+-version = "0.1.3"
++version = "0.1.3+vmac-m.1"
+ dependencies = [
+  "compcol",
+  "font8x8",
+@@ -13,14 +13,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "ambrosia-bundle"
+-version = "0.1.3"
++version = "0.1.3+vmac-m.1"
+ dependencies = [
+  "ambrosia",
+ ]
+ 
+ [[package]]
+ name = "ambrosia-firmware"
+-version = "0.1.3"
++version = "0.1.3+vmac-m.1"
+ dependencies = [
+  "ambrosia",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index c2156d8..84badb6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -9,7 +9,9 @@ default-members = ["crates/ambrosia", "crates/ambrosia-bundle"]
+ # The fields every crate here shares. drivers/bochs-display is a workspace of
+ # its own and repeats them.
+ [workspace.package]
+-version = "0.1.3"
++# 0.1.3 with vMac-M's changes: the boot log and the device tree's
++# firmware-version name this build.
++version = "0.1.3+vmac-m.1"
+ edition = "2024"
+ rust-version = "1.99"
+ license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
+@@ -32,7 +34,9 @@ opt-level = 1
+ 
+ [profile.release]
+ panic = "abort"
+-opt-level = "s"
++# For speed rather than size: under emulation each instruction the firmware
++# runs costs many of the host's, and the image fits its region either way.
++opt-level = 3
+ lto = true
+ codegen-units = 1
+ debug = true
+diff --git a/crates/ambrosia/README.md b/crates/ambrosia/README.md
+index b8dfb6c..b8608e7 100644
+--- a/crates/ambrosia/README.md
++++ b/crates/ambrosia/README.md
+@@ -38,6 +38,8 @@ disk.
+   - `synthetic`: a small container built in memory, for tests.
+ - `img4`: Image4 containers: IM4P payloads, unpacked from LZFSE or LZSS,
+   and the manifest an IMG4 carries.
++- `lzfse`: LZFSE's compressed (`bvx2`) and stored (`bvx-`) blocks,
++  decoded straight into the buffer the kernel collection runs from.
+ - `der`: the DER that Image4 is encoded in.
+ - `im4m`: Image4 manifests, whose properties go into the device tree.
+ - `macho`: the kernel collection's `MH_FILESET` header, and its members'
+@@ -57,8 +59,8 @@ disk.
+ - `graphics`: the graphics driver interface's types.
+ - `console`: draws the early console's text on a framebuffer.
+ 
+-It depends on two crates, both `no_std`: `compcol` for LZFSE and `font8x8`
+-for the console's glyphs. The tests also use `sha2`, for SHA-256.
++It depends on two crates, both `no_std`: `compcol` for the LZFSE streams
++`lzfse` leaves to it, and `font8x8` for the console's glyphs. The tests also use `sha2`, for SHA-256.
+ 
+ ## Building and testing
+ 
+diff --git a/crates/ambrosia/src/auxkc.rs b/crates/ambrosia/src/auxkc.rs
+index 41c4cf5..c6f0fc7 100644
+--- a/crates/ambrosia/src/auxkc.rs
++++ b/crates/ambrosia/src/auxkc.rs
+@@ -140,6 +140,16 @@ fn mapped<'k>(k: &'k kext::Kext<'_>) -> impl Iterator<Item = &'k kext::Segment>
+ /// [`size`] and [`build`] both do: its mapped segments start with the one at
+ /// file offset 0, which holds its mach header, each is one the collection
+ /// holds, and the `kmod_info` fields placing it writes lie in one of them.
++/// The names `kexts` import, which their binds resolve against the Boot KC's
++/// symbols ([`crate::macho::Header::symbols`]) or another placed kext's.
++pub fn imports(kexts: &[KextInput<'_>]) -> Result<Vec<String>, Error> {
++    let mut names = Vec::new();
++    for ki in kexts {
++        names.extend(parse(ki)?.imports);
++    }
++    Ok(names)
++}
++
+ fn parse<'a>(ki: &KextInput<'a>) -> Result<kext::Kext<'a>, Error> {
+     let k = kext::Kext::parse(ki.exe).map_err(|e| kext_error(ki.id, KextError::Exe(e)))?;
+     if mapped(&k).next().is_none_or(|s| s.fileoff != 0) {
+diff --git a/crates/ambrosia/src/boot.rs b/crates/ambrosia/src/boot.rs
+index c115333..420d2ab 100644
+--- a/crates/ambrosia/src/boot.rs
++++ b/crates/ambrosia/src/boot.rs
+@@ -32,6 +32,7 @@ use crate::macho::{self, Header};
+ use crate::pac;
+ use crate::sha384::Sha384;
+ use crate::tree::{self, Machine, Objects, PlacedKext, Placement};
++use alloc::collections::BTreeMap;
+ use alloc::string::String;
+ use alloc::vec::Vec;
+ use core::fmt;
+@@ -513,16 +514,36 @@ pub fn prepare(
+     let kc_virt = lo + slide;
+     let virt_base = kc_virt - (kc_at - phys_base);
+ 
++    // The collection's symbols the boot needs, from one pass over its symbol
++    // tables: the donor vtables to export, and every name the kexts to place
++    // import, which their binds resolve against. Neither the PAC pass nor the
++    // patches below change a symbol table.
++    let imports = crate::auxkc::imports(&aux_kexts)?;
++    let mut names: Vec<&str> = config
++        .export_vtable_disc
++        .iter()
++        .map(String::as_str)
++        .collect();
++    names.extend(imports.iter().map(String::as_str));
++    let want_vtables = !config.export_vtable_disc.is_empty();
++    let mut addresses = Vec::new();
++    let symbols = if names.is_empty() {
++        BTreeMap::new()
++    } else {
++        h.symbols(kc, &names, want_vtables.then_some(&mut addresses))
++            .map_err(Error::Kernel)?
++    };
++
+     // The donor vtable PAC discriminators to export (Kernel >
+     // ExportVtableDiscriminators), read inline from the Boot KC's chained-fixup
+     // words before the kernel consumes them, for the /chosen/ambrosia handover.
+-    let vtables = if config.export_vtable_disc.is_empty() {
+-        Vec::new()
+-    } else {
+-        let syms = h.all_symbols(kc).map_err(Error::Kernel)?;
+-        crate::vtdisc::export(kc, &syms, slide, &config.export_vtable_disc)
++    let vtables = if want_vtables {
++        crate::vtdisc::export(kc, &symbols, &addresses, slide, &config.export_vtable_disc)
+             .map_err(Error::Vtdisc)?
++    } else {
++        Vec::new()
+     };
++    drop(addresses);
+     if !vtables.is_empty() {
+         let slots: usize = vtables.iter().map(|t| t.slots.len()).sum();
+         log(format_args!(
+@@ -583,7 +604,7 @@ pub fn prepare(
+             spins += pac::skip_spins(code);
+         }
+     }
+-    log(format_args!("{spins} PAC spins made nops"));
++    log(format_args!("{spins} PAC calls answered in place"));
+ 
+     // The configuration's patches, each over the segments of the entry it
+     // names, but the __LINKEDIT they all share.
+@@ -642,10 +663,6 @@ pub fn prepare(
+     } else {
+         let boot_uuid = crate::auxkc::boot_kc_uuid(kc)
+             .ok_or(Error::Place("the kernel collection has no LC_UUID"))?;
+-        let symbols = Header::parse(kc)
+-            .map_err(Error::Kernel)?
+-            .all_symbols(kc)
+-            .map_err(Error::Kernel)?;
+         let aux = crate::auxkc::build(&aux_kexts, aux_va, lo, &boot_uuid, &symbols, log)?;
+         // The handover: each placed kext's slid sub-header address and the span
+         // of its segments, read from the AuxKC's fileset entry. The kernel loads
+@@ -975,7 +992,7 @@ pub fn prepare_restore(
+             spins += pac::skip_spins(code);
+         }
+     }
+-    log(format_args!("{spins} PAC spins made nops"));
++    log(format_args!("{spins} PAC calls answered in place"));
+ 
+     let entry = h.entry.ok_or(Error::Kernel(macho::Error::NoEntry))?;
+     let entry_pa = kc_at
+diff --git a/crates/ambrosia/src/config.rs b/crates/ambrosia/src/config.rs
+index 309032c..cd47b91 100644
+--- a/crates/ambrosia/src/config.rs
++++ b/crates/ambrosia/src/config.rs
+@@ -424,9 +424,15 @@ pub fn apply(patch: &Patch, bytes: &mut [u8], limit: u64) -> u64 {
+     if n == 0 || patch.replace.len() != n {
+         return 0;
+     }
++    let first = patch.find[0];
+     let mut done = 0;
+     let mut at = 0;
+     while at + n <= bytes.len() && (limit == 0 || done < limit) {
++        // Most places differ in their first byte: go to the next that doesn't.
++        match bytes[at..=bytes.len() - n].iter().position(|&b| b == first) {
++            Some(skip) => at += skip,
++            None => break,
++        }
+         if bytes[at..at + n] == patch.find[..] {
+             bytes[at..at + n].copy_from_slice(&patch.replace);
+             done += 1;
+diff --git a/crates/ambrosia/src/img4.rs b/crates/ambrosia/src/img4.rs
+index ec6f2e8..d076a1d 100644
+--- a/crates/ambrosia/src/img4.rs
++++ b/crates/ambrosia/src/img4.rs
+@@ -221,8 +221,19 @@ impl Payload<'_> {
+     }
+ }
+ 
+-/// Decodes an LZFSE stream that unpacks to exactly `out.len()` bytes.
++/// Decodes an LZFSE stream that unpacks to exactly `out.len()` bytes: with
++/// [`crate::lzfse`], which writes straight into `out`, and where that refuses
++/// the stream, with compcol.
+ fn lzfse(data: &[u8], out: &mut [u8]) -> Result<(), Error> {
++    if crate::lzfse::decode(data, out).is_ok() {
++        return Ok(());
++    }
++    lzfse_compcol(data, out)
++}
++
++/// Decodes an LZFSE stream that unpacks to exactly `out.len()` bytes with
++/// compcol, which takes every kind of block.
++fn lzfse_compcol(data: &[u8], out: &mut [u8]) -> Result<(), Error> {
+     use compcol::{Decoder, Status};
+     let mut d = compcol::lzfse::Decoder::new();
+     let (mut consumed, mut written) = (0, 0);
+diff --git a/crates/ambrosia/src/lib.rs b/crates/ambrosia/src/lib.rs
+index 1c462b9..415d95b 100644
+--- a/crates/ambrosia/src/lib.rs
++++ b/crates/ambrosia/src/lib.rs
+@@ -28,6 +28,7 @@ pub mod graphics;
+ pub mod im4m;
+ pub mod img4;
+ pub mod kext;
++pub mod lzfse;
+ pub mod macho;
+ pub mod nvram;
+ pub mod pac;
+diff --git a/crates/ambrosia/src/lzfse.rs b/crates/ambrosia/src/lzfse.rs
+new file mode 100644
+index 0000000..00fd9c6
+--- /dev/null
++++ b/crates/ambrosia/src/lzfse.rs
+@@ -0,0 +1,583 @@
++//! A decoder of LZFSE, which the kernel collection's IM4P payload is packed
++//! with, that writes straight into the buffer the collection runs from.
++//!
++//! It decodes a stream's compressed blocks (`bvx2`, the ones Apple's encoder
++//! writes) and its uncompressed ones (`bvx-`), as Apple's reference decoder
++//! does (`lzfse_decode_base.c`, `lzfse_fse.h`): each block's literals and L, M
++//! and D values are FSE-coded, read from the end of their payloads towards the
++//! start, 64 bits at a time; each command copies L literals, then M bytes from
++//! D bytes back, which may reach into earlier blocks. Copies go 8 bytes at a
++//! time where the buffer has room past them.
++//!
++//! Any other kind of block (`bvx1`, `bvxn`), and anything it finds wrong, is an
++//! error: [`crate::img4`] then decodes the stream with compcol, whose decoder
++//! is the reference here and takes the stream through four buffers.
++
++use alloc::vec;
++use alloc::vec::Vec;
++
++/// The stream is one this decoder doesn't take: not well formed, a kind of
++/// block it leaves to compcol, or not exactly the buffer's length unpacked.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Unsupported;
++
++const MAGIC_END: u32 = 0x2478_7662; // "bvx$"
++const MAGIC_RAW: u32 = 0x2d78_7662; // "bvx-"
++const MAGIC_V2: u32 = 0x3278_7662; // "bvx2"
++
++/// The bytes of a `bvx2` header before its frequency tables, the magic's
++/// four among them.
++const V2_FIXED: usize = 32;
++
++const L_SYMBOLS: usize = 20;
++const M_SYMBOLS: usize = 20;
++const D_SYMBOLS: usize = 64;
++const LITERAL_SYMBOLS: usize = 256;
++const L_STATES: usize = 64;
++const M_STATES: usize = 64;
++const D_STATES: usize = 256;
++const LITERAL_STATES: usize = 1024;
++/// The frequencies a `bvx2` header gives: L's, M's, D's and the literals'.
++const FREQUENCIES: usize = L_SYMBOLS + M_SYMBOLS + D_SYMBOLS + LITERAL_SYMBOLS;
++/// Apple's limits on one block's literals and commands.
++const LITERALS_PER_BLOCK: usize = 40_000;
++const MATCHES_PER_BLOCK: usize = 10_000;
++/// The room an 8-byte copy may write or read past the bytes it copies.
++const SLOP: usize = 8;
++/// The room past a command's literals and match that its fast copies need in
++/// the output.
++const MARGIN: usize = 32;
++
++const L_EXTRA_BITS: [u8; L_SYMBOLS] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 5, 8];
++const L_BASE: [u32; L_SYMBOLS] = [
++    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 28, 60,
++];
++const M_EXTRA_BITS: [u8; M_SYMBOLS] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 11];
++const M_BASE: [u32; M_SYMBOLS] = [
++    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 56, 312,
++];
++const D_EXTRA_BITS: [u8; D_SYMBOLS] = [
++    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7,
++    8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14,
++    14, 14, 15, 15, 15, 15,
++];
++const D_BASE: [u32; D_SYMBOLS] = [
++    0, 1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 28, 36, 44, 52, 60, 76, 92, 108, 124, 156, 188, 220,
++    252, 316, 380, 444, 508, 636, 764, 892, 1020, 1276, 1532, 1788, 2044, 2556, 3068, 3580, 4092,
++    5116, 6140, 7164, 8188, 10236, 12284, 14332, 16380, 20476, 24572, 28668, 32764, 40956, 49148,
++    57340, 65532, 81916, 98300, 114684, 131068, 163836, 196604, 229372,
++];
++
++/// A literal's decoder entry: the bits to read, the symbol, and what the state
++/// becomes before they are added.
++#[derive(Clone, Copy, Default)]
++struct LiteralEntry {
++    bits: u8,
++    symbol: u8,
++    delta: u16,
++}
++
++/// An L, M or D value's decoder entry: the bits to read, state's and value's
++/// together, the value's of them, what the state becomes before its bits are
++/// added, and the value's base.
++#[derive(Clone, Copy, Default)]
++struct ValueEntry {
++    total_bits: u8,
++    value_bits: u8,
++    delta: u16,
++    base: u32,
++}
++
++/// The decoder tables of one block.
++struct Tables {
++    literal: Vec<LiteralEntry>,
++    l: Vec<ValueEntry>,
++    m: Vec<ValueEntry>,
++    d: Vec<ValueEntry>,
++}
++
++/// Unpacks the LZFSE stream `src` into `dst`, which it must fill exactly.
++/// The bytes of `dst` are undefined after an error.
++pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<(), Unsupported> {
++    let mut tables = Tables {
++        literal: vec![LiteralEntry::default(); LITERAL_STATES],
++        l: vec![ValueEntry::default(); L_STATES],
++        m: vec![ValueEntry::default(); M_STATES],
++        d: vec![ValueEntry::default(); D_STATES],
++    };
++    // The literals, and room for an 8-byte copy's read past the last.
++    let mut literals = vec![0u8; LITERALS_PER_BLOCK + SLOP];
++    let mut at = 0usize;
++    let mut out = 0usize;
++    loop {
++        match u32_at(src, at)? {
++            MAGIC_END => {
++                return if out == dst.len() { Ok(()) } else { Err(Unsupported) };
++            }
++            MAGIC_RAW => {
++                let n = u32_at(src, at + 4)? as usize;
++                let bytes = src.get(at + 8..).and_then(|s| s.get(..n)).ok_or(Unsupported)?;
++                dst.get_mut(out..out + n).ok_or(Unsupported)?.copy_from_slice(bytes);
++                out += n;
++                at += 8 + n;
++            }
++            MAGIC_V2 => {
++                let (used, made) = v2_block(&src[at..], dst, out, &mut tables, &mut literals)?;
++                at += used;
++                out += made;
++            }
++            _ => return Err(Unsupported),
++        }
++    }
++}
++
++fn u32_at(d: &[u8], at: usize) -> Result<u32, Unsupported> {
++    let b = d.get(at..).and_then(<[u8]>::first_chunk::<4>).ok_or(Unsupported)?;
++    Ok(u32::from_le_bytes(*b))
++}
++
++fn u64_at(d: &[u8], at: usize) -> Result<u64, Unsupported> {
++    let b = d.get(at..).and_then(<[u8]>::first_chunk::<8>).ok_or(Unsupported)?;
++    Ok(u64::from_le_bytes(*b))
++}
++
++fn field(word: u64, lo: u32, width: u32) -> u32 {
++    ((word >> lo) & ((1u64 << width) - 1)) as u32
++}
++
++/// Decodes the `bvx2` block at the start of `block` into `dst` from `out` on,
++/// and gives the bytes the block takes in the stream and those it unpacked.
++fn v2_block(
++    block: &[u8],
++    dst: &mut [u8],
++    out: usize,
++    tables: &mut Tables,
++    literals: &mut [u8],
++) -> Result<(usize, usize), Unsupported> {
++    let n_raw = u32_at(block, 4)? as usize;
++    let w0 = u64_at(block, 8)?;
++    let w1 = u64_at(block, 16)?;
++    let w2 = u64_at(block, 24)?;
++    let n_literals = field(w0, 0, 20) as usize;
++    let n_literal_payload = field(w0, 20, 20) as usize;
++    let n_matches = field(w0, 40, 20) as usize;
++    let literal_bits = field(w0, 60, 3);
++    let literal_state = [field(w1, 0, 10), field(w1, 10, 10), field(w1, 20, 10), field(w1, 30, 10)];
++    let n_lmd_payload = field(w1, 40, 20) as usize;
++    let lmd_bits = field(w1, 60, 3);
++    let header_size = field(w2, 0, 32) as usize;
++    let (l_state, m_state, d_state) = (field(w2, 32, 10), field(w2, 42, 10), field(w2, 52, 10));
++    if n_literals > LITERALS_PER_BLOCK
++        || n_literals % 4 != 0
++        || n_matches > MATCHES_PER_BLOCK
++        || header_size < V2_FIXED
++        || literal_state.iter().any(|&s| s as usize >= LITERAL_STATES)
++        || l_state as usize >= L_STATES
++        || m_state as usize >= M_STATES
++        || d_state as usize >= D_STATES
++    {
++        return Err(Unsupported);
++    }
++    let freq = frequencies(block.get(V2_FIXED..header_size).ok_or(Unsupported)?)?;
++    let (l_freq, rest) = freq.split_at(L_SYMBOLS);
++    let (m_freq, rest) = rest.split_at(M_SYMBOLS);
++    let (d_freq, literal_freq) = rest.split_at(D_SYMBOLS);
++    literal_table(literal_freq, &mut tables.literal)?;
++    value_table(l_freq, &L_EXTRA_BITS, &L_BASE, &mut tables.l)?;
++    value_table(m_freq, &M_EXTRA_BITS, &M_BASE, &mut tables.m)?;
++    value_table(d_freq, &D_EXTRA_BITS, &D_BASE, &mut tables.d)?;
++
++    let payload = block.get(header_size..).ok_or(Unsupported)?;
++    let literal_payload = payload.get(..n_literal_payload).ok_or(Unsupported)?;
++    let lmd_payload = (payload.get(n_literal_payload..))
++        .and_then(|p| p.get(..n_lmd_payload))
++        .ok_or(Unsupported)?;
++
++    // The literals, four states taking turns.
++    let mut bits = Bits::new(literal_payload, literal_bits)?;
++    let mut s = literal_state;
++    for four in literals[..n_literals].chunks_exact_mut(4) {
++        bits.flush();
++        for (lit, state) in four.iter_mut().zip(s.iter_mut()) {
++            let e = tables.literal[*state as usize];
++            *lit = e.symbol;
++            *state = (u32::from(e.delta) + bits.pull(u32::from(e.bits))) & (LITERAL_STATES as u32 - 1);
++        }
++    }
++    if bits.wrong {
++        return Err(Unsupported);
++    }
++
++    // The commands.
++    let end = out.checked_add(n_raw).filter(|&e| e <= dst.len()).ok_or(Unsupported)?;
++    let mut bits = Bits::new(lmd_payload, lmd_bits)?;
++    let (mut ls, mut ms, mut ds) = (l_state, m_state, d_state);
++    let mut pos = out;
++    let mut lit = 0usize;
++    let mut d = 0usize;
++    for _ in 0..n_matches {
++        bits.flush();
++        let l = value(&tables.l, &mut ls, L_STATES, &mut bits);
++        let m = value(&tables.m, &mut ms, M_STATES, &mut bits);
++        let new_d = value(&tables.d, &mut ds, D_STATES, &mut bits);
++        if new_d != 0 {
++            d = new_d;
++        }
++        // The literals must be the block's, and a match must start in what is
++        // unpacked by then.
++        if lit + l > n_literals || pos + l + m > end || (m > 0 && (d == 0 || d > pos + l)) {
++            return Err(Unsupported);
++        }
++        if pos + l + m + MARGIN <= dst.len() {
++            // SAFETY: the literals' read, of `l` rounded up to 8 bytes from
++            // `lit`, ends within `literals`, which holds SLOP bytes past the
++            // block's at most LITERALS_PER_BLOCK; the writes, of `l` and then
++            // `m` rounded up to 8 bytes, end within MARGIN bytes past
++            // `pos + l + m`, which `dst` holds; the match reads from `d` bytes
++            // back, which the check above keeps in `dst`.
++            unsafe {
++                copy8(dst.as_mut_ptr().add(pos), literals.as_ptr().add(lit), l);
++                let to = dst.as_mut_ptr().add(pos + l);
++                if d >= 8 || d >= m {
++                    copy8(to, to.sub(d), m);
++                } else {
++                    for i in 0..m {
++                        *to.add(i) = *to.add(i).sub(d);
++                    }
++                }
++            }
++        } else {
++            dst[pos..pos + l].copy_from_slice(&literals[lit..lit + l]);
++            for i in pos + l..pos + l + m {
++                dst[i] = dst[i - d];
++            }
++        }
++        pos += l + m;
++        lit += l;
++    }
++    if bits.wrong || pos != end {
++        return Err(Unsupported);
++    }
++    Ok((header_size + n_literal_payload + n_lmd_payload, n_raw))
++}
++
++/// Copies `n` bytes from `from` to `to` 8 at a time: up to 7 bytes past each
++/// end are read and written too. Overlapping ranges must start 8 or more bytes
++/// apart, the source first, or not overlap.
++///
++/// # Safety
++///
++/// Both ranges, `n` rounded up to 8 bytes long, must be valid.
++#[inline(always)]
++unsafe fn copy8(to: *mut u8, from: *const u8, n: usize) {
++    let mut i = 0;
++    while i < n {
++        // SAFETY: the caller's.
++        unsafe {
++            let v = core::ptr::read_unaligned(from.add(i).cast::<u64>());
++            core::ptr::write_unaligned(to.add(i).cast::<u64>(), v);
++        }
++        i += 8;
++    }
++}
++
++/// Decodes an L, M or D value and moves its state on.
++#[inline(always)]
++fn value(table: &[ValueEntry], state: &mut u32, states: usize, bits: &mut Bits<'_>) -> usize {
++    let e = table[*state as usize & (states - 1)];
++    let all = bits.pull(u32::from(e.total_bits));
++    *state = u32::from(e.delta) + (all >> e.value_bits);
++    (e.base + (all & ((1u32 << e.value_bits) - 1))) as usize
++}
++
++/// The [FREQUENCIES] of a `bvx2` header, L's, M's, D's and the literals', in
++/// the LZFSE code: the lowest bits of each name its length and value, from 2 to
++/// 14 bits. An empty table section means all of them are 0.
++fn frequencies(bytes: &[u8]) -> Result<[u16; FREQUENCIES], Unsupported> {
++    const NBITS: [u8; 32] = [
++        2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2,
++        14,
++    ];
++    const VALUE: [u8; 32] = [
++        0, 2, 1, 4, 0, 3, 1, 0, 0, 2, 1, 5, 0, 3, 1, 0, 0, 2, 1, 6, 0, 3, 1, 0, 0, 2, 1, 7, 0, 3, 1,
++        0,
++    ];
++    let mut freq = [0u16; FREQUENCIES];
++    if bytes.is_empty() {
++        return Ok(freq);
++    }
++    let (mut accum, mut n, mut at) = (0u32, 0u32, 0usize);
++    for f in &mut freq {
++        while at < bytes.len() && n + 8 <= 32 {
++            accum |= u32::from(bytes[at]) << n;
++            n += 8;
++            at += 1;
++        }
++        let low = (accum & 31) as usize;
++        let len = u32::from(NBITS[low]);
++        if len > n {
++            return Err(Unsupported);
++        }
++        *f = match len {
++            8 => 8 + ((accum >> 4) & 0xf) as u16,
++            14 => 24 + ((accum >> 4) & 0x3ff) as u16,
++            _ => u16::from(VALUE[low]),
++        };
++        accum >>= len;
++        n -= len;
++    }
++    // The tables end with the header, with fewer than 8 bits left over.
++    if n >= 8 || at != bytes.len() {
++        return Err(Unsupported);
++    }
++    Ok(freq)
++}
++
++/// The shift that brings `f` into `[states, 2 * states)`, and the first of its
++/// states that take one bit fewer: the table layout of Apple's
++/// `fse_init_decoder_table`.
++fn spread(f: u32, states: usize) -> (u32, u32) {
++    let k = f.leading_zeros() - (states as u32).leading_zeros();
++    let j0 = ((2 * states as u32) >> k) - f;
++    (k, j0)
++}
++
++/// Fills the literals' decoder table from their frequencies.
++fn literal_table(freq: &[u16], table: &mut [LiteralEntry]) -> Result<(), Unsupported> {
++    let states = table.len();
++    table.fill(LiteralEntry::default());
++    let mut at = 0usize;
++    for (symbol, &f) in freq.iter().enumerate() {
++        let f = u32::from(f);
++        if f == 0 {
++            continue;
++        }
++        if at + f as usize > states {
++            return Err(Unsupported);
++        }
++        let (k, j0) = spread(f, states);
++        for j in 0..f {
++            table[at] = if j < j0 {
++                LiteralEntry { bits: k as u8, symbol: symbol as u8, delta: (((f + j) << k) - states as u32) as u16 }
++            } else {
++                LiteralEntry { bits: (k - 1) as u8, symbol: symbol as u8, delta: ((j - j0) << (k - 1)) as u16 }
++            };
++            at += 1;
++        }
++    }
++    Ok(())
++}
++
++/// Fills an L, M or D decoder table from its frequencies, extra bits and bases.
++fn value_table(
++    freq: &[u16],
++    extra: &[u8],
++    base: &[u32],
++    table: &mut [ValueEntry],
++) -> Result<(), Unsupported> {
++    let states = table.len();
++    table.fill(ValueEntry::default());
++    let mut at = 0usize;
++    for (symbol, &f) in freq.iter().enumerate() {
++        let f = u32::from(f);
++        if f == 0 {
++            continue;
++        }
++        if at + f as usize > states {
++            return Err(Unsupported);
++        }
++        let (k, j0) = spread(f, states);
++        let (value_bits, base) = (extra[symbol], base[symbol]);
++        for j in 0..f {
++            table[at] = if j < j0 {
++                ValueEntry { total_bits: k as u8 + value_bits, value_bits, delta: (((f + j) << k) - states as u32) as u16, base }
++            } else {
++                ValueEntry { total_bits: (k - 1) as u8 + value_bits, value_bits, delta: ((j - j0) << (k - 1)) as u16, base }
++            };
++            at += 1;
++        }
++    }
++    Ok(())
++}
++
++/// An FSE bit stream, read from the end of its payload towards the start, the
++/// most significant bits first, through a 64-bit accumulator as Apple's
++/// `fse_in_stream` does. A read past the start sets `wrong`, which the block
++/// checks once it is decoded, and gives 0.
++struct Bits<'a> {
++    payload: &'a [u8],
++    /// The payload's bytes from here up are in the accumulator, or used.
++    at: usize,
++    accum: u64,
++    n: u32,
++    wrong: bool,
++}
++
++impl<'a> Bits<'a> {
++    /// The stream, of which the header's 3-bit `field` leaves out the top
++    /// `7 - field` bits of the payload's last byte.
++    fn new(payload: &'a [u8], field: u32) -> Result<Self, Unsupported> {
++        let take = if field == 7 { 7 } else { 8 };
++        let at = payload.len().checked_sub(take).ok_or(Unsupported)?;
++        let mut word = [0u8; 8];
++        word[..take].copy_from_slice(&payload[at..]);
++        let accum = u64::from_le_bytes(word);
++        let n = if field == 7 { 56 } else { 57 + field };
++        if accum >> n != 0 {
++            return Err(Unsupported);
++        }
++        Ok(Bits { payload, at, accum, n, wrong: false })
++    }
++
++    /// Fills the accumulator to 56 bits or more, a whole number of bytes, where
++    /// the payload has them.
++    #[inline(always)]
++    fn flush(&mut self) {
++        let add = (63 - self.n) & !7;
++        let bytes = (add / 8) as usize;
++        if bytes == 0 {
++            return;
++        }
++        if self.at < bytes {
++            // The rest of the payload, a byte at a time.
++            while self.at > 0 && self.n <= 55 {
++                self.at -= 1;
++                self.accum = (self.accum << 8) | u64::from(self.payload[self.at]);
++                self.n += 8;
++            }
++            return;
++        }
++        self.at -= bytes;
++        // The eight bytes from `at` are in the payload: `at` was at least 7
++        // below its end before this flush moved it down.
++        let word = u64::from_le_bytes(*self.payload[self.at..].first_chunk::<8>().unwrap_or(&[0; 8]));
++        self.accum = (self.accum << add) | (word & ((1u64 << add) - 1));
++        self.n += add;
++    }
++
++    /// The next `count` bits, `count` at most 32.
++    #[inline(always)]
++    fn pull(&mut self, count: u32) -> u32 {
++        if count > self.n {
++            self.wrong = true;
++            self.n = 0;
++            self.accum = 0;
++            return 0;
++        }
++        self.n -= count;
++        let v = (self.accum >> self.n) as u32;
++        self.accum &= (1u64 << self.n) - 1;
++        v
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// `data` packed by compcol's LZFSE encoder, which writes the blocks
++    /// Apple's does (its tests check it against Apple's library).
++    fn packed(data: &[u8]) -> Vec<u8> {
++        compcol::vec::compress_to_vec::<compcol::lzfse::Lzfse>(data).unwrap()
++    }
++
++    fn roundtrip(data: &[u8]) {
++        let stream = packed(data);
++        let mut dst = vec![0xa5u8; data.len()];
++        decode(&stream, &mut dst).unwrap();
++        assert!(dst == data, "{} bytes differ", data.len());
++        // One byte short or long is refused.
++        if !data.is_empty() {
++            let mut short = vec![0u8; data.len() - 1];
++            assert_eq!(decode(&stream, &mut short), Err(Unsupported));
++        }
++        let mut long = vec![0u8; data.len() + 1];
++        assert_eq!(decode(&stream, &mut long), Err(Unsupported));
++    }
++
++    /// A deterministic pseudo-random sequence (xorshift).
++    fn rng(seed: u64) -> impl FnMut() -> u64 {
++        let mut x = seed | 1;
++        move || {
++            x ^= x << 13;
++            x ^= x >> 7;
++            x ^= x << 17;
++            x
++        }
++    }
++
++    #[test]
++    fn text_and_repeats() {
++        let text: Vec<u8> = (0..200_000u32)
++            .flat_map(|i| alloc::format!("line {} of the kernel collection {}\n", i, i % 97).into_bytes())
++            .collect();
++        roundtrip(&text);
++        roundtrip(&vec![0u8; 1 << 20]);
++        roundtrip(&[7u8; 13]);
++    }
++
++    #[test]
++    fn mixed_data() {
++        let mut r = rng(0x1234_5678);
++        // Runs of random bytes, repeats at every distance, and zeros, as
++        // machine code and tables mix them.
++        let mut data = Vec::new();
++        while data.len() < 3 << 20 {
++            match r() % 4 {
++                0 => {
++                    let n = (r() % 300) as usize;
++                    data.extend((0..n).map(|_| r() as u8));
++                }
++                1 if data.len() > 16 => {
++                    let d = 1 + (r() as usize % data.len().min(300_000));
++                    let n = 3 + (r() % 400) as usize;
++                    for _ in 0..n {
++                        let b = data[data.len() - d];
++                        data.push(b);
++                    }
++                }
++                2 => data.extend(core::iter::repeat_n(0u8, (r() % 2000) as usize)),
++                _ => data.extend(core::iter::repeat_n(r() as u8, 1 + (r() % 40) as usize)),
++            }
++        }
++        roundtrip(&data);
++    }
++
++    #[test]
++    fn small_inputs() {
++        let mut r = rng(99);
++        for len in [0usize, 1, 2, 7, 8, 9, 31, 64, 100, 4095, 4096, 4097, 70_000] {
++            let data: Vec<u8> = (0..len).map(|i| if i % 5 == 0 { r() as u8 } else { (i / 3) as u8 }).collect();
++            let stream = packed(&data);
++            let mut dst = vec![0u8; len];
++            // compcol packs small inputs as LZVN or raw blocks: those this
++            // decoder takes must come out right, the others be refused.
++            match decode(&stream, &mut dst) {
++                Ok(()) => assert!(dst == data, "{len}"),
++                Err(Unsupported) => assert!(stream.windows(4).any(|w| w == b"bvxn" || w == b"bvx1"), "{len}"),
++            }
++        }
++    }
++
++    #[test]
++    fn damaged_streams_are_refused_without_a_panic() {
++        let data: Vec<u8> = (0..100_000u32)
++            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 ^ (i / 17) as u8)
++            .collect();
++        let stream = packed(&data);
++        let mut r = rng(7);
++        for _ in 0..2000 {
++            let mut bad = stream.clone();
++            let at = r() as usize % bad.len();
++            bad[at] ^= 1 << (r() % 8);
++            let mut dst = vec![0u8; data.len()];
++            // Refused, or decoded to some bytes: never a panic, never a write
++            // outside `dst`.
++            let _ = decode(&bad, &mut dst);
++        }
++        for cut in [0, 3, 4, 12, 40, stream.len() / 2, stream.len() - 1] {
++            let mut dst = vec![0u8; data.len()];
++            assert_eq!(decode(&stream[..cut], &mut dst), Err(Unsupported), "{cut}");
++        }
++    }
++}
+diff --git a/crates/ambrosia/src/macho.rs b/crates/ambrosia/src/macho.rs
+index a9f41a8..833c76d 100644
+--- a/crates/ambrosia/src/macho.rs
++++ b/crates/ambrosia/src/macho.rs
+@@ -5,6 +5,7 @@
+ use alloc::collections::BTreeMap;
+ use alloc::string::String;
+ use alloc::vec::Vec;
++use core::cmp::Ordering;
+ 
+ /// What can go wrong while parsing the header.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -206,34 +207,87 @@ impl Header {
+         self.segments.iter().find(|s| s.name == name)
+     }
+ 
+-    /// The external symbols of the whole collection: the union of every
+-    /// fileset entry's symbols. A real kext binds against the kernel and its
+-    /// kexts both — `IOCatalogue::addDrivers` lives in `com.apple.kernel`, but
+-    /// a graphics kext imports from `IOPCIFamily` and `IOGraphicsFamily`, each
+-    /// a separate member — so a placed kext resolves against this union, as the
++    /// The members of the collection in the order their definitions count:
++    /// the others in fileset order, then `com.apple.kernel`.
++    fn members_in_order(&self) -> impl Iterator<Item = &FilesetEntry> {
++        let others = self.entries.iter().filter(|e| e.id != KERNEL);
++        others.chain(self.entries.iter().filter(|e| e.id == KERNEL))
++    }
++
++    /// Looks `names` up in the symbol tables of every member of the collection
++    /// `d`, in one pass, and gives the linked (unslid) address of each name
++    /// some member defines. A real kext binds against the kernel and its kexts
++    /// both — `IOCatalogue::addDrivers` lives in `com.apple.kernel`, but a
++    /// graphics kext imports from `IOPCIFamily` and `IOGraphicsFamily`, each a
++    /// separate member — so a placed kext resolves against all of them, as the
+     /// kernel's kext linker binds flat-namespace imports against the whole
+-    /// collection. On a name defined in more than one member, `com.apple.kernel`
+-    /// wins (it is parsed last and overwrites); among the other members, the
+-    /// last in fileset order wins. `d` is the whole collection.
+-    pub fn all_symbols(&self, d: &[u8]) -> Result<BTreeMap<String, u64>, Error> {
+-        let mut syms = BTreeMap::new();
+-        // Others first, then the kernel, so the kernel's definition overwrites
+-        // any duplicate and wins deterministically.
+-        for e in self.entries.iter().filter(|e| e.id != "com.apple.kernel") {
+-            entry_symbols(d, e.fileoff as usize, &mut syms)?;
++    /// collection.
++    ///
++    /// Of several definitions of a name, an exported one (external, not
++    /// private, in a section), which is what the linker binds, wins over any
++    /// other, so that a member's local symbol never takes the place of
++    /// another's export. Among definitions of the same kind,
++    /// `com.apple.kernel`'s wins, and of the other members the last in fileset
++    /// order. A name only defined locally still resolves to that definition.
++    ///
++    /// With `addresses`, it also collects the address of every symbol of the
++    /// collection, sorted and without duplicates, for [`crate::vtdisc`].
++    pub fn symbols(
++        &self,
++        d: &[u8],
++        names: &[&str],
++        mut addresses: Option<&mut Vec<u64>>,
++    ) -> Result<BTreeMap<String, u64>, Error> {
++        let mut wanted: Vec<&str> = names.to_vec();
++        wanted.sort_unstable();
++        wanted.dedup();
++        let mut found: Vec<Option<(u64, bool)>> = alloc::vec![None; wanted.len()];
++        for e in self.members_in_order() {
++            each_symbol(d, e.fileoff as usize, |n_type, value, name_at| {
++                if let Some(all) = addresses.as_deref_mut() {
++                    all.push(value);
++                }
++                if wanted.is_empty() {
++                    return Ok(());
++                }
++                if let Some(i) = find_name(&wanted, d, name_at)? {
++                    let exported = n_type & N_EXT != 0
++                        && n_type & N_PEXT == 0
++                        && n_type & N_TYPE == N_SECT;
++                    if exported || !matches!(found[i], Some((_, true))) {
++                        found[i] = Some((value, exported));
++                    }
++                }
++                Ok(())
++            })?;
+         }
+-        for e in self.entries.iter().filter(|e| e.id == "com.apple.kernel") {
+-            entry_symbols(d, e.fileoff as usize, &mut syms)?;
++        if let Some(all) = addresses {
++            all.sort_unstable();
++            all.dedup();
+         }
+-        Ok(syms)
++        Ok(wanted
++            .iter()
++            .zip(found)
++            .filter_map(|(name, f)| f.map(|(value, _)| (String::from(*name), value)))
++            .collect())
+     }
+ }
+ 
+-/// Reads one fileset entry's external symbols into `syms`, as the linked
+-/// (unslid) address of each. `d` is the whole collection; `fo` is the entry's
+-/// header offset in it. A later entry's definition of a name overwrites an
+-/// earlier one.
+-fn entry_symbols(d: &[u8], fo: usize, syms: &mut BTreeMap<String, u64>) -> Result<(), Error> {
++const KERNEL: &str = "com.apple.kernel";
++const N_STAB: u8 = 0xe0;
++const N_PEXT: u8 = 0x10;
++const N_TYPE: u8 = 0x0e;
++const N_EXT: u8 = 0x01;
++const N_SECT: u8 = 0x0e;
++
++/// Calls `f` with the type, linked (unslid) address and name offset in `d` of
++/// each symbol of one fileset entry that has an address and is no stab. `d` is
++/// the whole collection; `fo` is the entry's header offset in it.
++fn each_symbol(
++    d: &[u8],
++    fo: usize,
++    mut f: impl FnMut(u8, u64, usize) -> Result<(), Error>,
++) -> Result<(), Error> {
+     let ncmds = u32_at(d, fo.saturating_add(16))? as usize;
+     let mut at = fo.saturating_add(32);
+     for _ in 0..ncmds {
+@@ -248,17 +302,13 @@ fn entry_symbols(d: &[u8], fo: usize, syms: &mut BTreeMap<String, u64>) -> Resul
+             let stroff = u32_at(d, at + 16)? as usize;
+             for i in 0..nsyms {
+                 let e = symoff + 16 * i;
+-                let strx = stroff + u32_at(d, e)? as usize;
++                let strx = u32_at(d, e)? as usize;
+                 let n_type = *d.get(e + 4).ok_or(Error::Truncated)?;
+                 let value = u64_at(d, e + 8)?;
+-                if n_type & 0xe0 != 0 || value == 0 {
++                if n_type & N_STAB != 0 || value == 0 {
+                     continue; // a stab, or no address
+                 }
+-                let name = d.get(strx..).ok_or(Error::Truncated)?;
+-                let len = name.iter().position(|&b| b == 0).ok_or(Error::Truncated)?;
+-                if let Ok(name) = core::str::from_utf8(&name[..len]) {
+-                    syms.insert(name.into(), value);
+-                }
++                f(n_type, value, stroff.saturating_add(strx))?;
+             }
+         }
+         at += size;
+@@ -266,6 +316,39 @@ fn entry_symbols(d: &[u8], fo: usize, syms: &mut BTreeMap<String, u64>) -> Resul
+     Ok(())
+ }
+ 
++/// The place in `wanted`, sorted, of the NUL-terminated name at `at` in `d`,
++/// if it is there. Reads no more of the name than telling it apart takes.
++fn find_name(wanted: &[&str], d: &[u8], at: usize) -> Result<Option<usize>, Error> {
++    let name = d.get(at..).ok_or(Error::Truncated)?;
++    let (mut lo, mut hi) = (0, wanted.len());
++    while lo < hi {
++        let mid = lo + (hi - lo) / 2;
++        match compare_name(wanted[mid].as_bytes(), name)? {
++            Ordering::Less => lo = mid + 1,
++            Ordering::Greater => hi = mid,
++            Ordering::Equal => return Ok(Some(mid)),
++        }
++    }
++    Ok(None)
++}
++
++/// How `w` compares with the NUL-terminated name at the start of `name`.
++fn compare_name(w: &[u8], name: &[u8]) -> Result<Ordering, Error> {
++    for (i, &c) in w.iter().enumerate() {
++        match *name.get(i).ok_or(Error::Truncated)? {
++            // The name ends first: it is a prefix of `w`.
++            0 => return Ok(Ordering::Greater),
++            b if b != c => return Ok(c.cmp(&b)),
++            _ => {}
++        }
++    }
++    match name.get(w.len()) {
++        Some(0) => Ok(Ordering::Equal),
++        Some(_) => Ok(Ordering::Less),
++        None => Err(Error::Truncated),
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -387,21 +470,26 @@ mod tests {
+ 
+     /// An `nlist_64` for a defined external symbol (`N_SECT | N_EXT`).
+     fn nlist(strx: u32, value: u64) -> Vec<u8> {
++        nlist_typed(strx, 0x0f, value)
++    }
++
++    /// An `nlist_64` of type `n_type`: 0x0e is a local symbol in a section,
++    /// 0x1f a private external one.
++    fn nlist_typed(strx: u32, n_type: u8, value: u64) -> Vec<u8> {
+         let mut e = Vec::new();
+         e.extend(strx.to_le_bytes());
+-        e.push(0x0f); // n_type: N_SECT | N_EXT
++        e.push(n_type);
+         e.push(1); // n_sect
+         e.extend(0u16.to_le_bytes()); // n_desc
+         e.extend(value.to_le_bytes());
+         e
+     }
+ 
+-    #[test]
+-    fn all_symbols_unions_entries_kernel_wins() {
+-        // Two members below the kernel's symbols sit after the load commands,
+-        // then the two symbol tables and a shared string table. The kernel is
+-        // listed first in the fileset, to prove it wins a duplicate regardless
+-        // of order.
++    /// A collection of the kernel and one other member, each with the two
++    /// given symbols, sharing the string table `\0_foo\0_dup\0_bar\0`. The
++    /// kernel is listed first in the fileset, to prove the order the
++    /// definitions count in is not the fileset's.
++    fn two_members(kernel: [Vec<u8>; 2], member: [Vec<u8>; 2]) -> Vec<u8> {
+         let (sub_a, sub_b) = (144u64, 200u64);
+         let (sym_a, sym_b, strtab) = (256u32, 288u32, 320u32);
+         let mut d = header(&[
+@@ -413,21 +501,62 @@ mod tests {
+         assert_eq!(d.len() as u64, sub_b);
+         d.extend(submacho(sym_b, 2, strtab, 16));
+         assert_eq!(d.len() as u32, sym_a);
+-        d.extend(nlist(1, 0x1000)); // _foo
+-        d.extend(nlist(6, 0xaaaa)); // _dup, the kernel's definition
++        d.extend(kernel.concat());
+         assert_eq!(d.len() as u32, sym_b);
+-        d.extend(nlist(11, 0x2000)); // _bar
+-        d.extend(nlist(6, 0xbbbb)); // _dup, the member's definition
++        d.extend(member.concat());
+         assert_eq!(d.len() as u32, strtab);
+         d.extend(b"\0_foo\0_dup\0_bar\0");
++        d
++    }
+ 
++    #[test]
++    fn symbols_union_entries_kernel_wins() {
++        let d = two_members(
++            [nlist(1, 0x1000), nlist(6, 0xaaaa)], // _foo, the kernel's _dup
++            [nlist(11, 0x2000), nlist(6, 0xbbbb)], // _bar, the member's _dup
++        );
+         let h = Header::parse(&d).unwrap();
+-        // The union sees both entries' symbols, and the kernel's _dup wins
+-        // the duplicate.
+-        let all = h.all_symbols(&d).unwrap();
++        // Every member's symbols count, and the kernel's _dup wins the
++        // duplicate.
++        let mut addresses = Vec::new();
++        let all = h
++            .symbols(&d, &["_foo", "_bar", "_dup", "_none"], Some(&mut addresses))
++            .unwrap();
+         assert_eq!(all.get("_foo"), Some(&0x1000));
+         assert_eq!(all.get("_bar"), Some(&0x2000));
+         assert_eq!(all.get("_dup"), Some(&0xaaaa));
++        assert_eq!(all.get("_none"), None);
++        assert_eq!(addresses, [0x1000, 0x2000, 0xaaaa, 0xbbbb]);
++        // Only the names asked for.
++        let one = h.symbols(&d, &["_bar"], None).unwrap();
++        assert_eq!(one.len(), 1);
++        assert_eq!(one.get("_bar"), Some(&0x2000));
++    }
++
++    #[test]
++    fn an_export_wins_over_a_local_definition() {
++        // The kernel's _dup is local and the member's exported: the export is
++        // what a kext binds to, whichever member it is in.
++        let d = two_members(
++            [nlist(1, 0x1000), nlist_typed(6, 0x0e, 0xaaaa)],
++            [nlist(11, 0x2000), nlist(6, 0xbbbb)],
++        );
++        let h = Header::parse(&d).unwrap();
++        assert_eq!(h.symbols(&d, &["_dup"], None).unwrap().get("_dup"), Some(&0xbbbb));
++        // A private external is no export either.
++        let d = two_members(
++            [nlist(1, 0x1000), nlist(6, 0xaaaa)],
++            [nlist(11, 0x2000), nlist_typed(6, 0x1f, 0xbbbb)],
++        );
++        let h = Header::parse(&d).unwrap();
++        assert_eq!(h.symbols(&d, &["_dup"], None).unwrap().get("_dup"), Some(&0xaaaa));
++        // A name defined only locally still resolves.
++        let d = two_members(
++            [nlist(1, 0x1000), nlist_typed(6, 0x0e, 0xaaaa)],
++            [nlist(11, 0x2000), nlist_typed(6, 0x0e, 0xbbbb)],
++        );
++        let h = Header::parse(&d).unwrap();
++        assert_eq!(h.symbols(&d, &["_dup"], None).unwrap().get("_dup"), Some(&0xaaaa));
+     }
+ 
+     /// A symbol whose name lies past the file is an error, not a panic.
+@@ -439,7 +568,18 @@ mod tests {
+         d.extend(nlist(0x1_0000, 0x1000));
+         d.push(0);
+         let h = Header::parse(&d).unwrap();
+-        assert_eq!(h.all_symbols(&d).unwrap_err(), Error::Truncated);
++        assert_eq!(h.symbols(&d, &["_foo"], None).unwrap_err(), Error::Truncated);
++    }
++
++    #[test]
++    fn names_that_are_prefixes_of_each_other() {
++        let n = |w: &str, name: &[u8]| compare_name(w.as_bytes(), name).unwrap();
++        assert_eq!(n("_foo", b"_foo\0"), Ordering::Equal);
++        assert_eq!(n("_foo", b"_fo\0"), Ordering::Greater);
++        assert_eq!(n("_fo", b"_foo\0"), Ordering::Less);
++        assert_eq!(n("_fop", b"_foo\0"), Ordering::Greater);
++        assert_eq!(compare_name(b"_foo", b"_foo"), Err(Error::Truncated));
++        assert_eq!(compare_name(b"_foo", b"_f"), Err(Error::Truncated));
+     }
+ 
+     #[test]
+diff --git a/crates/ambrosia/src/pac.rs b/crates/ambrosia/src/pac.rs
+index 8ac720a..c13c3a8 100644
+--- a/crates/ambrosia/src/pac.rs
++++ b/crates/ambrosia/src/pac.rs
+@@ -1,4 +1,4 @@
+-//! The kernel's PAC spins.
++//! The kernel's PAC calls.
+ //!
+ //! A vmapple kernel asks the hypervisor to manage its pointer authentication
+ //! keys with `hvc #0`. Hypervisor.framework's public API fails those calls,
+@@ -6,24 +6,36 @@
+ //! Replacing each spin with a `nop` lets the kernel run on the keys the
+ //! firmware set, as macOS 13's kernel does (docs/boot-process.md, "The PAC
+ //! nop pass").
++//!
++//! The call itself becomes `movn x0, #0`: the -1 (NOT_SUPPORTED) every
++//! hypervisor answers it with, without a trap. The kernel makes some of these
++//! calls at each switch of a process, so each trap would cost time for as long
++//! as macOS runs.
+ 
+ const HVC_0: u32 = 0xd400_0002;
+ const CBNZ_X0_SELF: u32 = 0xb500_0000;
+ const NOP: u32 = 0xd503_201f;
++/// `movn x0, #0`: x0 = 0xffff_ffff_ffff_ffff.
++const MOVN_X0_0: u32 = 0x9280_0000;
+ 
+-/// Turns every `cbnz x0, .` that directly follows an `hvc #0` in `code` into
+-/// a `nop`, and gives how many it changed. `code` starts on an instruction;
+-/// bytes past its last whole word are left as they are.
++/// Turns every `hvc #0; cbnz x0, .` in `code` into `movn x0, #0; nop`, and
++/// gives how many it changed. `code` starts on an instruction; bytes past its
++/// last whole word are left as they are.
+ pub fn skip_spins(code: &mut [u8]) -> usize {
+     let mut n = 0;
+-    let mut prev = 0;
++    let mut prev: Option<&mut [u8; 4]> = None;
+     for word in code.as_chunks_mut::<4>().0 {
+         let w = u32::from_le_bytes(*word);
+-        if w == CBNZ_X0_SELF && prev == HVC_0 {
++        if w == CBNZ_X0_SELF
++            && let Some(call) = prev.take()
++            && u32::from_le_bytes(*call) == HVC_0
++        {
++            *call = MOVN_X0_0.to_le_bytes();
+             *word = NOP.to_le_bytes();
+             n += 1;
++            continue;
+         }
+-        prev = w;
++        prev = Some(word);
+     }
+     n
+ }
+@@ -34,13 +46,21 @@ mod tests {
+ 
+     #[test]
+     fn only_spins_after_hvc() {
+-        let words = [HVC_0, CBNZ_X0_SELF, CBNZ_X0_SELF, NOP, HVC_0, CBNZ_X0_SELF];
++        let words = [HVC_0, CBNZ_X0_SELF, CBNZ_X0_SELF, NOP, HVC_0, CBNZ_X0_SELF, HVC_0];
+         let mut code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+         assert_eq!(skip_spins(&mut code), 2);
+         let back: Vec<u32> = code
+             .chunks(4)
+             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+             .collect();
+-        assert_eq!(back, [HVC_0, NOP, CBNZ_X0_SELF, NOP, HVC_0, NOP]);
++        assert_eq!(back, [MOVN_X0_0, NOP, CBNZ_X0_SELF, NOP, MOVN_X0_0, NOP, HVC_0]);
++    }
++
++    #[test]
++    fn a_part_word_at_the_end_stays() {
++        let mut code: Vec<u8> = [HVC_0, CBNZ_X0_SELF].iter().flat_map(|w| w.to_le_bytes()).collect();
++        code.extend([0xaa, 0xbb]);
++        assert_eq!(skip_spins(&mut code), 1);
++        assert_eq!(&code[8..], &[0xaa, 0xbb]);
+     }
+ }
+diff --git a/crates/ambrosia/src/vtdisc.rs b/crates/ambrosia/src/vtdisc.rs
+index 9426abb..fe484ad 100644
+--- a/crates/ambrosia/src/vtdisc.rs
++++ b/crates/ambrosia/src/vtdisc.rs
+@@ -87,16 +87,18 @@ impl core::fmt::Display for Error {
+ const CAP: u64 = 0x1_0000;
+ 
+ /// Reads the discriminator table for each `wanted` symbol from the Boot KC
+-/// `kc`, whose dense symbol map is `symbols` (as [`Header::all_symbols`] gives
+-/// it) and whose load slide is `slide`.
++/// `kc`, whose load slide is `slide`. `symbols` has the address of each wanted
++/// symbol, and `addresses` the address of every symbol of the collection,
++/// sorted (both as [`Header::symbols`] gives them).
+ ///
+-/// A vtable runs from its symbol's address to the next symbol above it — the
+-/// map is dense, so that bound is tight — less its trailing zero words. Word 0
+-/// is offset-to-top and word 1 the typeinfo pointer, so the method slots are
+-/// the rest.
++/// A vtable runs from its symbol's address to the next symbol's address above
++/// it — every symbol of the collection counts, so that bound is tight — less
++/// its trailing zero words. Word 0 is offset-to-top and word 1 the typeinfo
++/// pointer, so the method slots are the rest.
+ pub fn export(
+     kc: &[u8],
+     symbols: &BTreeMap<String, u64>,
++    addresses: &[u64],
+     slide: u64,
+     wanted: &[String],
+ ) -> Result<Vec<Table>, Error> {
+@@ -117,11 +119,9 @@ pub fn export(
+         // The vtable's byte span: to the next symbol above it, but never past
+         // the segment's file data or the read cap.
+         let cap = va.saturating_add(CAP);
+-        let end = symbols
+-            .values()
++        let end = addresses
++            .get(addresses.partition_point(|&v| v <= va))
+             .copied()
+-            .filter(|&v| v > va)
+-            .min()
+             .unwrap_or(cap)
+             .min(cap)
+             .min(seg.vmaddr.saturating_add(seg.filesize));
+@@ -310,8 +310,12 @@ mod tests {
+             d.extend(w.to_le_bytes());
+         }
+ 
+-        let syms = Header::parse(&d).unwrap().all_symbols(&d).unwrap();
+-        let tables = export(&d, &syms, 0x1000, &[String::from("__ZTVtest")]).unwrap();
++        let mut addresses = Vec::new();
++        let syms = Header::parse(&d)
++            .unwrap()
++            .symbols(&d, &["__ZTVtest"], Some(&mut addresses))
++            .unwrap();
++        let tables = export(&d, &syms, &addresses, 0x1000, &[String::from("__ZTVtest")]).unwrap();
+         assert_eq!(tables.len(), 1);
+         let t = &tables[0];
+         assert_eq!(t.symbol, "__ZTVtest");
+@@ -338,12 +342,60 @@ mod tests {
+         assert_eq!(&b[8..16], &[0x03, 0x00, 0x78, 0x56, 0x00, 0x01, 0x00, 0x00]);
+     }
+ 
++    #[test]
++    fn a_name_defined_twice_still_bounds_the_vtable() {
++        // The vtable (four words) is followed in its segment by another
++        // object. The symbol at that object is one of two definitions of the
++        // same name; the other lies far away. The vtable still ends at the
++        // object, not at the segment's end.
++        const V: u64 = 0xffff_0000_0001_0000;
++        let word_a: u64 = (1 << 63) | (1 << 48) | (0x1234 << 32) | 0x100;
++        let word_b: u64 = (1 << 63) | (1 << 48) | (0x5678 << 32) | 0x200;
++        let word_c: u64 = (1 << 63) | (0x9abc << 32) | 0x300;
++        let data = [0u64, 0, word_a, word_b, word_c, word_c, 0];
++        let strtab: &[u8] = b"\0__ZTVtest\0_dup\0";
++
++        let hdr_len = 32 + seg("__DATA_CONST", V, 0, 0).len() + fileset_entry("k", 0).len();
++        let submacho_at = hdr_len;
++        let symtab_at = submacho_at + submacho(0, 0, 0, 0).len();
++        let strtab_at = symtab_at + 3 * 16;
++        let data_at = (strtab_at + strtab.len() + 7) & !7;
++        let mut d = header(&[
++            seg("__DATA_CONST", V, data_at as u64, (data.len() * 8) as u64),
++            fileset_entry("k", submacho_at as u64),
++        ]);
++        d.extend(submacho(symtab_at as u32, 3, strtab_at as u32, strtab.len() as u32));
++        d.extend(nlist(1, V)); // __ZTVtest
++        d.extend(nlist(11, V + 32)); // _dup, at the next object
++        d.extend(nlist(11, V + 0x5000)); // _dup again, elsewhere
++        d.extend(strtab);
++        while d.len() < data_at {
++            d.push(0);
++        }
++        for w in data {
++            d.extend(w.to_le_bytes());
++        }
++
++        let mut addresses = Vec::new();
++        let syms = Header::parse(&d)
++            .unwrap()
++            .symbols(&d, &["__ZTVtest"], Some(&mut addresses))
++            .unwrap();
++        let tables = export(&d, &syms, &addresses, 0, &[String::from("__ZTVtest")]).unwrap();
++        let divs: Vec<u16> = tables[0].slots.iter().map(|s| s.div).collect();
++        assert_eq!(divs, [0x1234, 0x5678]);
++    }
++
+     #[test]
+     fn missing_symbol_is_an_error() {
+         let d = header(&[seg("__DATA_CONST", 0x1000, 0x100, 0x100)]);
+-        let syms = Header::parse(&d).unwrap().all_symbols(&d).unwrap();
++        let mut addresses = Vec::new();
++        let syms = Header::parse(&d)
++            .unwrap()
++            .symbols(&d, &["__ZTVgone"], Some(&mut addresses))
++            .unwrap();
+         assert_eq!(
+-            export(&d, &syms, 0, &[String::from("__ZTVgone")]),
++            export(&d, &syms, &addresses, 0, &[String::from("__ZTVgone")]),
+             Err(Error::NoSymbol(String::from("__ZTVgone")))
+         );
+     }
+diff --git a/crates/ambrosia/tests/boot.rs b/crates/ambrosia/tests/boot.rs
+index 8f69dbf..3d74be9 100644
+--- a/crates/ambrosia/tests/boot.rs
++++ b/crates/ambrosia/tests/boot.rs
+@@ -175,7 +175,7 @@ fn prepares_a_guest() {
+     assert!(start("BootArgs") > kc_at);
+     let header = Header::parse(ram.bytes(kc_at, 0x10000).unwrap()).unwrap();
+     assert_eq!(h.entry - kc_at, header.entry.unwrap() - header.vm_range().0);
+-    assert!(lines.iter().any(|l| l.ends_with("PAC spins made nops")));
++    assert!(lines.iter().any(|l| l.ends_with("PAC calls answered in place")));
+     assert!(lines.contains(&"patch for com.apple.kernel: 1 replaced".to_string()));
+     let kc = ram.bytes(kc_at, 0x4000000).unwrap();
+     assert!(kc.windows(22).any(|w| w == b"Ambrosia-patched kern "));
+diff --git a/crates/firmware/.cargo/config.toml b/crates/firmware/.cargo/config.toml
+index b811e87..6d5d2fa 100644
+--- a/crates/firmware/.cargo/config.toml
++++ b/crates/firmware/.cargo/config.toml
+@@ -8,4 +8,7 @@
+ target = "aarch64-unknown-none"
+ 
+ [target.aarch64-unknown-none]
+-rustflags = ["-C", "link-arg=-Tcrates/firmware/link.ld"]
++# The target assumes strict alignment, so every read of a field from a byte
++# slice would be a byte at a time. The image turns the MMU on first thing
++# (main.rs), after which RAM is normal memory and unaligned accesses work.
++rustflags = ["-C", "link-arg=-Tcrates/firmware/link.ld", "-C", "target-feature=-strict-align"]
+diff --git a/crates/firmware/src/main.rs b/crates/firmware/src/main.rs
+index cc60ab6..1c28208 100644
+--- a/crates/firmware/src/main.rs
++++ b/crates/firmware/src/main.rs
+@@ -152,11 +152,22 @@ fn timer() -> u64 {
+     t
+ }
+ 
++/// The entry from start.s: turns the MMU on before anything else. With it off
++/// all memory is device memory, which faults on an access wider than its
++/// alignment, and the image is built to make such accesses
++/// (.cargo/config.toml): this function and [`mmu::enable`] make none, and the
++/// boot runs in a frame of its own once the MMU is on.
+ #[unsafe(no_mangle)]
+ extern "C" fn main() -> ! {
+-    log!("Ambrosia {}", env!("CARGO_PKG_VERSION"));
++    let ram_end = mmu::RAM_BASE + cfg::ram_size();
++    mmu::enable(ram_end);
++    boot(ram_end)
++}
++
++#[inline(never)]
++fn boot(ram_end: u64) -> ! {
+     let ram_base = mmu::RAM_BASE;
+-    let ram_end = ram_base + cfg::ram_size();
++    log!("Ambrosia {}", env!("CARGO_PKG_VERSION"));
+     log!(
+         "{} CPUs, RAM {:#x}-{:#x}, ECID {:#x}",
+         cfg::nr_cpus(),
+@@ -164,7 +175,6 @@ extern "C" fn main() -> ! {
+         ram_end,
+         cfg::ecid()
+     );
+-    mmu::enable(ram_end);
+ 
+     // The heap is a GiB from RAM's second GiB on: the kernel's static memory
+     // fits below it, and the carveouts at the top of RAM above it. A guest
+diff --git a/crates/firmware/src/mmu.rs b/crates/firmware/src/mmu.rs
+index ee81134..5c82460 100644
+--- a/crates/firmware/src/mmu.rs
++++ b/crates/firmware/src/mmu.rs
+@@ -38,28 +38,43 @@ static mut L1: Table = Table([0; 512]);
+ static mut L2: [Table; 2] = [Table([0; 512]), Table([0; 512])];
+ 
+ /// Maps RAM from [`RAM_BASE`] up to `ram_end`, turns the MMU and caches on.
++///
++/// It runs with the MMU off, when all memory is device memory, which faults on
++/// an access wider than its alignment: each entry is a store of its own
++/// (`write_volatile`), which the compiler neither merges nor widens, and the
++/// function is a frame of its own.
++#[inline(never)]
+ pub fn enable(ram_end: u64) {
+-    // SAFETY: the tables are only written here, before the MMU uses them.
+-    let (l1, l2) = unsafe {
+-        (
+-            &mut *core::ptr::addr_of_mut!(L1),
+-            &mut *core::ptr::addr_of_mut!(L2),
+-        )
+-    };
+-    for (gib, table) in l2.iter_mut().enumerate() {
+-        for (i, entry) in table.0.iter_mut().enumerate() {
++    let l1 = core::ptr::addr_of_mut!(L1).cast::<u64>();
++    // The two level-2 tables, one after the other: 1024 entries.
++    let l2 = core::ptr::addr_of_mut!(L2).cast::<u64>();
++    for gib in 0..2usize {
++        for i in 0..512usize {
+             let pa = gib as u64 * GIB + i as u64 * MIB2;
+             // The firmware region and the config block are RAM in the first
+             // 2 MiB blocks; the rest is devices and the PCIe window.
+             let normal = pa < 0x0060_0000;
+-            *entry = pa | if normal { NORMAL } else { DEVICE };
++            // SAFETY: entry i of level-2 table gib, written only here, before
++            // the MMU uses the tables.
++            unsafe {
++                l2.add(gib * 512 + i)
++                    .write_volatile(pa | if normal { NORMAL } else { DEVICE });
++            }
++        }
++        // SAFETY: as above, for entry gib of the level-1 table.
++        unsafe {
++            l1.add(gib)
++                .write_volatile(l2.add(gib * 512) as u64 | VALID | TABLE);
+         }
+-        l1.0[gib] = table.0.as_ptr() as u64 | VALID | TABLE;
+     }
+-    for gib in 2..512u64 {
+-        let pa = gib * GIB;
++    for gib in 2..512usize {
++        let pa = gib as u64 * GIB;
+         if pa < ram_end {
+-            l1.0[gib as usize] = pa | if pa < RAM_BASE { DEVICE } else { NORMAL };
++            // SAFETY: as above.
++            unsafe {
++                l1.add(gib)
++                    .write_volatile(pa | if pa < RAM_BASE { DEVICE } else { NORMAL });
++            }
+         }
+     }
+ 
+@@ -87,7 +102,7 @@ pub fn enable(ram_end: u64) {
+             "isb",
+             mair = in(reg) MAIR,
+             tcr = in(reg) tcr,
+-            ttbr = in(reg) l1.0.as_ptr() as u64,
++            ttbr = in(reg) l1 as u64,
+             t = out(reg) _,
+         );
+     }
+diff --git a/docs/boot-process.md b/docs/boot-process.md
+index aca161c..bcb1a30 100644
+--- a/docs/boot-process.md
++++ b/docs/boot-process.md
+@@ -43,15 +43,20 @@ live in the 1 MiB firmware region, which is RAM. The machine reloads the
+ image's bytes on reset but not the rest of the region, so the bss is zeroed
+ by hand.
+ 
+-`main` logs the firmware's version, then what the machine's config block
+-reports: the CPU count, the RAM range and the ECID.
++`main` reads the RAM's size from the machine's config block and turns the
++MMU on ([below](#the-identity-map-and-the-heap)). Then the boot, in a frame
++of its own, logs the firmware's version and what the config block reports:
++the CPU count, the RAM range and the ECID.
+ 
+ ## The identity map and the heap
+ 
+ Ambrosia turns on the MMU with an identity map
+ ([`mmu.rs`](../crates/firmware/src/mmu.rs)), so that it runs with caches on
+ and may make unaligned accesses. With the MMU off, all memory is treated as
+-device memory, where an unaligned access faults.
++device memory, where an access wider than its alignment faults. The image
++is built without strict alignment, so the code that runs before, which
++writes the page tables, stores each entry on its own, a store the compiler
++neither merges nor widens.
+ 
+ - The firmware region and the config block, below 0x00600000, are normal
+   write-back memory.
+@@ -201,7 +206,10 @@ LZSS-compressed or stored as it is. Ambrosia checks no signatures.
+   its virtual offsets. So Ambrosia unpacks it straight to where it runs, as
+   one block: 216 entries and 0x4dac000 bytes on 27.0.1. Its entry point is
+   in its `LC_UNIXTHREAD`. The kernel applies the collection's chained fixups
+-  itself.
++  itself. Ambrosia's LZFSE decoder
++  ([`lzfse.rs`](../crates/ambrosia/src/lzfse.rs)) takes the compressed and
++  stored blocks Apple's encoder writes; a stream with any other kind of
++  block goes to compcol.
+ - **The device tree template**, the root hashes and the trust caches are
+   IM4Ps. The template is Apple's flattened device tree
+   ([`adt.rs`](../crates/ambrosia/src/adt.rs)): each node is a property
+@@ -310,12 +318,15 @@ on, the kernel spins when one fails: `hvc #0; cbnz x0, .`.
+ 
+ Ambrosia replaces each `cbnz x0, .` (0xb5000000) that directly follows an
+ `hvc #0` (0xd4000002) in the collection's executable segments with a `nop`
+-(0xd503201f) ([`pac.rs`](../crates/ambrosia/src/pac.rs)). The kernels of
+-14.6.1 to 27.2.1 have 19 such sites; those of 12.6 and 13.6 have none, and
+-the pass changes nothing there.
++(0xd503201f), and the `hvc #0` with `movn x0, #0` (0x92800000): x0 then
++holds -1, the NOT_SUPPORTED every hypervisor answers the call with, and the
++call costs no trap ([`pac.rs`](../crates/ambrosia/src/pac.rs)). Some of
++these calls come at each switch of a process, so a trap would cost time for
++as long as macOS runs. The kernels of 14.6.1 to 27.2.1 have 19 such sites;
++those of 12.6 and 13.6 have none, and the pass changes nothing there.
+ 
+ ```text
+-ambrosia: 19 PAC spins made nops
++ambrosia: 19 PAC calls answered in place
+ ```
+ 
+ The kernel then runs on the keys Ambrosia set, shared by the kernel and
+diff --git a/docs/graphics-drivers.md b/docs/graphics-drivers.md
+index 48af0ec..5c51398 100644
+--- a/docs/graphics-drivers.md
++++ b/docs/graphics-drivers.md
+@@ -331,7 +331,7 @@ ambrosia: Ambrosia 0.1.3: early console, 1024x768 at 0x50000000
+ ambrosia: macOS <volume group UUID>, boot objects <manifest hash>
+ ambrosia: NVRAM bank 1 of 2, generation 176
+ ambrosia: kernel collection: 219 entries, 0x4ac8000 bytes at 0x1006f0000
+-ambrosia: 19 PAC spins made nops
++ambrosia: 19 PAC calls answered in place
+ ambrosia: physBase 0x100000000 virtBase 0xfffffe0022000000 top 0x10524c000 memSize 0x1ffb38000 slide 0x1b6ec000
+ ambrosia: entering the kernel at 0x103304480
+ ```
+diff --git a/docs/how-to/troubleshoot-a-boot.md b/docs/how-to/troubleshoot-a-boot.md
+index 53aeab7..3e11d14 100644
+--- a/docs/how-to/troubleshoot-a-boot.md
++++ b/docs/how-to/troubleshoot-a-boot.md
+@@ -16,7 +16,7 @@ ambrosia: macOS <volume group UUID>, boot objects <manifest hash>
+ ambrosia: NVRAM bank 1 of 2, generation 260
+ ambrosia: NVRAM has no RTC offset: set it to zero
+ ambrosia: kernel collection: 216 entries, 0x4dac000 bytes at 0x100a70000
+-ambrosia: 19 PAC spins made nops
++ambrosia: 19 PAC calls answered in place
+ ambrosia: physBase 0x100000000 virtBase 0xfffffe0020000000 top 0x1058b0000 memSize 0x1ffb38000 slide 0x19a6c000
+ ambrosia: entering the kernel at 0x103920480
+ ```
+@@ -33,8 +33,9 @@ Line by line:
+    offset for zero
+    ([boot process](../boot-process.md#nvram-and-the-clock)).
+ 6. The kernel collection, unpacked and placed.
+-7. How many of the kernel's PAC spins were made `nop`s. The 12.6 and 13.6
+-   kernels have none, and those of 14.6.1 to 27.2.1 have 19 each.
++7. How many of the kernel's PAC calls were answered in place, and their
++   spins made `nop`s. The 12.6 and 13.6 kernels have none, and those of
++   14.6.1 to 27.2.1 have 19 each.
+ 8. The memory layout written into the boot arguments, and the kernel's
+    slide.
+ 9. The jump into the kernel.
+diff --git a/docs/internals/lessons-learned.md b/docs/internals/lessons-learned.md
+index ff6856a..3b4c214 100644
+--- a/docs/internals/lessons-learned.md
++++ b/docs/internals/lessons-learned.md
+@@ -126,6 +126,14 @@ is treated as one to device memory, where an unaligned access faults, and
+ compiled code makes unaligned accesses. So Ambrosia maps RAM as normal
+ memory with an identity map as it starts (`mmu.rs`).
+ 
++**Code that runs with the MMU off must not let the compiler pick its
++stores.** Built without strict alignment, the loop that fills the page
++tables became 32-byte vector stores at 8-byte aligned addresses, and the
++image stopped at its first one with an alignment fault (ESR 0x96000061).
++`mmu.rs` writes each entry with `write_volatile`, which the compiler
++neither merges nor widens, and `main` does nothing else before the MMU is
++on, the boot running in a frame of its own after it.
++
+ ## Pointer authentication
+ 
+ **XNU on `vmapple` never sets its own keys.** The keys the firmware leaves
+diff --git a/docs/internals/replacing-iboot.md b/docs/internals/replacing-iboot.md
+index c727a9f..ec63008 100644
+--- a/docs/internals/replacing-iboot.md
++++ b/docs/internals/replacing-iboot.md
+@@ -240,8 +240,10 @@ when one fails: `hvc #0` followed by `cbnz x0, .`, a branch to itself.
+ 14.6.1 to 27.2.1 have 19 such sites: in every CPU's start code, in
+ GET_DEFAULT_KEYS, and on context switches. Ambrosia turns each `cbnz x0, .`
+ that directly follows an `hvc #0` in the collection's executable segments
+-into a `nop` ([`pac.rs`](../../crates/ambrosia/src/pac.rs)). On 12.6 and
+-13.6 the pass finds nothing and changes nothing.
++into a `nop`, and the `hvc #0` before it into `movn x0, #0`, which gives x0
++the -1 (NOT_SUPPORTED) the hypervisor answers with, without a trap
++([`pac.rs`](../../crates/ambrosia/src/pac.rs)). On 12.6 and 13.6 the pass
++finds nothing and changes nothing.
+ 
+ **The cost.** The kernel then runs on the keys the firmware set, and so
+ does every process: one set of keys for the guest's life, with no

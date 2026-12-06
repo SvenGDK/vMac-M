@@ -1,0 +1,86 @@
+Pictures that the host's video decoding writes into macOS's memory.
+
+The GPU keeps a copy of an image surface where macOS asks for one, and fills it again only when
+macOS itself writes the surface. A picture or tile that the host's video decoding wrote into the
+surface afterwards never reached the copy: macOS showed what the copy held before. An image that
+macOS decodes tile by tile into one surface, such as the photo in the Liquid Glass step of a new
+account's setup, showed its first tile and solid green around it. The copy now fills again at its
+next use after each such write.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu/src/device_writes.rs b/crates/reims-vgpu/src/device_writes.rs
+index c5168c6..fada9eb 100644
+--- a/crates/reims-vgpu/src/device_writes.rs
++++ b/crates/reims-vgpu/src/device_writes.rs
+@@ -22,13 +22,6 @@ use reims_vgpu_vulkan::core::sync::Mutex;
+ pub(crate) trait Watcher: Send + Sync {
+     /// The host's devices wrote `runs`, host addresses in the guest's RAM, in address order and
+     /// apart ([`sorted`]).
+-    #[cfg_attr(
+-        not(test),
+-        expect(
+-            dead_code,
+-            reason = "the graphics device's video arms write the guest's pages"
+-        )
+-    )]
+     fn wrote(&self, runs: &[Range<u64>]);
+ }
+ 
+@@ -42,14 +35,8 @@ pub(crate) fn watch(watcher: &Arc<dyn Watcher>) {
+     watchers.push(Arc::downgrade(watcher));
+ }
+ 
+-/// A device of the host wrote `runs`, [`sorted`] (module docs): each live watcher is told.
+-#[cfg_attr(
+-    not(test),
+-    expect(
+-        dead_code,
+-        reason = "the graphics device's video arms write the guest's pages"
+-    )
+-)]
++/// A device of the host wrote `runs`, [`sorted`] (module docs): each live watcher is told. The
++/// VideoToolbox decoders' landings call it (`graphics/vt.rs`).
+ pub(crate) fn wrote(runs: &[Range<u64>]) {
+     if runs.is_empty() {
+         return;
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index a88fa94..548e315 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -1398,6 +1398,19 @@ impl<P: Platform> LentViews<P> {
+         })
+     }
+ 
++    /// Tells the device's caches that the host's video wrote the surface in the guest RAM runs
++    /// `runs` ([`crate::device_writes`]): a cache of those pages, the GPU's copy of an IOSurface,
++    /// fills from them again at its next use, and no copy of a cache goes over them. A landing
++    /// into a surface the GPU holds a copy of, such as a tile of a picture decoded tile by tile
++    /// into one surface, would otherwise show the copy's older bytes.
++    pub(crate) fn wrote(&self, runs: &[(u64, u64)]) {
++        let runs: Vec<reims_vgpu_graphics::wire::RgfxPageRun> = (runs.iter())
++            .map(|&(address, length)| reims_vgpu_graphics::wire::RgfxPageRun { address, length })
++            .collect();
++        let host = self.shared.surface_views.lock().host_runs(&runs);
++        crate::device_writes::wrote(&host);
++    }
++
+     /// A Shared buffer of `device`'s over `view`'s pages, the surface's first byte its first,
+     /// for the device's GPU to read them in place ([`surface_pages::buffer_over`]): it holds the
+     /// view's mapping until the platform frees it. `Err` says why not: a refusal of the
+diff --git a/crates/reims-vgpu/src/graphics/vt.rs b/crates/reims-vgpu/src/graphics/vt.rs
+index 27a6f5c..8c267de 100644
+--- a/crates/reims-vgpu/src/graphics/vt.rs
++++ b/crates/reims-vgpu/src/graphics/vt.rs
+@@ -293,6 +293,11 @@ impl<P: Platform> VtDecoder<P> {
+                 [r.source_x, r.source_y, r.width, r.height],
+             ),
+         };
++        if let Ok(true) = decoded {
++            // The picture is in the pages now: before the guest hears of it, the GPU's copy of
++            // the surface, where it holds one, is to be filled from them again.
++            self.views.wrote(&surface.runs);
++        }
+         match decoded {
+             Ok(true) => Ok(Decoded::Landed),
+             Ok(false) | Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),

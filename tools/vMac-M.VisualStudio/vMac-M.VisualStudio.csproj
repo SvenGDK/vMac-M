@@ -1,0 +1,152 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project>
+  <!--
+    vMac-M's extension for Visual Studio 2022 and 2026: virtual Macs in a tool window, projects of the
+    Mac (.macproj) that build, test and debug in vMac-M's macOS, and Xcode's language server for Swift,
+    Objective-C and C. It does its work through vmacmctl.exe of the vMac-M it finds, so it carries none
+    of vMac-M itself. Visual Studio's MSBuild builds it (build\build.ps1 finds it).
+  -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <AssemblyName>VMacM.VisualStudio</AssemblyName>
+    <RootNamespace>VMacM.VisualStudio</RootNamespace>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <!-- The project templates name the assembly by its strong name, as Visual Studio loads template wizards. -->
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>vMac-M.snk</AssemblyOriginatorKeyFile>
+    <GeneratePkgDefFile>true</GeneratePkgDefFile>
+    <!-- Registrations name the assembly in the extension's folder ($PackageFolder$) -->
+    <UseCodebase>true</UseCodebase>
+    <IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+    <IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
+    <IncludeDebugSymbolsInLocalVSIXDeployment>false</IncludeDebugSymbolsInLocalVSIXDeployment>
+    <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+    <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
+    <DeployExtension>false</DeployExtension>
+    <CreateVsixContainer>true</CreateVsixContainer>
+    <TargetVsixContainerName>vMac-M.vsix</TargetVsixContainerName>
+    <OutputPath>$(MSBuildThisFileDirectory)..\out\VisualStudio\$(Configuration)\</OutputPath>
+    <NoWarn>$(NoWarn);VSTHRD010;VSTHRD100;VSTHRD110;VSTHRD200;VSTHRD103</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.VisualStudio.LanguageServer.Client" Version="17.14.60" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VisualStudio.ProjectSystem.Sdk" Version="17.9.380" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VisualStudio.Debugger.DebugAdapterHost.Interfaces" Version="16.6.40406.1" ExcludeAssets="runtime" />
+    <!-- Test Explorer's types; Visual Studio brings the assembly -->
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.11.1" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.ComponentModel.Composition" />
+    <Reference Include="System.Design" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.Web.Extensions" />
+    <!-- System.Web.Extensions depends on it; the XAML compiler loads it -->
+    <Reference Include="System.Web" />
+    <!-- Compiled against only; Visual Studio brings its own (Refs\TemplateWizardInterface says why). -->
+    <ProjectReference Include="..\Refs\TemplateWizardInterface\TemplateWizardInterface.csproj">
+      <Private>false</Private>
+      <IncludeOutputGroupsInVSIX></IncludeOutputGroupsInVSIX>
+      <IncludeOutputGroupsInVSIXLocalOnly></IncludeOutputGroupsInVSIXLocalOnly>
+    </ProjectReference>
+    <ProjectReference Include="..\Refs\TestWindowInterfaces\TestWindowInterfaces.csproj">
+      <Private>false</Private>
+      <IncludeOutputGroupsInVSIX></IncludeOutputGroupsInVSIX>
+      <IncludeOutputGroupsInVSIXLocalOnly></IncludeOutputGroupsInVSIXLocalOnly>
+    </ProjectReference>
+    <!-- The test adapter goes into the VSIX; the extension does not load it (its source scan is compiled in below). -->
+    <ProjectReference Include="..\VMacM.TestAdapter\VMacM.TestAdapter.csproj">
+      <Name>VMacM.TestAdapter</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <IncludeOutputGroupsInVSIX>BuiltProjectOutputGroup</IncludeOutputGroupsInVSIX>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Templates\**" />
+    <!-- The test adapter's scan of a project's sources: Test Explorer gets only the projects that have tests. -->
+    <Compile Include="..\VMacM.TestAdapter\StaticTests.cs" Link="Testing\StaticTests.cs" />
+    <None Remove="Templates\**" />
+    <None Include="Templates\**" />
+    <VSCTCompile Include="VMacMPackage.vsct">
+      <ResourceName>Menus.ctmenu</ResourceName>
+    </VSCTCompile>
+    <Content Include="VMacM.pkgdef">
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <Content Include="Grammars\*.json">
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+    <Content Include="Resources\vmac-m-90.png;Resources\vmac-m-200.png">
+      <IncludeInVSIX>true</IncludeInVSIX>
+    </Content>
+  </ItemGroup>
+
+  <!-- The project and item templates: each a .zip in the VSIX, with the template's icon. -->
+  <UsingTask TaskName="VMacMPackTemplates" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <TemplatesDir Required="true" />
+      <Icon Required="true" />
+      <OutputDir Required="true" />
+      <Zips ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var zips = new List<Microsoft.Build.Framework.ITaskItem>();
+        foreach (string kind in new[] { "Projects", "Items" })
+        {
+            string sub = kind == "Projects" ? "ProjectTemplates" : "ItemTemplates";
+            string outDir = Path.Combine(OutputDir, sub);
+            Directory.CreateDirectory(outDir);
+            foreach (string dir in Directory.GetDirectories(Path.Combine(TemplatesDir, kind)))
+            {
+                string name = Path.GetFileName(dir);
+                string zip = Path.Combine(outDir, name + ".zip");
+                if (File.Exists(zip))
+                    File.Delete(zip);
+                using (ZipArchive archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+                {
+                    foreach (string file in Directory.GetFiles(dir))
+                        archive.CreateEntryFromFile(file, Path.GetFileName(file), CompressionLevel.Optimal);
+                    if (kind == "Projects")
+                        archive.CreateEntryFromFile(Path.Combine(TemplatesDir, "Project.macproj"), "Project.macproj", CompressionLevel.Optimal);
+                    archive.CreateEntryFromFile(Icon, "icon.png", CompressionLevel.Optimal);
+                }
+                var item = new Microsoft.Build.Utilities.TaskItem(zip);
+                item.SetMetadata("VSIXSubPath", sub);
+                zips.Add(item);
+            }
+        }
+        Zips = zips.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="VMacMTemplates" AfterTargets="GetVsixSourceItems">
+    <VMacMPackTemplates TemplatesDir="$(MSBuildThisFileDirectory)Templates" Icon="$(MSBuildThisFileDirectory)Resources\vmac-m-32.png"
+                        OutputDir="$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory), $(IntermediateOutputPath), 'Templates'))">
+      <Output TaskParameter="Zips" ItemName="VMacMTemplateZip" />
+    </VMacMPackTemplates>
+    <!-- vMac-M's license, as the manifest names it -->
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\LICENSE" DestinationFiles="$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(IntermediateOutputPath), 'LICENSE.txt'))" />
+    <ItemGroup>
+      <VSIXSourceItem Include="@(VMacMTemplateZip)" />
+      <VSIXSourceItem Include="$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(IntermediateOutputPath), 'LICENSE.txt'))" />
+    </ItemGroup>
+  </Target>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- The VSIX, the pkgdef and the command table: the Visual Studio SDK's targets from its NuGet package, after the SDK's own -->
+  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(VSToolsPath)' != ''" />
+</Project>

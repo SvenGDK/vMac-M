@@ -1,0 +1,28 @@
+Drives of the PC for macOS: qemu-storage-daemon on Windows.
+
+- qemu-storage-daemon starts Windows' sockets (Winsock) before it opens any: without that it could
+  not serve a drive over NBD, on a Unix socket or TCP.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/storage-daemon/qemu-storage-daemon.c b/storage-daemon/qemu-storage-daemon.c
+index b2e29f0..03b4757 100644
+--- a/storage-daemon/qemu-storage-daemon.c
++++ b/storage-daemon/qemu-storage-daemon.c
+@@ -51,6 +51,7 @@
+ #include "qemu/job.h"
+ #include "qemu/log.h"
+ #include "qemu/main-loop.h"
++#include "qemu/sockets.h"
+ #include "qemu/module.h"
+ #include "qemu/option.h"
+ #include "qom/object_interfaces.h"
+@@ -401,6 +402,8 @@ int main(int argc, char *argv[])
+     error_init(argv[0]);
+     qemu_init_exec_dir(argv[0]);
+     os_setup_signal_handling();
++    /* Windows' sockets work only once Winsock has started. */
++    socket_init();
+ 
+     process_options(argc, argv, true);
+ 

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Project" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>iOS App (Objective-C)</Name>
+    <Description>An iOS app in Objective-C with UIKit, which calls a class written in Swift, with unit tests: Swift and Objective-C in one target, as Xcode connects them.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <SortOrder>40</SortOrder>
+    <TemplateID>vMac-M.ios-app-objc</TemplateID>
+    <CreateNewFolder>true</CreateNewFolder>
+    <CreateInPlace>true</CreateInPlace>
+    <DefaultName>MyApp</DefaultName>
+    <ProvideDefaultName>true</ProvideDefaultName>
+    <LocationField>Enabled</LocationField>
+    <EnableLocationBrowseButton>true</EnableLocationBrowseButton>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Objective-C</LanguageTag>
+    <LanguageTag>Swift</LanguageTag>
+    <PlatformTag>iOS</PlatformTag>
+    <ProjectTypeTag>Mobile</ProjectTypeTag>
+  </TemplateData>
+  <TemplateContent>
+    <Project File="Project.macproj" TargetFileName="$projectname$.macproj" ReplaceParameters="true" />
+  </TemplateContent>
+  <WizardExtension>
+    <Assembly>VMacM.VisualStudio, Version=1.0.0.0, Culture=neutral, PublicKeyToken=17a4e3d556506842</Assembly>
+    <FullClassName>VMacM.VisualStudio.MacProjectWizard</FullClassName>
+  </WizardExtension>
+  <WizardData>
+    <Template>ios-app-objc</Template>
+  </WizardData>
+</VSTemplate>

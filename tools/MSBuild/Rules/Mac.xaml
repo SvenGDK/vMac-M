@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The project's own page: what builds in macOS, for where, in which VM and with which Xcode. -->
+<Rule Name="VMacMMac" DisplayName="Mac" PageTemplate="generic" Description="What vMac-M builds in macOS" Order="2"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.Categories>
+    <Category Name="Project" DisplayName="Project" />
+    <Category Name="Machine" DisplayName="Virtual Mac" />
+  </Rule.Categories>
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFile" Label="Globals" HasConfigurationCondition="False" />
+  </Rule.DataSource>
+  <StringProperty Name="MacProject" DisplayName="Xcode project or package" Category="Project"
+                  Description="The Xcode project (.xcodeproj), Xcode workspace (.xcworkspace) or Swift package folder (.) to build, relative to this file." />
+  <StringProperty Name="MacScheme" DisplayName="Scheme" Category="Project"
+                  Description="The scheme of the Xcode project or workspace, or a product of the package. Empty: the first scheme." />
+  <StringProperty Name="MacConfiguration" DisplayName="Xcode configuration" Category="Project"
+                  Description="The configuration Xcode builds. Empty: Visual Studio's own (Debug or Release).">
+    <StringProperty.DataSource>
+      <DataSource Persistence="ProjectFile" Label="Configuration" HasConfigurationCondition="True" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="MacDestination" DisplayName="Destination" Category="Project"
+                  Description="Where it runs: mac, simulator:NAME-OR-ID, device:ID or generic:iOS. The Mac Destination box of the toolbar sets it for you alone.">
+    <StringProperty.DataSource>
+      <DataSource Persistence="UserFile" HasConfigurationCondition="False" />
+    </StringProperty.DataSource>
+  </StringProperty>
+  <StringProperty Name="MacSyncRoot" DisplayName="Folder copied to macOS" Category="Project"
+                  Description="The folder whose copy macOS builds from, relative to this file. Empty: this project's folder. Name a folder above it where the project uses files beside its own folder." />
+  <StringProperty Name="MacSyncExclude" DisplayName="Files not copied to macOS" Category="Project"
+                  Description="Files and folders the copy leaves out, separated by semicolons: name/ for a folder, * and ** as wildcards. Version control, build output and Xcode's state of each user stay out anyway." />
+  <StringProperty Name="MacVm" DisplayName="VM" Category="Machine"
+                  Description="The vMac-M VM that builds and runs it. Empty: vMac-M's default VM, as Tools > Options > vMac-M sets it." />
+  <StringProperty Name="MacXcode" DisplayName="Xcode" Category="Machine"
+                  Description="The Xcode in macOS, by its path or version, such as 27.2. Empty: the newest one." />
+</Rule>

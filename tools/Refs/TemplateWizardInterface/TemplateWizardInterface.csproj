@@ -1,0 +1,22 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A reference assembly with the name, version (8.0.0.0) and public key of Visual Studio's
+    Microsoft.VisualStudio.TemplateWizardInterface: public signing puts the public key in without
+    the private key. vMac-M's extension compiles against it; Visual Studio loads its own.
+  -->
+  <PropertyGroup>
+    <AssemblyName>Microsoft.VisualStudio.TemplateWizardInterface</AssemblyName>
+    <RootNamespace>Microsoft.VisualStudio.TemplateWizard</RootNamespace>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <SignAssembly>true</SignAssembly>
+    <PublicSign>true</PublicSign>
+    <AssemblyOriginatorKeyFile>msshared.pubkey</AssemblyOriginatorKeyFile>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\out\Refs\</OutputPath>
+    <NoWarn>$(NoWarn);CS8597</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="EnvDTE" Version="17.14.40260" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

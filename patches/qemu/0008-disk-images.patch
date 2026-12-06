@@ -1,0 +1,315 @@
+Disk images on Windows.
+
+- What macOS deletes gives its space back to Windows: its TRIM frees the clusters of the image file,
+  which becomes sparse.
+- QEMU writes zeros without allocating them, and knows which parts of an image hold data, so
+  qemu-img copies, converts and compares only those.
+- macOS's firmware reads its disks through the drives macOS uses, when the command line gives it no
+  pflash drives: each image is open once, so a disk can be a qcow2 image on top of another one, as
+  a linked clone's is.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/block/file-win32.c b/block/file-win32.c
+index fbbe21f..95daeeb 100644
+--- a/block/file-win32.c
++++ b/block/file-win32.c
+@@ -51,6 +51,7 @@ typedef struct RawWin32AIOData {
+     size_t aio_nbytes;
+     int64_t aio_offset;
+     int aio_type;
++    bool *sparse;       /* discard: whether the file is sparse, made so */
+ } RawWin32AIOData;
+ 
+ typedef struct BDRVRawState {
+@@ -61,6 +62,11 @@ typedef struct BDRVRawState {
+     bool needs_alignment;
+     uint32_t probed_req_align;
+     uint32_t probed_mem_align;
++    /*
++     * A sparse file gives back the room of what is discarded: NTFS frees the
++     * clusters of a range that FSCTL_SET_ZERO_DATA zeroes.
++     */
++    bool sparse;
+ } BDRVRawState;
+ 
+ typedef struct BDRVRawReopenState {
+@@ -140,6 +146,64 @@ static int handle_aiocb_rw(RawWin32AIOData *aiocb, size_t *transferred)
+     return 0;
+ }
+ 
++/*
++ * DeviceIoControl on a handle that may be open for overlapped I/O and bound
++ * to win32-aio's completion port.
++ */
++static BOOL raw_ioctl(HANDLE hfile, DWORD code, void *in, DWORD in_size,
++                      void *out, DWORD out_size, DWORD *returned)
++{
++    OVERLAPPED ov = { 0 };
++    HANDLE event = CreateEvent(NULL, TRUE, FALSE, NULL);
++    BOOL ok;
++
++    if (!event) {
++        return FALSE;
++    }
++    /* The event's low bit keeps the completion off the completion port. */
++    ov.hEvent = (HANDLE)((uintptr_t)event | 1);
++    ok = DeviceIoControl(hfile, code, in, in_size, out, out_size, returned,
++                         &ov);
++    if (!ok && GetLastError() == ERROR_IO_PENDING) {
++        ok = GetOverlappedResult(hfile, &ov, returned, TRUE);
++    }
++    CloseHandle(event);
++    return ok;
++}
++
++/*
++ * Zeroes a range of the file. In a sparse file NTFS frees its clusters, so a
++ * discard makes the file sparse first.
++ */
++static int handle_aiocb_zero(RawWin32AIOData *aiocb, bool discard)
++{
++    FILE_ZERO_DATA_INFORMATION zero = {
++        .FileOffset.QuadPart = aiocb->aio_offset,
++        .BeyondFinalZero.QuadPart = aiocb->aio_offset + aiocb->aio_nbytes,
++    };
++    DWORD returned;
++
++    if (discard && !*aiocb->sparse) {
++        if (!raw_ioctl(aiocb->hfile, FSCTL_SET_SPARSE, NULL, 0, NULL, 0,
++                       &returned)) {
++            /* A volume without sparse files: nothing to give back */
++            return -ENOTSUP;
++        }
++        *aiocb->sparse = true;
++    }
++    if (!raw_ioctl(aiocb->hfile, FSCTL_SET_ZERO_DATA, &zero, sizeof(zero),
++                   NULL, 0, &returned)) {
++        DWORD err = GetLastError();
++
++        if (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED ||
++            err == ERROR_INVALID_PARAMETER) {
++            return -ENOTSUP;
++        }
++        return win32_error_to_errno(err);
++    }
++    return 0;
++}
++
+ static int aio_worker(void *arg)
+ {
+     RawWin32AIOData *aiocb = arg;
+@@ -171,6 +235,12 @@ static int aio_worker(void *arg)
+             ret = win32_error_to_errno(GetLastError());
+         }
+         break;
++    case QEMU_AIO_DISCARD:
++        ret = handle_aiocb_zero(aiocb, true);
++        break;
++    case QEMU_AIO_WRITE_ZEROES:
++        ret = handle_aiocb_zero(aiocb, false);
++        break;
+     default:
+         fprintf(stderr, "invalid aio request (0x%x)\n", aiocb->aio_type);
+         ret = -EINVAL;
+@@ -196,7 +266,8 @@ static int coroutine_fn paio_co_submit(BlockDriverState *bs, HANDLE hfile,
+         return -EINVAL;
+     }
+     acb.aio_nbytes = bytes;
+-    if (bytes && (bs->open_flags & BDRV_O_NOCACHE)) {
++    acb.sparse = &((BDRVRawState *)bs->opaque)->sparse;
++    if (bytes && qiov && (bs->open_flags & BDRV_O_NOCACHE)) {
+         if (!QEMU_IS_ALIGNED(offset, bs->bl.request_alignment) ||
+             !QEMU_IS_ALIGNED(bytes, bs->bl.request_alignment)) {
+             return -EINVAL;
+@@ -595,6 +666,16 @@ static int raw_open(BlockDriverState *bs, QDict *options, int flags,
+     /* When extending regular files, we get zeros from the OS */
+     bs->supported_truncate_flags = BDRV_REQ_ZERO_WRITE;
+ 
++    {
++        BY_HANDLE_FILE_INFORMATION info;
++
++        if (GetFileInformationByHandle(s->hfile, &info)) {
++            s->sparse = info.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE;
++        }
++    }
++    /* NTFS zeroes a range in place, and frees it in a sparse file. */
++    bs->supported_zero_flags = BDRV_REQ_MAY_UNMAP | BDRV_REQ_NO_FALLBACK;
++
+     qemu_opts_del(opts);
+     return 0;
+ 
+@@ -638,6 +719,82 @@ static int coroutine_fn raw_co_pwritev(BlockDriverState *bs,
+     return paio_co_submit(bs, s->hfile, offset, qiov, bytes, QEMU_AIO_WRITE);
+ }
+ 
++/* The guest's discard (TRIM) frees the range's clusters on this host. */
++static int coroutine_fn raw_co_pdiscard(BlockDriverState *bs, int64_t offset,
++                                        int64_t bytes)
++{
++    BDRVRawState *s = bs->opaque;
++
++    if (s->type != FTYPE_FILE) {
++        return -ENOTSUP;
++    }
++    return paio_co_submit(bs, s->hfile, offset, NULL, bytes,
++                          QEMU_AIO_DISCARD);
++}
++
++static int coroutine_fn raw_co_pwrite_zeroes(BlockDriverState *bs,
++                                             int64_t offset, int64_t bytes,
++                                             BdrvRequestFlags flags)
++{
++    BDRVRawState *s = bs->opaque;
++
++    if (s->type != FTYPE_FILE) {
++        return -ENOTSUP;
++    }
++    /*
++     * FSCTL_SET_ZERO_DATA frees what it zeroes in a sparse file: there the
++     * guest's request must allow that, else zeros are written.
++     */
++    if (s->sparse && !(flags & BDRV_REQ_MAY_UNMAP)) {
++        return -ENOTSUP;
++    }
++    return paio_co_submit(bs, s->hfile, offset, NULL, bytes,
++                          QEMU_AIO_WRITE_ZEROES);
++}
++
++/* Where the file holds data: a sparse file's holes read as zeros. */
++static int coroutine_fn raw_co_block_status(BlockDriverState *bs,
++                                            unsigned int mode,
++                                            int64_t offset, int64_t bytes,
++                                            int64_t *pnum, int64_t *map,
++                                            BlockDriverState **file)
++{
++    BDRVRawState *s = bs->opaque;
++    FILE_ALLOCATED_RANGE_BUFFER query, range;
++    DWORD returned = 0;
++    int ret;
++
++    *pnum = bytes;
++    *map = offset;
++    *file = bs;
++    if (!(mode & BDRV_WANT_ZERO) || s->type != FTYPE_FILE || !s->sparse) {
++        return BDRV_BLOCK_DATA | BDRV_BLOCK_OFFSET_VALID;
++    }
++    query.FileOffset.QuadPart = offset;
++    query.Length.QuadPart = bytes;
++    if (!raw_ioctl(s->hfile, FSCTL_QUERY_ALLOCATED_RANGES, &query,
++                   sizeof(query), &range, sizeof(range), &returned) &&
++        GetLastError() != ERROR_MORE_DATA) {
++        /* No information: no holes */
++        return BDRV_BLOCK_DATA | BDRV_BLOCK_OFFSET_VALID;
++    }
++    if (returned < sizeof(range)) {
++        ret = BDRV_BLOCK_ZERO;
++    } else if (range.FileOffset.QuadPart <= offset) {
++        int64_t end = range.FileOffset.QuadPart + range.Length.QuadPart;
++
++        *pnum = MIN(end - offset, bytes);
++        ret = BDRV_BLOCK_DATA;
++    } else {
++        *pnum = MIN(range.FileOffset.QuadPart - offset, bytes);
++        ret = BDRV_BLOCK_ZERO;
++    }
++    /* NTFS allocates whole clusters: the request alignment divides them. */
++    *pnum = QEMU_ALIGN_UP(*pnum, bs->bl.request_alignment);
++    *pnum = MIN(*pnum, bytes);
++    return ret | BDRV_BLOCK_OFFSET_VALID;
++}
++
+ static int coroutine_fn raw_co_flush_to_disk(BlockDriverState *bs)
+ {
+     BDRVRawState *s = bs->opaque;
+@@ -932,6 +1089,9 @@ BlockDriver bdrv_file = {
+     .bdrv_co_preadv          = raw_co_preadv,
+     .bdrv_co_pwritev         = raw_co_pwritev,
+     .bdrv_co_flush_to_disk   = raw_co_flush_to_disk,
++    .bdrv_co_pdiscard        = raw_co_pdiscard,
++    .bdrv_co_pwrite_zeroes   = raw_co_pwrite_zeroes,
++    .bdrv_co_block_status    = raw_co_block_status,
+ 
+     .bdrv_detach_aio_context = raw_detach_aio_context,
+     .bdrv_attach_aio_context = raw_attach_aio_context,
+diff --git a/hw/vmapple/bdif.c b/hw/vmapple/bdif.c
+index 4dc10c1..2edc791 100644
+--- a/hw/vmapple/bdif.c
++++ b/hw/vmapple/bdif.c
+@@ -153,7 +153,7 @@ static void vblk_cmd(uint64_t devid, BlockBackend *blk, uint64_t gp_addr,
+ 
+     le2cpu_req(&req);
+ 
+-    if (req.sector.len != sizeof(sector)) {
++    if (!blk || req.sector.len != sizeof(sector)) {
+         goto out;
+     }
+ 
+@@ -210,12 +210,18 @@ static void bdif_write(void *opaque, hwaddr offset,
+ 
+     switch (offset & ~REG_DEVID_MASK) {
+     case REG_CMD:
++        /*
++         * Without drives of its own, the firmware reads those of the
++         * vmapple-virtio-blk-pci devices, which the machine names aux and
++         * root.
++         */
+         switch (devid) {
+         case DEVID_ROOT:
+-            vblk_cmd(devid, s->root, value, 0x0);
++            vblk_cmd(devid, s->root ? s->root : blk_by_name("root"), value,
++                     0x0);
+             break;
+         case DEVID_AUX:
+-            vblk_cmd(devid, s->aux, value, 0x0);
++            vblk_cmd(devid, s->aux ? s->aux : blk_by_name("aux"), value, 0x0);
+             break;
+         }
+         break;
+diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
+index 7953307..17d969d 100644
+--- a/hw/vmapple/vmapple.c
++++ b/hw/vmapple/vmapple.c
+@@ -157,28 +157,29 @@ static void create_bdif(VMAppleMachineState *vms, MemoryRegion *mem)
+     DriveInfo *di_aux = drive_get(IF_PFLASH, 0, 0);
+     DriveInfo *di_root = drive_get(IF_PFLASH, 0, 1);
+ 
+-    if (!di_aux) {
+-        error_report("No AUX device. Please specify one as pflash drive.");
+-        exit(1);
+-    }
+-
+-    if (!di_root) {
++    /*
++     * Without pflash drives, the firmware reads the disks through the drives
++     * named aux and root, which the vmapple-virtio-blk-pci devices use (see
++     * bdif.c): each image is open once, so a qcow2 image's metadata is the
++     * same for the firmware and for macOS.
++     */
++    if (!di_root && di_aux) {
+         /* Fall back to the first IF_VIRTIO device as root device */
+         di_root = drive_get(IF_VIRTIO, 0, 0);
+     }
+ 
+-    if (!di_root) {
+-        error_report("No root device. Please specify one as virtio drive.");
+-        exit(1);
+-    }
+-
+     /* PV backdoor device */
+     bdif = qdev_new(TYPE_VMAPPLE_BDIF);
+     bdif_sb = SYS_BUS_DEVICE(bdif);
+     sysbus_mmio_map(bdif_sb, 0, vms->memmap[VMAPPLE_BDOOR].base);
+ 
+-    qdev_prop_set_drive(DEVICE(bdif), "aux", blk_by_legacy_dinfo(di_aux));
+-    qdev_prop_set_drive(DEVICE(bdif), "root", blk_by_legacy_dinfo(di_root));
++    if (di_aux) {
++        qdev_prop_set_drive(DEVICE(bdif), "aux", blk_by_legacy_dinfo(di_aux));
++    }
++    if (di_root) {
++        qdev_prop_set_drive(DEVICE(bdif), "root",
++                            blk_by_legacy_dinfo(di_root));
++    }
+ 
+     sysbus_realize_and_unref(bdif_sb, &error_fatal);
+ }

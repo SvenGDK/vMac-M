@@ -1,0 +1,342 @@
+// vMac-M by SvenGDK
+// Copyright (C) 2026 SvenGDK
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+/*
+ * What the agent uses of macOS, declared here: the build has no Apple SDK. The classes are looked
+ * up when the agent runs (objc_getClass), so only C functions and the Objective-C runtime are
+ * linked, against the stubs in guest/stubs. Values of constants are those macOS defines.
+ */
+#ifndef VMAC_SDK_H
+#define VMAC_SDK_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ------------------------------------------------------------------ libSystem */
+
+typedef long ssize_t;
+typedef int pid_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+typedef long off_t_; /* off_t is 64-bit on macOS */
+typedef long time_t;
+typedef unsigned short mode_t;
+typedef unsigned int socklen_t;
+typedef unsigned long tcflag_t;
+typedef unsigned char cc_t;
+typedef unsigned long speed_t;
+typedef struct _opaque_pthread_t *pthread_t;
+typedef struct { long sig; char opaque[56]; } pthread_mutex_t;
+typedef struct { long sig; char opaque[40]; } pthread_cond_t;
+typedef struct { long sig; char opaque[56]; } pthread_attr_t;
+
+struct timespec { time_t tv_sec; long tv_nsec; };
+struct pollfd { int fd; short events; short revents; };
+struct termios {
+    tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
+    cc_t c_cc[20];
+    speed_t c_ispeed, c_ospeed;
+};
+struct stat_ {
+    int32_t st_dev; uint16_t st_mode; uint16_t st_nlink; uint64_t st_ino; uint32_t st_uid;
+    uint32_t st_gid; int32_t st_rdev; struct timespec st_atimespec, st_mtimespec, st_ctimespec,
+    st_birthtimespec; int64_t st_size; int64_t st_blocks; int32_t st_blksize; uint32_t st_flags;
+    uint32_t st_gen; int32_t st_lspare; int64_t st_qspare[2];
+};
+
+#define O_RDONLY    0x0000
+#define O_WRONLY    0x0001
+#define O_RDWR      0x0002
+#define O_NONBLOCK  0x0004
+#define O_CREAT     0x0200
+#define O_TRUNC     0x0400
+#define O_EXCL      0x0800
+#define O_EXLOCK    0x0020
+#define O_NOCTTY    0x20000
+#define O_CLOEXEC   0x1000000
+#define F_GETFL     3
+#define F_SETFL     4
+#define POLLIN      0x0001
+#define POLLOUT     0x0004
+#define POLLERR     0x0008
+#define POLLHUP     0x0010
+#define POLLNVAL    0x0020
+#define EINTR       4
+#define EAGAIN      35
+#define EBUSY       16
+#define ENOENT      2
+#define EEXIST      17
+#define TCSANOW     0
+#define TCIOFLUSH   3
+#define SIGPIPE     13
+#define SIG_IGN     ((void (*)(int))1)
+#define S_IFMT      0170000
+#define S_IFDIR     0040000
+#define S_IFREG     0100000
+
+extern int *__error(void);
+#define errno (*__error())
+
+int open(const char *path, int flags, ...);
+int close(int fd);
+ssize_t read(int fd, void *buf, size_t n);
+ssize_t write(int fd, const void *buf, size_t n);
+int fcntl(int fd, int cmd, ...);
+int poll(struct pollfd *fds, unsigned int n, int timeout);
+int tcgetattr(int fd, struct termios *t);
+int tcsetattr(int fd, int when, const struct termios *t);
+int tcflush(int fd, int what);
+void cfmakeraw(struct termios *t);
+int mkdir(const char *path, mode_t mode);
+int unlink(const char *path);
+int rmdir(const char *path);
+int rename(const char *from, const char *to);
+int stat(const char *path, struct stat_ *st) __asm("_stat");
+int usleep(unsigned int usec);
+int nanosleep(const struct timespec *req, struct timespec *rem);
+uid_t getuid(void);
+pid_t getpid(void);
+char *getenv(const char *name);
+typedef void *posix_spawn_file_actions_t;
+typedef void *posix_spawnattr_t;
+int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+                const posix_spawnattr_t *attrs, char *const argv[], char *const envp[]);
+pid_t waitpid(pid_t pid, int *status, int options);
+char ***_NSGetEnviron(void);
+void *malloc(size_t n);
+void *calloc(size_t n, size_t size);
+void *realloc(void *p, size_t n);
+void free(void *p);
+void *memcpy(void *d, const void *s, size_t n);
+void *memmove(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, size_t n);
+char *strchr(const char *s, int c);
+char *strrchr(const char *s, int c);
+char *strdup(const char *s);
+int snprintf(char *buf, size_t n, const char *fmt, ...);
+void exit(int code);
+void (*signal(int sig, void (*handler)(int)))(int);
+time_t time(time_t *t);
+int pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *arg);
+int pthread_detach(pthread_t t);
+int pthread_mutex_init(pthread_mutex_t *m, const void *attr);
+int pthread_mutex_lock(pthread_mutex_t *m);
+int pthread_mutex_unlock(pthread_mutex_t *m);
+uint64_t mach_absolute_time(void);
+#define RTLD_NOW 0x2
+void *dlopen(const char *path, int mode);
+void *dlsym(void *handle, const char *symbol);
+typedef struct { uint32_t numer; uint32_t denom; } mach_timebase_info_data_t;
+int mach_timebase_info(mach_timebase_info_data_t *info);
+
+/* CommonCrypto, in libSystem */
+#define CC_SHA256_DIGEST_LENGTH 32
+unsigned char *CC_SHA256(const void *data, uint32_t len, unsigned char *md);
+
+/* ------------------------------------------------------------ CoreFoundation */
+
+typedef const void *CFTypeRef;
+typedef const struct __CFString *CFStringRef;
+typedef const struct __CFArray *CFArrayRef;
+typedef const struct __CFDictionary *CFDictionaryRef;
+typedef const struct __CFNumber *CFNumberRef;
+typedef const struct __CFBoolean *CFBooleanRef;
+typedef const struct __CFAllocator *CFAllocatorRef;
+typedef long CFIndex;
+typedef unsigned long CFTypeID;
+typedef uint32_t CFStringEncoding;
+typedef bool Boolean;
+
+#define kCFStringEncodingUTF8 0x08000100
+#define kCFNumberSInt32Type   3
+#define kCFNumberSInt64Type   4
+#define kCFNumberDoubleType   13
+#define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
+
+CFIndex CFArrayGetCount(CFArrayRef a);
+const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i);
+const void *CFDictionaryGetValue(CFDictionaryRef d, const void *key);
+Boolean CFNumberGetValue(CFNumberRef n, int type, void *out);
+Boolean CFBooleanGetValue(CFBooleanRef b);
+Boolean CFStringGetCString(CFStringRef s, char *buf, CFIndex size, CFStringEncoding e);
+CFIndex CFStringGetLength(CFStringRef s);
+CFIndex CFStringGetMaximumSizeForEncoding(CFIndex length, CFStringEncoding e);
+CFTypeID CFGetTypeID(CFTypeRef t);
+CFTypeID CFStringGetTypeID(void);
+CFTypeID CFNumberGetTypeID(void);
+CFTypeID CFBooleanGetTypeID(void);
+CFTypeID CFArrayGetTypeID(void);
+CFTypeRef CFRetain(CFTypeRef t);
+void CFRelease(CFTypeRef t);
+extern const CFBooleanRef kCFBooleanTrue;
+extern const CFBooleanRef kCFBooleanFalse;
+
+typedef double CFTimeInterval;
+#define kCFRunLoopRunFinished 1
+extern const CFStringRef kCFRunLoopDefaultMode;
+int32_t CFRunLoopRunInMode(CFStringRef mode, CFTimeInterval seconds, Boolean returnAfterSourceHandled);
+
+extern const CFStringRef kCFPreferencesAnyApplication;
+CFTypeRef CFPreferencesCopyAppValue(CFStringRef key, CFStringRef app);
+void CFPreferencesSetAppValue(CFStringRef key, CFTypeRef value, CFStringRef app);
+Boolean CFPreferencesAppSynchronize(CFStringRef app);
+
+/* ---------------------------------------------------------------- CoreGraphics */
+
+typedef double CGFloat;
+typedef struct CGPoint { CGFloat x, y; } CGPoint;
+typedef struct CGSize { CGFloat width, height; } CGSize;
+typedef struct CGRect { CGPoint origin; CGSize size; } CGRect;
+typedef uint32_t CGDirectDisplayID;
+typedef uint32_t CGWindowID;
+typedef struct CGImage *CGImageRef;
+typedef struct CGDisplayMode *CGDisplayModeRef;
+
+#define kCGWindowListOptionOnScreenOnly        (1 << 0)
+#define kCGWindowListExcludeDesktopElements    (1 << 4)
+#define kCGNullWindowID                        0
+
+CFArrayRef CGWindowListCopyWindowInfo(uint32_t option, CGWindowID relativeTo);
+bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef d, CGRect *rect);
+CGDirectDisplayID CGMainDisplayID(void);
+CGRect CGDisplayBounds(CGDirectDisplayID d);
+CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID d);
+size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef m);
+size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef m);
+void CGDisplayModeRelease(CGDisplayModeRef m);
+CFDictionaryRef CGSessionCopyCurrentDictionary(void);
+bool CGPreflightScreenCaptureAccess(void);
+bool CGRequestScreenCaptureAccess(void);
+size_t CGImageGetWidth(CGImageRef i);
+size_t CGImageGetHeight(CGImageRef i);
+
+/* ------------------------------------------------------------------ Accessibility */
+
+typedef const struct __AXUIElement *AXUIElementRef;
+typedef const struct __AXValue *AXValueRef;
+typedef int32_t AXError;
+#define kAXErrorSuccess 0
+#define kAXValueCGPointType 1
+#define kAXValueCGSizeType 2
+
+AXUIElementRef AXUIElementCreateApplication(pid_t pid);
+AXError AXUIElementCopyElementAtPosition(AXUIElementRef application, float x, float y, AXUIElementRef *element);
+AXError AXUIElementCopyAttributeValue(AXUIElementRef e, CFStringRef attr, CFTypeRef *value);
+AXError AXUIElementSetAttributeValue(AXUIElementRef e, CFStringRef attr, CFTypeRef value);
+AXError AXUIElementPerformAction(AXUIElementRef e, CFStringRef action);
+AXError AXUIElementSetMessagingTimeout(AXUIElementRef e, float seconds);
+AXValueRef AXValueCreate(int type, const void *value);
+bool AXValueGetValue(AXValueRef v, int type, void *out);
+bool AXIsProcessTrusted(void);
+bool AXIsProcessTrustedWithOptions(CFDictionaryRef options);
+
+/* ------------------------------------------------------------- Objective-C */
+
+typedef bool BOOL;
+#define YES true
+#define NO false
+#define nil ((id)0)
+typedef long NSInteger;
+typedef unsigned long NSUInteger;
+typedef CGPoint NSPoint;
+typedef CGSize NSSize;
+typedef CGRect NSRect;
+
+id objc_getClass(const char *name);
+
+#define NSUTF8StringEncoding 4
+#define NSBitmapImageFileTypePNG 4
+#define NSApplicationActivateAllWindows (1 << 0)
+#define NSApplicationActivateIgnoringOtherApps (1 << 1)
+#define NSActivityUserInitiatedAllowingIdleSystemSleep (0x00FFFFFFULL & ~(1ULL << 20))
+#define NSActivityLatencyCritical 0xFF00000000ULL
+#define NSJSONWritingSortedKeys (1 << 1)
+
+/* Every message the agent sends, so the compiler knows its types. */
+@protocol VMacMethods
++ (id)alloc;
+- (id)init;
++ (id)stringWithUTF8String:(const char *)s;
+- (id)initWithBytes:(const void *)bytes length:(NSUInteger)length encoding:(NSUInteger)encoding;
+- (const char *)UTF8String;
+- (NSUInteger)lengthOfBytesUsingEncoding:(NSUInteger)encoding;
+- (BOOL)isEqualToString:(id)other;
++ (id)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
++ (id)dataWithContentsOfFile:(id)path;
+- (const void *)bytes;
+- (NSUInteger)length;
+- (BOOL)writeToFile:(id)path atomically:(BOOL)atomically;
++ (id)array;
++ (id)arrayWithObject:(id)object;
+- (NSUInteger)count;
+- (id)objectAtIndex:(NSUInteger)index;
+- (void)addObject:(id)object;
++ (id)dictionary;
+- (id)objectForKey:(id)key;
+- (void)setObject:(id)object forKey:(id)key;
++ (id)numberWithBool:(BOOL)value;
++ (id)numberWithLongLong:(long long)value;
++ (id)numberWithDouble:(double)value;
+- (long long)longLongValue;
+- (double)doubleValue;
+- (BOOL)boolValue;
++ (id)fileURLWithPath:(id)path;
++ (id)URLWithString:(id)string;
+- (id)path;
+- (BOOL)isFileURL;
+- (id)lastPathComponent;
++ (id)generalPasteboard;
+- (NSInteger)changeCount;
+- (NSInteger)clearContents;
+- (id)types;
+- (id)pasteboardItems;
+- (id)componentsJoinedByString:(id)separator;
+- (BOOL)isEqual:(id)other;
+- (id)dataForType:(id)type;
+- (id)stringForType:(id)type;
+- (BOOL)setData:(id)data forType:(id)type;
+- (BOOL)setString:(id)string forType:(id)type;
+- (BOOL)writeObjects:(id)objects;
+- (id)readObjectsForClasses:(id)classes options:(id)options;
+- (id)accessBehavior;
++ (id)sharedWorkspace;
+- (id)frontmostApplication;
+- (BOOL)openURL:(id)url;
++ (id)runningApplicationWithProcessIdentifier:(pid_t)pid;
+- (id)bundleIdentifier;
+- (id)localizedName;
+- (id)icon;
+- (pid_t)processIdentifier;
+- (BOOL)activateWithOptions:(NSUInteger)options;
+- (BOOL)terminate;
+- (BOOL)isHidden;
+- (BOOL)unhide;
+- (CGImageRef)CGImageForProposedRect:(NSRect *)rect context:(id)context hints:(id)hints;
+- (id)TIFFRepresentation;
+- (id)initWithData:(id)data;
+- (id)initWithCGImage:(CGImageRef)image;
+- (id)representationUsingType:(NSUInteger)type properties:(id)properties;
++ (id)imageRepWithData:(id)data;
++ (id)currentSystemCursor;
+- (id)image;
+- (NSPoint)hotSpot;
+- (NSSize)size;
++ (id)processInfo;
+- (id)beginActivityWithOptions:(unsigned long long)options reason:(id)reason;
++ (id)JSONObjectWithData:(id)data options:(NSUInteger)options error:(id *)error;
++ (id)dataWithJSONObject:(id)object options:(NSUInteger)options error:(id *)error;
++ (id)defaultManager;
+- (BOOL)createDirectoryAtPath:(id)path withIntermediateDirectories:(BOOL)intermediate
+                   attributes:(id)attributes error:(id *)error;
+- (BOOL)removeItemAtPath:(id)path error:(id *)error;
+- (id)stringByAppendingPathComponent:(id)component;
+- (NSUInteger)hash;
+@end
+
+#endif

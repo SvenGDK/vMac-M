@@ -1,0 +1,75 @@
+; vMac-M by SvenGDK
+; Copyright (C) 2026 SvenGDK
+; SPDX-License-Identifier: GPL-2.0-or-later
+
+; vMac-M's registrations in Visual Studio's own form: the debugger that runs projects of the Mac, and
+; the grammars that color Swift and Objective-C. The package registers the project type itself.
+
+; ------------------------------------------------------------------ the debugger: Xcode's LLDB through lldb-dap
+; The adapter launcher: Visual Studio's Debug Adapter Host creates it from these values (assembly, class, code base).
+[$RootKey$\CLSID\{8D3B5F1A-2C7E-4A9D-B6F0-5E4C3A2B1D98}]
+@="VMacM.VisualStudio.Debugging.AdapterLauncher"
+"InprocServer32"="$WinDir$\SYSTEM32\MSCOREE.DLL"
+"Assembly"="VMacM.VisualStudio, Version=1.0.0.0, Culture=neutral, PublicKeyToken=17a4e3d556506842"
+"Class"="VMacM.VisualStudio.Debugging.AdapterLauncher"
+"CodeBase"="$PackageFolder$\VMacM.VisualStudio.dll"
+"ThreadingModel"="Both"
+
+[$RootKey$\AD7Metrics\Engine\{4F2A8C6E-9B13-4D7A-8E5C-3A1B7D9F0C62}]
+@="Mac (vMac-M)"
+"CLSID"="{DAB324E9-7B35-454C-ACA8-F6BB0D5C8673}"
+"AlwaysLoadLocal"=dword:00000001
+"AddressBP"=dword:00000000
+"CallStackBP"=dword:00000000
+"ConditionalBP"=dword:00000001
+"Attach"=dword:00000000
+"Exceptions"=dword:00000001
+"ExceptionConditions"=dword:00000000
+"SetNextStatement"=dword:00000000
+"Name"="Mac (vMac-M)"
+"Language"="Swift"
+"LanguageId"="{00000000-0000-0000-0000-000000000000}"
+"AdapterLauncher"="{8D3B5F1A-2C7E-4A9D-B6F0-5E4C3A2B1D98}"
+"SupportsEESearch"=dword:00000001
+"SuppressModulesRequestOnAttach"=dword:00000001
+"ExceptionBreakpointCategory"="{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}"
+
+[$RootKey$\AD7Metrics\Engine\{4F2A8C6E-9B13-4D7A-8E5C-3A1B7D9F0C62}\ExceptionCategoryMappings]
+"Swift and Objective-C"="{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}"
+
+; The exceptions lldb-dap can stop at: the filters it offers in its answer to initialize
+[$RootKey$\AD7Metrics\Engine\{4F2A8C6E-9B13-4D7A-8E5C-3A1B7D9F0C62}\ExceptionBreakpointMappings]
+"Swift Throw"="swift_throw"
+"Swift Catch"="swift_catch"
+"Objective-C Throw"="objc_throw"
+"Objective-C Catch"="objc_catch"
+"C++ Throw"="cpp_throw"
+"C++ Catch"="cpp_catch"
+
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}]
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C]
+"State"=dword:00010000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\Swift Throw]
+"State"=dword:00000000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\Swift Catch]
+"State"=dword:00000000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\Objective-C Throw]
+"State"=dword:00000000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\Objective-C Catch]
+"State"=dword:00000000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\C++ Throw]
+"State"=dword:00000000
+[$RootKey$\AD7Metrics\Exception\{6B8D0F2A-4C6E-4E8A-9C1E-3F5A7B9D1E24}\Swift and Objective-C\C++ Catch]
+"State"=dword:00000000
+
+; ------------------------------------------------------------------ colors and editing of Swift and Objective-C
+[$RootKey$\TextMate\Repositories]
+"vMac-M"="$PackageFolder$\Grammars"
+
+[$RootKey$\TextMate\LanguageConfiguration\GrammarMapping]
+"source.swift"="$PackageFolder$\Grammars\swift.language-configuration.json"
+"source.objc"="$PackageFolder$\Grammars\objective-c.language-configuration.json"
+
+[$RootKey$\TextMate\LanguageConfiguration\ContentTypeMapping]
+"swift"="$PackageFolder$\Grammars\swift.language-configuration.json"
+"objective-c"="$PackageFolder$\Grammars\objective-c.language-configuration.json"

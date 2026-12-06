@@ -1,0 +1,198 @@
+Project folders for builds in macOS.
+
+- The shared-folder device takes projects=on: its root is a folder of links (NTFS junctions) to
+  project folders of Windows, which macOS sees as folders of one volume. A link of the root leads
+  into its project folder; links further down stay links and lead nowhere outside it.
+- Projects are named by path, not by file ID, so a project folder on any drive of Windows works.
+- The root itself takes no new files, renames or removals: vMac-M adds and removes its links.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
+index 4dc6ff0..65b0e7e 100644
+--- a/hw/virtio/virtio-fs-local.c
++++ b/hw/virtio/virtio-fs-local.c
+@@ -375,6 +375,7 @@ struct FsLocalHost {
+     bool has_streams;
+     bool has_hardlinks;
+     bool drive_root;
++    bool projects;              /* the top's junctions are project folders */
+     uint32_t cluster;
+     GHashTable *inodes;         /* nodeid -> FsInode */
+     GHashTable *ids;            /* FILE_ID_128 -> FsInode, by ID */
+@@ -631,10 +632,73 @@ static NTSTATUS fs_nt_open(HANDLE dir, const WCHAR *name, size_t name_len,
+     return st;
+ }
+ 
++/* Whether @name of @n characters in the folder @dir is a junction. */
++static bool fs_is_junction(HANDLE dir, const WCHAR *name, size_t n)
++{
++    FILE_ATTRIBUTE_TAG_INFO tag;
++    HANDLE fh;
++    bool yes;
++
++    if (!NT_SUCCESS(fs_nt_open(dir, name, n, FILE_READ_ATTRIBUTES, 0,
++                               FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0,
++                               &fh, NULL))) {
++        return false;
++    }
++    yes = GetFileInformationByHandleEx(fh, FileAttributeTagInfo, &tag,
++                                       sizeof(tag)) &&
++          (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
++          tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT;
++    CloseHandle(fh);
++    return yes;
++}
++
++/*
++ * Projects mode: each junction at the folder's top is a project folder of
++ * this host, which vMac-M linked there. The first part of @path names one:
++ * the open follows it, and opens the rest below it as in any shared folder,
++ * where links stay links.
++ */
++static int fs_open_project_path(FsLocalHost *h, const WCHAR *path,
++                                ACCESS_MASK access, ULONG options,
++                                HANDLE *out)
++{
++    const WCHAR *sep = wcschr(path, L'\\');
++    size_t first = sep ? (size_t)(sep - path) : wcslen(path);
++    HANDLE top;
++    NTSTATUS st;
++
++    if (!fs_is_junction(h->root, path, first)) {
++        st = fs_nt_open(h->root, path, wcslen(path), access, 0, FS_FILE_OPEN,
++                        options | FS_FILE_OPEN_REPARSE_POINT,
++                        FS_OBJ_DONT_REPARSE, out, NULL);
++        return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++    }
++    if (!sep) {
++        /* The project folder itself */
++        st = fs_nt_open(h->root, path, first, access, 0, FS_FILE_OPEN,
++                        options & ~FS_FILE_OPEN_REPARSE_POINT, 0, out, NULL);
++        return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++    }
++    st = fs_nt_open(h->root, path, first, FILE_TRAVERSE, 0, FS_FILE_OPEN,
++                    FS_FILE_DIRECTORY_FILE, 0, &top, NULL);
++    if (!NT_SUCCESS(st)) {
++        *out = INVALID_HANDLE_VALUE;
++        return fs_nt_error(st);
++    }
++    st = fs_nt_open(top, sep + 1, wcslen(sep + 1), access, 0, FS_FILE_OPEN,
++                    options | FS_FILE_OPEN_REPARSE_POINT, FS_OBJ_DONT_REPARSE,
++                    out, NULL);
++    CloseHandle(top);
++    return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++}
++
+ /* Opens @node itself, without following it if it is a link. */
+ static int fs_open_node(FsLocalHost *h, const FsNode *node,
+                         ACCESS_MASK access, ULONG options, HANDLE *out)
+ {
++    if (h->projects && node->path && node->path[0]) {
++        return fs_open_project_path(h, node->path, access, options, out);
++    }
+     if (h->by_id) {
+         FILE_ID_DESCRIPTOR desc = { .dwSize = sizeof(desc) };
+         desc.Type = ExtendedFileIdType;
+@@ -1394,6 +1458,28 @@ static int fs_op_lookup(FsCall *c)
+         ret = fs_nt_error(st);
+         goto out;
+     }
++    if (c->h->projects && parent.nodeid == FS_ROOT_ID) {
++        /* A project folder: the guest sees the folder the junction names. */
++        FILE_ATTRIBUTE_TAG_INFO tag;
++        if (GetFileInformationByHandleEx(child, FileAttributeTagInfo, &tag,
++                                         sizeof(tag)) &&
++            (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
++            tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
++            CloseHandle(child);
++            st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA,
++                            0, FS_FILE_OPEN, FS_FILE_DIRECTORY_FILE, 0, &child,
++                            NULL);
++            if (st == FS_STATUS_ACCESS_DENIED) {
++                st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES, 0,
++                                FS_FILE_OPEN, FS_FILE_DIRECTORY_FILE, 0, &child,
++                                NULL);
++            }
++            if (!NT_SUCCESS(st)) {
++                ret = fs_nt_error(st);
++                goto out;
++            }
++        }
++    }
+     ret = fs_reply_entry(c, &parent, wname, child, NULL);
+ out:
+     if (child != INVALID_HANDLE_VALUE) {
+@@ -1685,8 +1771,14 @@ static int fs_op_readlink(FsCall *c)
+ static int fs_open_parent(FsCall *c, FsNode *parent, ACCESS_MASK access,
+                           HANDLE *dir)
+ {
+-    int ret = fs_node_get(c->h, c->in->nodeid, parent);
++    int ret;
+ 
++    /* In projects mode, vMac-M alone adds and removes the top's folders. */
++    if (c->h->projects && c->in->nodeid == FS_ROOT_ID) {
++        memset(parent, 0, sizeof(*parent));
++        return -FE_ACCES;
++    }
++    ret = fs_node_get(c->h, c->in->nodeid, parent);
+     if (ret < 0) {
+         return ret;
+     }
+@@ -1945,6 +2037,10 @@ static int fs_rename_common(FsCall *c, uint64_t newdir, uint32_t flags,
+     if (ret < 0) {
+         return ret;
+     }
++    if (c->h->projects && newdir == FS_ROOT_ID) {
++        ret = -FE_ACCES; /* the top's folders are vMac-M's to add */
++        goto out;
++    }
+     ret = fs_node_get(c->h, newdir, &target_parent);
+     if (ret < 0) {
+         goto out;
+@@ -2618,7 +2714,11 @@ static int fs_list(FsLocalHost *h, FsHandle *handle, const WCHAR *dir_path)
+                 e.name = g_new(WCHAR, e.name_len + 1);
+                 memcpy(e.name, name, name_bytes);
+                 e.name[e.name_len] = 0;
+-                if (attrs & FILE_ATTRIBUTE_REPARSE_POINT &&
++                if (h->projects && !*dir_path &&
++                    attrs & FILE_ATTRIBUTE_REPARSE_POINT &&
++                    tag == IO_REPARSE_TAG_MOUNT_POINT) {
++                    e.type = FS_DT_DIR; /* a project folder */
++                } else if (attrs & FILE_ATTRIBUTE_REPARSE_POINT &&
+                     (tag == IO_REPARSE_TAG_SYMLINK ||
+                      tag == IO_REPARSE_TAG_MOUNT_POINT ||
+                      tag == IO_REPARSE_TAG_LX_SYMLINK)) {
+@@ -3573,6 +3673,12 @@ static FsLocalHost *fs_open_host(VirtIOFSLocal *s, Error **errp)
+     h->by_id = (fs_flags & FILE_SUPPORTS_OPEN_BY_FILE_ID) &&
+                GetFileInformationByHandleEx(h->root, FileIdInfo, &idinfo,
+                                             sizeof(idinfo));
++    /* Project folders lie on any volume, where IDs of the top's volume don't
++     * reach: by path, then. */
++    h->projects = s->projects;
++    if (h->projects) {
++        h->by_id = false;
++    }
+     h->has_ea = fs_flags & FILE_SUPPORTS_EXTENDED_ATTRIBUTES;
+     h->has_streams = fs_flags & FILE_NAMED_STREAMS;
+     h->has_hardlinks = fs_flags & FILE_SUPPORTS_HARD_LINKS;
+@@ -3705,6 +3811,7 @@ static const Property fs_properties[] = {
+     DEFINE_PROP_UINT16("queue-size", VirtIOFSLocal, queue_size, 256),
+     DEFINE_PROP_UINT8("trace", VirtIOFSLocal, trace, 0),
+     DEFINE_PROP_UINT32("readahead", VirtIOFSLocal, readahead, FS_MAX_WRITE),
++    DEFINE_PROP_BOOL("projects", VirtIOFSLocal, projects, false),
+ };
+ 
+ static void fs_class_init(ObjectClass *klass, const void *data)
+diff --git a/include/hw/virtio/virtio-fs-local.h b/include/hw/virtio/virtio-fs-local.h
+index 2ba176c..bfb9350 100644
+--- a/include/hw/virtio/virtio-fs-local.h
++++ b/include/hw/virtio/virtio-fs-local.h
+@@ -34,6 +34,7 @@ struct VirtIOFSLocal {
+     uint16_t queue_size;
+     uint8_t trace;          /* 1: times of requests, 2: each request too */
+     uint32_t readahead;     /* offered to the guest; 0: what it asks */
++    bool projects;          /* the folder's top holds junctions to project folders */
+ 
+     VirtQueue *hiprio_vq;
+     VirtQueue *request_vq;

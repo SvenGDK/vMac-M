@@ -1,0 +1,210 @@
+{
+  "name": "Objective-C",
+  "scopeName": "source.objc",
+  "fileTypes": [ "m", "mm", "h" ],
+  "patterns": [ { "include": "#code" } ],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#preprocessor" },
+        { "include": "#strings" },
+        { "include": "#objc-literals" },
+        { "include": "#objc-keywords" },
+        { "include": "#method-declaration" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#constants" },
+        { "include": "#numbers" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.objc",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "patterns": [ { "include": "#comment-tasks" } ]
+        },
+        {
+          "name": "comment.block.objc",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [ { "include": "#comment-tasks" } ]
+        },
+        {
+          "name": "comment.line.double-slash.objc",
+          "begin": "//",
+          "end": "(?<!\\\\)$",
+          "patterns": [ { "include": "#comment-tasks" } ]
+        }
+      ]
+    },
+    "comment-tasks": {
+      "match": "\\b(TODO|FIXME|MARK|NOTE|HACK|WARNING)\\b:?",
+      "name": "keyword.other.task.objc"
+    },
+    "preprocessor": {
+      "patterns": [
+        {
+          "begin": "^\\s*(#\\s*(?:import|include|include_next))\\b\\s*",
+          "beginCaptures": { "1": { "name": "keyword.control.directive.import.objc" } },
+          "end": "$",
+          "patterns": [
+            { "match": "<[^>]*>", "name": "string.quoted.other.lt-gt.include.objc" },
+            { "match": "\"[^\"]*\"", "name": "string.quoted.double.include.objc" },
+            { "include": "#comments" }
+          ]
+        },
+        {
+          "begin": "^\\s*(#\\s*define)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": { "1": { "name": "keyword.control.directive.define.objc" }, "2": { "name": "entity.name.function.preprocessor.objc" } },
+          "end": "(?<!\\\\)$",
+          "patterns": [ { "include": "#comments" }, { "include": "#strings" }, { "include": "#numbers" }, { "include": "#keywords" }, { "include": "#types" } ]
+        },
+        {
+          "begin": "^\\s*(#\\s*(?:if|ifdef|ifndef|elif|else|endif|undef|pragma|error|warning|line))\\b",
+          "beginCaptures": { "1": { "name": "keyword.control.directive.objc" } },
+          "end": "(?<!\\\\)$",
+          "patterns": [
+            { "match": "\\b(defined|__has_include|__has_feature|__has_attribute|__has_builtin)\\b", "name": "keyword.control.directive.operator.objc" },
+            { "match": "\\bmark\\b.*$", "name": "meta.section.pragma-mark.objc" },
+            { "include": "#comments" }, { "include": "#strings" }, { "include": "#numbers" }
+          ]
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.objc",
+          "begin": "@?\"",
+          "end": "\"|(?<!\\\\)$",
+          "patterns": [ { "include": "#string-escapes" }, { "include": "#format-specifiers" } ]
+        },
+        {
+          "name": "string.quoted.single.objc",
+          "begin": "'",
+          "end": "'|(?<!\\\\)$",
+          "patterns": [ { "include": "#string-escapes" } ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "match": "\\\\(?:[abefnrtv'\"?\\\\]|[0-7]{1,3}|x[0-9a-fA-F]+|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})",
+      "name": "constant.character.escape.objc"
+    },
+    "format-specifiers": {
+      "match": "%(?:[0-9]+\\$)?[-+ #0]*(?:[0-9]+|\\*)?(?:\\.(?:[0-9]+|\\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@diouxXDOUeEfFgGaAcCsSpn%]",
+      "name": "constant.other.placeholder.objc"
+    },
+    "objc-literals": {
+      "patterns": [
+        { "match": "@(?=[\\[{(])", "name": "keyword.operator.literal.objc" },
+        { "match": "@(YES|NO|true|false)\\b", "name": "constant.language.boolean.objc" },
+        { "match": "@-?[0-9][0-9.]*[a-zA-Z]*\\b", "name": "constant.numeric.boxed.objc" }
+      ]
+    },
+    "objc-keywords": {
+      "patterns": [
+        {
+          "match": "(@(?:interface|implementation|protocol|category))\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "storage.type.objc" }, "2": { "name": "entity.name.type.objc" } }
+        },
+        {
+          "match": "@(interface|implementation|protocol|end|class|property|synthesize|dynamic|selector|encode|protocol|try|catch|finally|throw|autoreleasepool|synchronized|optional|required|public|private|protected|package|import|available|compatibility_alias|defs)\\b",
+          "name": "keyword.other.objc"
+        },
+        {
+          "match": "\\b(nonatomic|atomic|strong|weak|copy|assign|retain|readonly|readwrite|nullable|nonnull|null_resettable|null_unspecified|getter|setter|class|direct|unsafe_unretained)\\b(?=[^()]*\\))",
+          "name": "storage.modifier.property-attribute.objc"
+        }
+      ]
+    },
+    "method-declaration": {
+      "match": "^\\s*([-+])\\s*(?:\\(([^)]*)\\))?\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.method.objc" },
+        "2": { "patterns": [ { "include": "#keywords" }, { "include": "#types" } ] },
+        "3": { "name": "entity.name.function.objc" }
+      }
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(struct|union|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "storage.type.objc" }, "2": { "name": "entity.name.type.objc" } }
+        },
+        {
+          "match": "\\b(typedef)\\b",
+          "name": "storage.type.typedef.objc"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "\\b(if|else|for|while|do|switch|case|default|break|continue|return|goto|in)\\b",
+          "name": "keyword.control.objc"
+        },
+        {
+          "match": "\\b(sizeof|alignof|_Alignof|typeof|__typeof__|__typeof|offsetof)\\b",
+          "name": "keyword.operator.objc"
+        },
+        {
+          "match": "\\b(static|extern|const|volatile|inline|register|restrict|auto|signed|unsigned|__block|__weak|__strong|__unsafe_unretained|__autoreleasing|__kindof|__nonnull|__nullable|_Nonnull|_Nullable|_Null_unspecified|__bridge|__bridge_transfer|__bridge_retained|NS_ASSUME_NONNULL_BEGIN|NS_ASSUME_NONNULL_END|NS_DESIGNATED_INITIALIZER|NS_UNAVAILABLE|NS_SWIFT_NAME|NS_REFINED_FOR_SWIFT|NS_ENUM|NS_OPTIONS|NS_CLOSED_ENUM|NS_ERROR_ENUM|NS_TYPED_ENUM|API_AVAILABLE|API_UNAVAILABLE)\\b",
+          "name": "storage.modifier.objc"
+        },
+        {
+          "match": "\\b(class|namespace|template|typename|public|private|protected|virtual|override|final|new|delete|this|using|try|catch|throw|noexcept|constexpr|auto|decltype|nullptr|static_cast|dynamic_cast|reinterpret_cast|const_cast)\\b",
+          "name": "keyword.other.cpp.objc"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "match": "\\b(YES|NO|true|false|TRUE|FALSE)\\b", "name": "constant.language.boolean.objc" },
+        { "match": "\\b(nil|Nil|NULL|nullptr)\\b", "name": "constant.language.null.objc" },
+        { "match": "\\b(self|super|_cmd)\\b", "name": "variable.language.objc" },
+        { "match": "\\b(__FILE__|__LINE__|__func__|__FUNCTION__|__PRETTY_FUNCTION__|__DATE__|__TIME__|__COUNTER__)\\b", "name": "constant.other.objc" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "match": "\\b0[xX][0-9a-fA-F']+(?:\\.[0-9a-fA-F']*)?(?:[pP][+-]?[0-9]+)?[uUlLfF]*\\b", "name": "constant.numeric.hexadecimal.objc" },
+        { "match": "\\b0[bB][01']+[uUlL]*\\b", "name": "constant.numeric.binary.objc" },
+        { "match": "(?:\\b[0-9][0-9']*(?:\\.[0-9']*)?|\\.[0-9][0-9']*)(?:[eE][+-]?[0-9]+)?[uUlLfF]*\\b", "name": "constant.numeric.decimal.objc" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(void|char|short|int|long|float|double|bool|_Bool|wchar_t|char16_t|char32_t|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t|u?int(?:8|16|32|64)_t|id|instancetype|SEL|IMP|BOOL|Class|Protocol|NSInteger|NSUInteger|CGFloat|NSTimeInterval|dispatch_queue_t|dispatch_block_t)\\b",
+          "name": "storage.type.builtin.objc"
+        },
+        {
+          "match": "\\b(?:NS|UI|CG|CF|CA|CL|AV|MK|SK|SCN|WK|GK|CK|CN|PH|MTL|MTK|GC|UN|AS|LA|SF|UT|os_|dispatch_)[A-Za-z0-9_]+\\b",
+          "name": "support.class.cocoa.objc"
+        },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\\b",
+          "name": "entity.name.type.objc"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": { "1": { "name": "entity.name.function.call.objc" } }
+    },
+    "operators": {
+      "patterns": [
+        { "match": "->|\\.|::", "name": "punctuation.accessor.objc" },
+        { "match": "[-+*/%=<>!&|^~?:]+", "name": "keyword.operator.objc" },
+        { "match": "\\^", "name": "keyword.operator.block.objc" }
+      ]
+    }
+  }
+}

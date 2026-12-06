@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Item" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>XCTest Case</Name>
+    <Description>An XCTest test case class.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <AppliesTo>VMacMMac</AppliesTo>
+    <SortOrder>40</SortOrder>
+    <TemplateID>vMac-M.Item.XCTestCase</TemplateID>
+    <DefaultName>Tests.swift</DefaultName>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Swift</LanguageTag>
+  </TemplateData>
+  <TemplateContent>
+    <ProjectItem ReplaceParameters="true" TargetFileName="$fileinputname$.swift" OpenInEditor="true">Tests.swift</ProjectItem>
+  </TemplateContent>
+</VSTemplate>

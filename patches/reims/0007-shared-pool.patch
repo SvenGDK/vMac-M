@@ -1,0 +1,211 @@
+The Shared pool for macOS on Windows.
+
+The graphics card offers its Shared pool to an arm64 guest on a Windows host too, as it does on
+Linux and macOS hosts and to an x86-64 guest on Windows. With it, the card keeps every surface
+itself (SURFACE_CACHE_EVERY), so the kext keeps no copy blocks that the emulated CPU copies, and
+the processes' slabs lie in the pool rather than the region. A 1920x1080 picture written by the
+CPU reached the GPU at 2,176 and 2,714 MB/s instead of 302 and 328 (docs/qemu.md, "Windows hosts:
+the Shared pool").
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index 587e629..97fba58 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -552,9 +552,9 @@ pub const RGFX_FEATURE_BUFFER_ESCAPED: u64 = 0x100_0000_0000_0000;
+ /// [`RGFX_CMD_POOL_TAKE`] and [`RGFX_CMD_POOL_GIVE`], a context's ask for a block of the pool and
+ /// its giving one back, and a context's ring carries [`RGFX_CMD_HEAP_OVER_POOL`], a Shared heap
+ /// over a block it holds (docs/graphics-kext/design.md, "The Shared pool"). The host offers it
+-/// where it reserved a pool, on Windows to an x86-64 guest alone (docs/qemu.md, "Windows hosts:
+-/// the Shared pool"); the x86-64 and arm64e kexts take it, and a guest that did not take it is
+-/// refused every one of those messages and keeps its slabs in the region.
++/// where it reserved a pool (docs/qemu.md, "Windows hosts: the Shared pool"); the x86-64 and
++/// arm64e kexts take it, and a guest that did not take it is refused every one of those messages
++/// and keeps its slabs in the region.
+ pub const RGFX_FEATURE_POOL: u64 = 0x200_0000_0000_0000;
+ /// `FEATURES_HI` bit 26, feature bit 58, `SURFACE_REFILL`: an
+ /// [`RGFX_OP_SURFACE_USE`](crate::ops::RGFX_OP_SURFACE_USE) may carry
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index c3d989c..6376389 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -609,8 +609,8 @@ fn pool_source<P: ApiPlatform>(
+ }
+ 
+ /// Why the device offers the guest no Shared pool, of a device whose host gave it addresses for
+-/// one (`given`, [`GraphicsConfig::pool`]), whose GPU's memory heaps took a range of them
+-/// (`ranged`, [`pool_range`]) and which offers it (`offered`, `POOL`); `None` where it offers one.
++/// one (`given`, [`GraphicsConfig::pool`]) and whose GPU's memory heaps took a range of them
++/// (`ranged`, [`pool_range`]); `None` where it offers one, as it does whenever it has a range.
+ /// The device writes it once, at its start, at warn: without the pool it offers no `POOL`, and
+ /// so no `SURFACE_CACHE_EVERY` ([`cache_every`]) and no `MANAGED_AT_COPY` ([`managed_at_copy`]).
+ /// QEMU gives no addresses on a machine that is neither a PC machine (an x86 target whose PCI
+@@ -618,13 +618,12 @@ fn pool_source<P: ApiPlatform>(
+ /// machine where no whole GiB of addresses lies from the end of the PCI host's 64-bit window to
+ /// the top quarter of the guest's physical addresses (under KVM and WHPX, to the host's at most)
+ /// (`reims_graphics_pool_room` and `reims_graphics_pool_room_machine` in
+-/// `hw/display/reims-graphics-pci.c`); a Windows host offers the pool to an x86-64 guest alone.
+-fn no_pool(given: bool, ranged: bool, offered: bool) -> Option<&'static str> {
+-    match (given, ranged, offered) {
+-        (_, _, true) => None,
+-        (false, _, false) => Some("the host gave the device no guest addresses for one"),
+-        (true, false, false) => Some("the GPU answers no memory heap"),
+-        (true, true, false) => Some("a Windows host offers one to an x86-64 guest alone"),
++/// `hw/display/reims-graphics-pci.c`).
++fn no_pool(given: bool, ranged: bool) -> Option<&'static str> {
++    match (given, ranged) {
++        (_, true) => None,
++        (false, false) => Some("the host gave the device no guest addresses for one"),
++        (true, false) => Some("the GPU answers no memory heap"),
+     }
+ }
+ 
+@@ -807,18 +806,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // The guest's processes take blocks of it for their buffers' slabs (`POOL`). An
+             // arm64 guest's processes use the blocks write-back, as an x86-64 guest's do: arm64
+             // boots under TCG and HVF ran on them with no fault (docs/graphics-kext/design.md,
+-            // "The Shared pool"). A Windows host offers it to an x86-64 guest alone, whose cost
+-            // under WHP was measured beside the region's (docs/qemu.md, "Windows hosts: the
+-            // Shared pool"): an arm64 guest runs under TCG there, where it was not measured.
+-            let pool_ledger = (shared_pool.as_ref())
+-                .filter(|_| !cfg!(windows) || config.guest_arch == GuestArch::X86_64)
+-                .map(Pool::ledger);
++            // "The Shared pool"). Every host offers it to both kinds of guest. Without it an arm64
++            // guest on a Windows host, whose CPU QEMU emulates, has no `SURFACE_CACHE_EVERY`, so
++            // the kext keeps copy blocks of the surfaces it cannot cache in place, which that CPU
++            // copies, and its slabs lie in the region (docs/qemu.md, "Windows hosts: the Shared
++            // pool").
++            let pool_ledger = shared_pool.as_ref().map(Pool::ledger);
+             // The one line of a device with no pool, whatever kept it from one.
+-            if let Some(why) = no_pool(
+-                config.pool.is_some(),
+-                shared_pool.is_some(),
+-                pool_ledger.is_some(),
+-            ) {
++            if let Some(why) = no_pool(config.pool.is_some(), shared_pool.is_some()) {
+                 log::warn!(
+                     "pool: the guest has no Shared pool: {why}; the device offers no POOL, \
+                      SURFACE_CACHE_EVERY or MANAGED_AT_COPY"
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index 7952888..4597e98 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -15127,19 +15127,12 @@ fn the_pool_s_blocks_are_the_gpu_s_memory_unless_the_host_s_hypervisor_maps_none
+ /// The no-pool line names each reason a device offers no pool for, and none where it offers one
+ #[test]
+ fn the_no_pool_line_names_why_the_device_offers_no_pool() {
+-    assert_eq!(no_pool(true, true, true), None);
++    assert_eq!(no_pool(true, true), None);
+     assert_eq!(
+-        no_pool(false, false, false),
++        no_pool(false, false),
+         Some("the host gave the device no guest addresses for one")
+     );
+-    assert_eq!(
+-        no_pool(true, false, false),
+-        Some("the GPU answers no memory heap")
+-    );
+-    assert_eq!(
+-        no_pool(true, true, false),
+-        Some("a Windows host offers one to an x86-64 guest alone")
+-    );
++    assert_eq!(no_pool(true, false), Some("the GPU answers no memory heap"));
+ }
+ 
+ /// A `POOL_TAKE` by context `context` of `length` bytes, as the kext posts it.
+@@ -15287,8 +15280,8 @@ fn a_guest_s_pool_block_is_taken_held_by_its_heap_and_given_back() {
+     assert_eq!(device.decoder_object_count(), 0);
+ }
+ 
+-/// A guest of either architecture is offered the pool on a Linux or macOS host, an x86-64 guest on
+-/// a Windows host too, and a guest of a device with none is offered none
++/// A guest of either architecture is offered the pool on every host, and a guest of a device with
++/// none is offered none
+ #[test]
+ fn a_guest_of_either_architecture_is_offered_the_pool() {
+     let pool_of = |guest_arch: GuestArch| {
+@@ -15312,7 +15305,7 @@ fn a_guest_of_either_architecture_is_offered_the_pool() {
+             device.control.shared_pool.is_some(),
+         )
+     };
+-    assert_eq!(pool_of(GuestArch::Arm64), (!cfg!(windows), !cfg!(windows)));
++    assert_eq!(pool_of(GuestArch::Arm64), (true, true));
+     assert_eq!(pool_of(GuestArch::X86_64), (true, true));
+     let raised = Arc::new(AtomicU32::new(0));
+     assert!(headless(&raised).control.shared_pool.is_none());
+diff --git a/docs/graphics-kext/design.md b/docs/graphics-kext/design.md
+index 7b470a3..4ccd89d 100644
+--- a/docs/graphics-kext/design.md
++++ b/docs/graphics-kext/design.md
+@@ -5780,21 +5780,20 @@ addresses past the guest's RAM with no RAM under it, which the host fills with
+ its own memory a piece at a time as the guest's buffers need it
+ (`crates/reims-vgpu/src/pool.rs`; QEMU reserves the range at realize,
+ docs/qemu.md "The reims-graphics device"). The device offers it (`POOL`,
+-feature bit 57) to an x86-64 or arm64 guest on a Linux or macOS host where it
+-has a pool, and to an x86-64 guest on a Windows host too, and both kexts take
+-it; what a pool block costs under WHP beside a region block is in docs/qemu.md,
+-"Windows hosts: the Shared pool". A Windows host offers none to an arm64 guest,
+-which runs under TCG there and was not measured: such a guest keeps the
+-region's slabs and the process's own pages (`kIOReturnUnsupported` for selector
+-16). An arm64 guest's processes use their blocks write-back, as an x86-64
+-guest's do: the kext maps each into its process with
+-`kIOMapCopybackCache`, and an unaligned access to memory left Device faults
+-under TCG and on the hardware alike. arm64 boots ran on pool blocks with no
+-fault: under TCG, macOS 26 and 14 with the range just past an 8 GiB guest's
+-RAM, at 0x300000000 (m3-max-51507, m3-max-51493), and macOS 26 with it moved
+-to 2^36 (m3-max-51364); under HVF on an M3 Max, macOS 27.0.1 at 0x300000000
+-(m3-max-51499), where each 256 MiB piece maps into the VM as RAM, 16 KiB
+-aligned (`hv_vm_map`). Where the guest took the bit, `POOL_BASE_LO` to
++feature bit 57) to an x86-64 or arm64 guest on any host where it has a pool,
++and both kexts take it; what a pool block costs under WHP beside a region
++block, and what the pool gives an arm64 guest under TCG on a Windows host, is
++in docs/qemu.md, "Windows hosts: the Shared pool". A guest that is offered no
++pool keeps the region's slabs and the process's own pages
++(`kIOReturnUnsupported` for selector 16). An arm64 guest's processes use their
++blocks write-back, as an x86-64 guest's do: the kext maps each into its
++process with `kIOMapCopybackCache`, and an unaligned access to memory left
++Device faults under TCG and on the hardware alike. arm64 boots ran on pool
++blocks with no fault: under TCG, macOS 26 and 14 with the range just past an
++8 GiB guest's RAM, at 0x300000000 (m3-max-51507, m3-max-51493), and macOS 26
++with it moved to 2^36 (m3-max-51364); under HVF on an M3 Max, macOS 27.0.1 at
++0x300000000 (m3-max-51499), where each 256 MiB piece maps into the VM as RAM,
++16 KiB aligned (`hv_vm_map`). Where the guest took the bit, `POOL_BASE_LO` to
+ `POOL_LENGTH_HI` read the range, the same for the device's life, and the kext
+ reads it once.
+ - **A take.** A slab asks the kext for a block of the bytes it needs
+diff --git a/docs/qemu.md b/docs/qemu.md
+index 0e180f4..60beb55 100644
+--- a/docs/qemu.md
++++ b/docs/qemu.md
+@@ -1533,6 +1533,30 @@ waited 0.68 to 0.81 ms at p50 and 5.9 ms at most. Each piece's populate
+ (`WHvAdviseGpaRange`) took 38 to 59 ms at p50 and 121 ms at most, behind its
+ add's answer.
+ 
++An arm64 guest on a Windows host, whose CPU QEMU emulates (TCG), takes the
++pool as well. Without it the device offers no `SURFACE_CACHE_EVERY`, so the
++kext keeps copy blocks of the surfaces it cannot cache in place, which the
++emulated CPU copies. **Measured** with vMac-M's build (2026-12-06): an Intel
++Core i9-13900K with a GeForce RTX 4080 SUPER, macOS with 12 vCPUs and 16 GiB,
++one boot with the pool and one without, each running a Metal benchmark
++twice. The figures give both runs, without the pool first:
++- a 1920x1080 Shared texture written by the CPU and copied into a Private
++  one, each copy waited for: 302 and 328 MB/s, against 2,176 and 2,714 with
++  the pool;
++- a rendered 1920x1080 picture copied into a Shared buffer and read:
++  7,324 and 7,663 MB/s, against 7,755 and 7,775;
++- an empty command buffer's round trip: 0.161 and 0.158 ms, against 0.160
++  and 0.179;
++- frames of 4096 triangles, three in flight: 7,786 and 7,686 a second,
++  against 7,119 and 7,155;
++- a compute pass over 16 M floats: 447 and 454 GB/s, against 476 and 431;
++- a window's presents: 120 a second in both.
++
++The 268 takes of the guest's waited 12.6 ms in all, 0.46 ms at most. At
++QEMU's quit, the old flat views that virtio's queue caches held let their
++pieces go only after a second RCU drain: `reims-graphics-pci` drains up to
++four times before it reports a piece still held.
++
+ ### Windows hosts: sound
+ 
+ Of the Windows build's audio backends (none, dbus, dsound, wav, as

@@ -1,0 +1,748 @@
+// vMac-M by SvenGDK
+// Copyright (C) 2026 SvenGDK
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace VMacM
+{
+    /// <summary>The address of a Unix socket, which .NET Framework has none of its own for.</summary>
+    public sealed class UnixEndPoint : EndPoint
+    {
+        readonly byte[] path;
+
+        public UnixEndPoint(string path) { this.path = Encoding.UTF8.GetBytes(path); }
+
+        public override AddressFamily AddressFamily => AddressFamily.Unix;
+
+        public override SocketAddress Serialize()
+        {
+            var address = new SocketAddress(AddressFamily.Unix, path.Length + 3);
+            for (int i = 0; i < path.Length; i++)
+                address[i + 2] = path[i];
+            return address;
+        }
+
+        public override EndPoint Create(SocketAddress address) => this;
+
+        public static Socket Connect(string path, int timeoutMs = 5000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (true)
+            {
+                var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                try
+                {
+                    s.Connect(new UnixEndPoint(path));
+                    return s;
+                }
+                catch (SocketException) when (DateTime.UtcNow < deadline)
+                {
+                    s.Dispose();
+                    Thread.Sleep(200);
+                }
+                catch
+                {
+                    s.Dispose();
+                    throw;
+                }
+            }
+        }
+    }
+
+    /// <summary>QEMU's machine protocol (QMP), on vMac-M's own monitor of a VM.</summary>
+    public sealed class QmpClient : IDisposable
+    {
+        readonly Socket socket;
+        readonly NetworkStream stream;
+        readonly object writeLock = new object();
+        readonly ConcurrentDictionary<long, TaskSlot> pending = new ConcurrentDictionary<long, TaskSlot>();
+        long nextId;
+        volatile bool closed;
+
+        sealed class TaskSlot
+        {
+            public readonly ManualResetEventSlim Done = new ManualResetEventSlim();
+            public Dictionary<string, object> Reply;
+        }
+
+        /// <summary>QEMU's events, such as SHUTDOWN, on the reader's thread.</summary>
+        public event Action<string, Dictionary<string, object>> Event;
+        public event Action Closed;
+
+        public QmpClient(string path, int timeoutMs = 5000)
+        {
+            socket = UnixEndPoint.Connect(path, timeoutMs);
+            stream = new NetworkStream(socket, true);
+            var reader = new StreamReader(stream, new UTF8Encoding(false));
+            stream.ReadTimeout = timeoutMs;
+            string greeting = reader.ReadLine();
+            if (greeting == null || !greeting.Contains("\"QMP\""))
+                throw new VMacException("QEMU did not greet vMac-M on its monitor.");
+            stream.ReadTimeout = Timeout.Infinite;
+            var thread = new Thread(() => ReadLoop(reader)) { IsBackground = true, Name = "QMP reader" };
+            thread.Start();
+            Execute("qmp_capabilities");
+        }
+
+        void ReadLoop(StreamReader reader)
+        {
+            try
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    Dictionary<string, object> msg;
+                    try
+                    {
+                        msg = Json.Parse(line);
+                    }
+                    catch (ArgumentException)
+                    {
+                        continue;
+                    }
+                    if (msg.ContainsKey("event"))
+                    {
+                        Event?.Invoke(msg.Str("event"), msg.Obj("data"));
+                        continue;
+                    }
+                    if (msg.Get("id") is object id && pending.TryRemove(Convert.ToInt64(id), out TaskSlot slot))
+                    {
+                        slot.Reply = msg;
+                        slot.Done.Set();
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                closed = true;
+                foreach (var slot in pending.Values)
+                    slot.Done.Set();
+                Closed?.Invoke();
+            }
+        }
+
+        public bool IsClosed => closed;
+
+        /// <summary>Runs a command and returns its answer's "return".</summary>
+        public object Execute(string command, object arguments = null, int timeoutMs = 15000)
+        {
+            long id = Interlocked.Increment(ref nextId);
+            var slot = new TaskSlot();
+            pending[id] = slot;
+            var msg = new Dictionary<string, object> { ["execute"] = command, ["id"] = id };
+            if (arguments != null)
+                msg["arguments"] = arguments;
+            Send(msg);
+            if (!slot.Done.Wait(timeoutMs) || slot.Reply == null)
+            {
+                pending.TryRemove(id, out _);
+                throw new VMacException(closed ? "QEMU closed its monitor: the VM has stopped." : $"QEMU did not answer {command}.");
+            }
+            if (slot.Reply.Obj("error") is Dictionary<string, object> err)
+                throw new VMacException($"QEMU refused {command}: {err.Str("desc")}");
+            return slot.Reply.Get("return");
+        }
+
+        /// <summary>Sends a command without waiting for its answer, as input events go.</summary>
+        public void Post(string command, object arguments)
+        {
+            long id = Interlocked.Increment(ref nextId);
+            var msg = new Dictionary<string, object> { ["execute"] = command, ["id"] = -id };
+            if (arguments != null)
+                msg["arguments"] = arguments;
+            Send(msg);
+        }
+
+        void Send(Dictionary<string, object> msg)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(Json.Write(msg) + "\n");
+            lock (writeLock)
+            {
+                if (closed)
+                    throw new VMacException("QEMU closed its monitor: the VM has stopped.");
+                try
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                }
+                catch (IOException e)
+                {
+                    closed = true;
+                    throw new VMacException("QEMU closed its monitor: the VM has stopped.", e);
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            closed = true;
+            try
+            {
+                socket.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            stream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// macOS's own QEMU guest agent: it runs commands as root and reads and writes files. One
+    /// program talks to it at a time; a named mutex keeps vMac-M's programs in turn.
+    /// </summary>
+    public sealed class QgaClient : IDisposable
+    {
+        readonly Socket socket;
+        readonly NetworkStream stream;
+        readonly StreamReader reader;
+        readonly Mutex turn;
+        bool owned;
+
+        public QgaClient(Vm vm, int syncTimeoutMs = 60000)
+        {
+            turn = Turn("vMac-M.qga." + vm.Name.ToLowerInvariant());
+            try
+            {
+                owned = turn.WaitOne(Math.Max(syncTimeoutMs, 30000));
+            }
+            catch (AbandonedMutexException)
+            {
+                owned = true;
+            }
+            if (!owned)
+                throw new VMacException("Another program of vMac-M is talking to macOS. Try again in a moment.");
+            try
+            {
+                socket = UnixEndPoint.Connect(vm.Socket("qga"), 5000);
+                stream = new NetworkStream(socket, true);
+                reader = new StreamReader(stream, new UTF8Encoding(false));
+                Sync(syncTimeoutMs);
+            }
+            catch
+            {
+                Release();
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// A mutex that every session's programs share, the service's too, where Windows lets this
+        /// one make it; else this session's.
+        /// </summary>
+        internal static Mutex Turn(string name)
+        {
+            // The service's, which every user may take: Windows lets a user's program open a
+            // global mutex, but rarely make one.
+            if (Mutex.TryOpenExisting(@"Global\" + name, System.Security.AccessControl.MutexRights.Synchronize |
+                                      System.Security.AccessControl.MutexRights.Modify, out Mutex existing))
+                return existing;
+            try
+            {
+                var security = new System.Security.AccessControl.MutexSecurity();
+                security.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.AuthenticatedUserSid, null),
+                    System.Security.AccessControl.MutexRights.Synchronize | System.Security.AccessControl.MutexRights.Modify,
+                    System.Security.AccessControl.AccessControlType.Allow));
+                security.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(
+                    new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
+                    System.Security.AccessControl.MutexRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+                return new Mutex(false, @"Global\" + name, out _, security);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new Mutex(false, @"Local\" + name);
+            }
+        }
+
+        /// <summary>Waits until macOS answers, after the answers to what was asked before.</summary>
+        void Sync(int timeoutMs)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            long id = new Random().Next(1, int.MaxValue);
+            while (true)
+            {
+                if (DateTime.UtcNow > deadline)
+                    throw new VMacException("macOS does not answer vMac-M: it has not started yet, or it hangs.");
+                id++;
+                Write(new Dictionary<string, object> { ["execute"] = "guest-sync", ["arguments"] = new Dictionary<string, object> { ["id"] = id } });
+                stream.ReadTimeout = 3000;
+                try
+                {
+                    while (true)
+                    {
+                        string line = reader.ReadLine();
+                        if (line == null)
+                            throw new VMacException("macOS's agent closed the connection.");
+                        line = line.Trim('ÿ', ' ', '\t');
+                        if (line.Length == 0)
+                            continue;
+                        var r = Json.Parse(line);
+                        if (r.Get("return") is object v && Convert.ToInt64(v) == id)
+                            return;
+                    }
+                }
+                catch (IOException)
+                {
+                    // no answer yet: ask again
+                }
+            }
+        }
+
+        void Write(Dictionary<string, object> msg)
+        {
+            byte[] b = Encoding.UTF8.GetBytes(Json.Write(msg) + "\n");
+            stream.Write(b, 0, b.Length);
+        }
+
+        public object Execute(string command, object arguments = null, int timeoutMs = 60000)
+        {
+            var msg = new Dictionary<string, object> { ["execute"] = command };
+            if (arguments != null)
+                msg["arguments"] = arguments;
+            Write(msg);
+            if (command == "guest-shutdown")
+                return null; // macOS answers nothing: it shuts down.
+            stream.ReadTimeout = timeoutMs;
+            while (true)
+            {
+                string line;
+                try
+                {
+                    line = reader.ReadLine();
+                }
+                catch (IOException)
+                {
+                    throw new VMacException($"macOS did not answer {command}.");
+                }
+                if (line == null)
+                    throw new VMacException("macOS's agent closed the connection.");
+                line = line.Trim('ÿ', ' ', '\t');
+                if (line.Length == 0)
+                    continue;
+                var r = Json.Parse(line);
+                if (r.Obj("error") is Dictionary<string, object> err)
+                    throw new VMacException($"macOS refused {command}: {err.Str("desc")}");
+                return r.Get("return");
+            }
+        }
+
+        public sealed class ExecResult
+        {
+            public int ExitCode = -1;
+            public byte[] Output = new byte[0];
+            public byte[] Errors = new byte[0];
+            public bool TimedOut;
+            public string Text => Encoding.UTF8.GetString(Output);
+            public string ErrorText => Encoding.UTF8.GetString(Errors);
+        }
+
+        /// <summary>Runs a program in macOS as root and waits for it.</summary>
+        public ExecResult Exec(string path, IEnumerable<string> args, byte[] input = null, int timeoutMs = 600000,
+            Action<ExecResult> progress = null)
+        {
+            var a = new Dictionary<string, object> { ["path"] = path, ["arg"] = args.ToArray(), ["capture-output"] = true };
+            if (input != null)
+                a["input-data"] = Convert.ToBase64String(input);
+            var started = Execute("guest-exec", a) as Dictionary<string, object>;
+            long pid = started.Long("pid");
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            int delay = 50;
+            while (true)
+            {
+                Thread.Sleep(delay);
+                delay = Math.Min(500, delay * 2);
+                var s = Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = pid }) as Dictionary<string, object>;
+                if (s.Bool("exited"))
+                {
+                    var r = new ExecResult { ExitCode = (int)s.Long("exitcode", -1) };
+                    if (s.Str("out-data") is string o)
+                        r.Output = Convert.FromBase64String(o);
+                    if (s.Str("err-data") is string e)
+                        r.Errors = Convert.FromBase64String(e);
+                    return r;
+                }
+                if (DateTime.UtcNow > deadline)
+                {
+                    EndProcessTree(pid);
+                    return new ExecResult { TimedOut = true };
+                }
+            }
+        }
+
+        /// <summary>
+        /// Ends a program guest-exec started, and every program it started: they stop first, so that
+        /// none starts another meanwhile, then get SIGTERM, and SIGKILL where they still run 2 seconds
+        /// later. The guest agent's own signal reaches the first program alone, and a shell's or
+        /// sudo's programs ran on without it.
+        /// </summary>
+        public void EndProcessTree(long pid)
+        {
+            string script =
+                $"p={pid.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n" +
+                "tree() { echo \"$1\"; for c in $(/usr/bin/pgrep -P \"$1\"); do tree \"$c\"; done; }\n" +
+                "all=\n" +
+                "for i in 1 2 3; do n=$(tree $p); kill -STOP $n 2>/dev/null; all=\"$all $n\"; done\n" +
+                "kill -TERM $all 2>/dev/null; kill -CONT $all 2>/dev/null\n" +
+                "for i in $(seq 1 20); do\n" +
+                "  left=; for q in $all; do kill -0 $q 2>/dev/null && left=\"$left $q\"; done\n" +
+                "  [ -z \"$left\" ] && exit 0\n" +
+                "  sleep 0.1\n" +
+                "done\n" +
+                "kill -KILL $left 2>/dev/null; true\n";
+            try
+            {
+                var started = Execute("guest-exec", new Dictionary<string, object>
+                {
+                    ["path"] = "/bin/sh", ["arg"] = new[] { "-c", script }, ["capture-output"] = true,
+                }) as Dictionary<string, object>;
+                long helper = started.Long("pid");
+                var deadline = DateTime.UtcNow.AddSeconds(15);
+                while (DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(100);
+                    var s = Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = helper }) as Dictionary<string, object>;
+                    if (s.Bool("exited"))
+                        return;
+                }
+            }
+            catch (VMacException)
+            {
+            }
+            try
+            {
+                Execute("apple-guest-signal-pid", new Dictionary<string, object> { ["pid"] = pid, ["signal"] = 9 });
+            }
+            catch (VMacException)
+            {
+            }
+        }
+
+        /// <summary>
+        /// Runs a program in macOS as root and waits for it, with the guest agent taken only for the
+        /// moment of each request: other programs of vMac-M talk to macOS meanwhile, other runs of
+        /// this too, as a build agent's commands do. A cancel ends the program in macOS.
+        /// </summary>
+        public static ExecResult ExecShared(Vm vm, string path, IEnumerable<string> args, byte[] input = null, int timeoutMs = 600000,
+            CancellationToken cancel = default)
+        {
+            var a = new Dictionary<string, object> { ["path"] = path, ["arg"] = args.ToArray(), ["capture-output"] = true };
+            if (input != null)
+                a["input-data"] = Convert.ToBase64String(input);
+            long pid;
+            using (var qga = new QgaClient(vm, 15000))
+                pid = (qga.Execute("guest-exec", a) as Dictionary<string, object>).Long("pid");
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            int delay = 50;
+            while (true)
+            {
+                bool stopped = cancel.WaitHandle.WaitOne(delay);
+                delay = Math.Min(500, delay * 2);
+                using (var qga = new QgaClient(vm, 15000))
+                {
+                    if (stopped || DateTime.UtcNow > deadline)
+                    {
+                        qga.EndProcessTree(pid);
+                        cancel.ThrowIfCancellationRequested();
+                        return new ExecResult { TimedOut = true };
+                    }
+                    var s = qga.Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = pid }) as Dictionary<string, object>;
+                    if (!s.Bool("exited"))
+                        continue;
+                    var r = new ExecResult { ExitCode = (int)s.Long("exitcode", -1) };
+                    if (s.Str("out-data") is string o)
+                        r.Output = Convert.FromBase64String(o);
+                    if (s.Str("err-data") is string e)
+                        r.Errors = Convert.FromBase64String(e);
+                    return r;
+                }
+            }
+        }
+
+        /// <summary>Starts a program in macOS as root and leaves it running, under the guest agent.</summary>
+        public long Spawn(string path, IEnumerable<string> args)
+        {
+            var a = new Dictionary<string, object> { ["path"] = path, ["arg"] = args.ToArray(), ["capture-output"] = false };
+            var started = Execute("guest-exec", a) as Dictionary<string, object>;
+            return started.Long("pid");
+        }
+
+        /// <summary>Runs a shell script in macOS as root.</summary>
+        public ExecResult Shell(string script, int timeoutMs = 600000, byte[] input = null) =>
+            Exec("/bin/sh", new[] { "-c", script.Replace("\r\n", "\n") }, input, timeoutMs);
+
+        /// <summary>Runs a shell script and fails with its errors where it fails.</summary>
+        public string MustShell(string script, string what, int timeoutMs = 600000)
+        {
+            ExecResult r = Shell(script, timeoutMs);
+            if (r.TimedOut)
+                throw new VMacException($"{what} took too long in macOS.");
+            if (r.ExitCode != 0)
+                throw new VMacException($"{what} did not work in macOS: {(r.ErrorText + r.Text).Trim()}");
+            return r.Text;
+        }
+
+        /// <summary>Writes a file in macOS, as root, in pieces the agent takes in one message each.</summary>
+        public void WriteFile(string remote, byte[] data, string mode = "0644", Action<long> progress = null)
+        {
+            var h = Convert.ToInt64(Execute("guest-file-open", new Dictionary<string, object> { ["path"] = remote, ["mode"] = "w" }));
+            try
+            {
+                const int chunk = 48 * 1024;
+                for (int off = 0; off < data.Length; off += chunk)
+                {
+                    int n = Math.Min(chunk, data.Length - off);
+                    var w = Execute("guest-file-write", new Dictionary<string, object>
+                    {
+                        ["handle"] = h,
+                        ["buf-b64"] = Convert.ToBase64String(data, off, n),
+                    }) as Dictionary<string, object>;
+                    if (w.Long("count") != n)
+                        throw new VMacException($"macOS wrote less of {remote} than vMac-M gave it.");
+                    progress?.Invoke(off + n);
+                }
+            }
+            finally
+            {
+                Execute("guest-file-close", new Dictionary<string, object> { ["handle"] = h });
+            }
+            MustShell($"chmod {mode} {ShellQuote(remote)}", "Setting the permissions of " + remote);
+        }
+
+        public byte[] ReadFile(string remote, long limit = 64 * 1024 * 1024)
+        {
+            var h = Convert.ToInt64(Execute("guest-file-open", new Dictionary<string, object> { ["path"] = remote, ["mode"] = "r" }));
+            var ms = new MemoryStream();
+            try
+            {
+                while (ms.Length < limit)
+                {
+                    var r = Execute("guest-file-read", new Dictionary<string, object> { ["handle"] = h, ["count"] = 48 * 1024 }) as Dictionary<string, object>;
+                    if (r.Str("buf-b64") is string b && b.Length > 0)
+                    {
+                        byte[] bytes = Convert.FromBase64String(b);
+                        ms.Write(bytes, 0, bytes.Length);
+                    }
+                    if (r.Bool("eof"))
+                        break;
+                }
+            }
+            finally
+            {
+                Execute("guest-file-close", new Dictionary<string, object> { ["handle"] = h });
+            }
+            return ms.ToArray();
+        }
+
+        /// <summary>A text for a POSIX shell, in single quotes.</summary>
+        public static string ShellQuote(string s) => "'" + s.Replace("'", "'\\''") + "'";
+
+        void Release()
+        {
+            if (owned)
+            {
+                try
+                {
+                    turn.ReleaseMutex();
+                }
+                catch (ApplicationException)
+                {
+                }
+                owned = false;
+            }
+            turn.Dispose();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                socket?.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            stream?.Dispose();
+            Release();
+        }
+    }
+
+    /// <summary>The messages vMac-M and its agent in macOS exchange (guest/agent.m).</summary>
+    public enum AgentMessage : ushort
+    {
+        Hello = 1, Config = 2, Clipboard = 3, Windows = 4, IconRequest = 5, Icon = 6, Cursor = 7, Activate = 8,
+        Open = 9, Log = 10, Ping = 11, Pong = 12, Permissions = 13, Close = 14, Frame = 15, QuitApp = 16,
+        Minimize = 17,
+    }
+
+    /// <summary>The connection to vMac-M's agent in macOS, through the VM's serial port.</summary>
+    public sealed class AgentLink : IDisposable
+    {
+        const uint Magic = 0x43414D56; // "VMAC"
+        readonly Socket socket;
+        readonly NetworkStream stream;
+        readonly object writeLock = new object();
+        volatile bool closed;
+
+        public event Action<AgentMessage, Dictionary<string, object>, byte[]> Received;
+        public event Action Closed;
+
+        public AgentLink(string path)
+        {
+            socket = UnixEndPoint.Connect(path, 5000);
+            stream = new NetworkStream(socket, true);
+            new Thread(ReadLoop) { IsBackground = true, Name = "agent reader" }.Start();
+        }
+
+        public bool IsClosed => closed;
+
+        void ReadLoop()
+        {
+            var header = new byte[12];
+            try
+            {
+                while (true)
+                {
+                    ReadExact(header, 4);
+                    while (BitConverter.ToUInt32(header, 0) != Magic)
+                    {
+                        // Not ours: slide by a byte until a frame starts.
+                        Buffer.BlockCopy(header, 1, header, 0, 3);
+                        ReadExact(header, 1, 3);
+                    }
+                    // the payload's length (4 bytes), the type (2) and 2 bytes that are zero
+                    ReadExact(header, 4, 8);
+                    uint len = BitConverter.ToUInt32(header, 4);
+                    var type = (AgentMessage)BitConverter.ToUInt16(header, 8);
+                    if (len < 4 || len > 320u * 1024 * 1024)
+                        throw new InvalidDataException($"a frame of {len} bytes");
+                    var payload = new byte[len];
+                    ReadExact(payload, (int)len);
+                    uint jsonLen = BitConverter.ToUInt32(payload, 0);
+                    if (jsonLen > len - 4)
+                        throw new InvalidDataException($"a frame of {len} bytes with {jsonLen} bytes of JSON");
+                    var json = jsonLen > 0 ? Json.Parse(Encoding.UTF8.GetString(payload, 4, (int)jsonLen)) : new Dictionary<string, object>();
+                    int dataLen = (int)(len - 4 - jsonLen);
+                    var data = new byte[dataLen];
+                    Buffer.BlockCopy(payload, 4 + (int)jsonLen, data, 0, dataLen);
+                    try
+                    {
+                        Received?.Invoke(type, json, data);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Error($"handling the agent's message {type}", e);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception e) when (e is InvalidDataException || e is ArgumentException || e is OverflowException || e is InvalidOperationException)
+            {
+                // What came is no frame of the agent's: the link starts again.
+                Log.Warn("the agent's link: " + e.Message);
+            }
+            finally
+            {
+                closed = true;
+                try
+                {
+                    socket.Shutdown(SocketShutdown.Both);
+                }
+                catch (Exception e) when (e is SocketException || e is ObjectDisposedException)
+                {
+                }
+                Closed?.Invoke();
+            }
+        }
+
+        void ReadExact(byte[] buf, int count) => ReadExact(buf, 0, count);
+
+        void ReadExact(byte[] buf, int offset, int count)
+        {
+            while (count > 0)
+            {
+                int n = stream.Read(buf, offset, count);
+                if (n <= 0)
+                    throw new IOException("closed");
+                offset += n;
+                count -= n;
+            }
+        }
+
+        public void Send(AgentMessage type, object json, params byte[][] parts)
+        {
+            byte[] j = json != null ? Encoding.UTF8.GetBytes(Json.Write(json)) : new byte[0];
+            long total = 4 + j.Length + parts.Sum(p => (long)(p?.Length ?? 0));
+            if (total > 320L * 1024 * 1024)
+                throw new VMacException("That is too much for the connection to macOS at once.");
+            var header = new byte[16];
+            BitConverter.GetBytes(Magic).CopyTo(header, 0);
+            BitConverter.GetBytes((uint)total).CopyTo(header, 4);
+            BitConverter.GetBytes((ushort)type).CopyTo(header, 8);
+            BitConverter.GetBytes((uint)j.Length).CopyTo(header, 12);
+            lock (writeLock)
+            {
+                if (closed)
+                    return;
+                try
+                {
+                    stream.Write(header, 0, header.Length);
+                    stream.Write(j, 0, j.Length);
+                    foreach (byte[] p in parts)
+                        if (p != null && p.Length > 0)
+                            stream.Write(p, 0, p.Length);
+                    stream.Flush();
+                }
+                catch (IOException)
+                {
+                    closed = true;
+                }
+                catch (ObjectDisposedException)
+                {
+                    closed = true;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            closed = true;
+            try
+            {
+                socket.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            stream.Dispose();
+        }
+    }
+}

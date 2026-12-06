@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Item" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>Swift File</Name>
+    <Description>An empty Swift file.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <AppliesTo>VMacMMac</AppliesTo>
+    <SortOrder>10</SortOrder>
+    <TemplateID>vMac-M.Item.SwiftFile</TemplateID>
+    <DefaultName>File.swift</DefaultName>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Swift</LanguageTag>
+  </TemplateData>
+  <TemplateContent>
+    <ProjectItem ReplaceParameters="true" TargetFileName="$fileinputname$.swift" OpenInEditor="true">File.swift</ProjectItem>
+  </TemplateContent>
+</VSTemplate>

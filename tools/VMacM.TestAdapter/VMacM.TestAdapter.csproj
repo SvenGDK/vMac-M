@@ -1,0 +1,25 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    vMac-M's test adapter for Visual Studio's Test Explorer: it lists and runs the XCTest and Swift
+    Testing tests of projects of the Mac through vmacmctl xcode-test. Visual Studio's test host loads it
+    from the extension; the extension's test container discoverer hands it each project's container
+    (obj\CONFIGURATION\NAME.mactests, which vMac-M.Mac.targets writes on each build).
+  -->
+  <PropertyGroup>
+    <AssemblyName>VMacM.TestAdapter</AssemblyName>
+    <RootNamespace>VMacM.TestAdapter</RootNamespace>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>..\vMac-M.VisualStudio\vMac-M.snk</AssemblyOriginatorKeyFile>
+    <OutputPath>$(MSBuildThisFileDirectory)..\out\VisualStudio\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Visual Studio's test host brings its own object model. -->
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.11.1" ExcludeAssets="runtime" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>

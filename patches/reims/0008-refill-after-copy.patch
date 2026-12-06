@@ -1,0 +1,221 @@
+A surface named again is filled once the GPU's write is in its pages.
+
+Where the device copies a surface's cache to and from the guest's pages through pieces of memory
+that the host's CPU copies, as on Windows, a copy of the cache into the pages lands there after its
+command buffer has finished, and a fill reads the pages as it is made. A block named again over the
+same pages copied what a buffer wrote of its cache into them and filled the cache from them at once,
+so the fill took the pages from before the copy: the cache lost the GPU's last write, and the
+window showed the surface without it until the CPU wrote it again. The fill now waits for the copy
+to land, with the caches' lock let go of meanwhile, 10 s at most.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index a60a137..689749f 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -2643,6 +2643,12 @@ const FILL_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10
+ /// (`super::video`), a timed wait until its slices are spent ([`after`]).
+ pub(crate) type Over<'a> = &'a mut dyn FnMut() -> bool;
+ 
++/// How long a block named again over the same pages waits for the copy of its cache's write into
++/// them, which the host's CPU finishes ([`CachePages::Copied`]), before its fill
++/// ([`Caches::make_with`]): a copy's command buffer that has not finished by then is the GPU's
++/// fault, and the fill goes on, logged.
++const NAMED_AGAIN_COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
++
+ /// An end ([`Over`]) for a wait of about `timeout`, counted in slices of [`FILL_WAIT_SLICE`] with
+ /// no clock read.
+ fn after(timeout: std::time::Duration) -> impl FnMut() -> bool {
+@@ -3798,6 +3804,31 @@ impl<P: Platform> SurfaceCaches<P> {
+         })
+     }
+ 
++    /// Where the block at `block` keeps its cache ([`Self::keeps`]) and the cache's copies go
++    /// through pieces the host's CPU copies to and from the pages ([`CachePages::Copied`]), the
++    /// copy into its pages of what a buffer wrote of the cache, made ahead of the fill
++    /// [`Self::named_again`] makes: its landing, which [`Caches::make_with`] waits for with the
++    /// caches' lock let go of before that fill. Such a fill's CPU copy reads the pages as the
++    /// fill is made, and such a copy out's CPU copy writes them once its command buffer has
++    /// finished, so a fill made right behind the copy would take the pages' bytes from before it,
++    /// and the cache would lose the write. `None` where the GPU copies to and from the pages
++    /// itself, in order, or no buffer wrote the cache since its last copy.
++    fn copy_out_ahead(
++        &mut self,
++        device: &P::Device,
++        block: u64,
++    ) -> RaiseResult<Option<Arc<Landing>>> {
++        let copied = (self.by_block.get(&block))
++            .is_some_and(|cache| matches!(cache.pages, Some(CachePages::Copied(_))));
++        if !copied || !self.written_since_host(block) {
++            return Ok(None);
++        }
++        self.write_back(device, block, CopyAnswers::none(), None)?;
++        Ok((self.by_block.get(&block))
++            .and_then(|cache| cache.out.as_ref())
++            .map(|out| Arc::clone(&out.landing)))
++    }
++
+     /// The cache the block at `block` keeps ([`Self::keeps`]), what a buffer wrote of it copied
+     /// into its pages first, filled again from them as of `generation`
+     /// ([`Self::fill_named_again`]), as the kext's generations of the surface may count anew.
+@@ -11733,7 +11764,28 @@ impl<P: Platform> Caches<P> {
+             self.wait_copies(&mut state, block);
+         }
+         if state.keeps(block, length, &host_pages) {
+-            return state.named_again(device, block, generation);
++            // A copied cache's write lands in the pages on the host's CPU, after its copy's
++            // command buffer: the fill waits for it ([`SurfaceCaches::copy_out_ahead`]), and the
++            // block is looked at anew once it has.
++            if let Some(landing) = state.copy_out_ahead(device, block)? {
++                let mut over = after(NAMED_AGAIN_COPY_WAIT);
++                if !state.unlocked(|| landing.wait(&mut over)) {
++                    log::warn!(
++                        target: "reims_vgpu::graphics",
++                        "the IOSurface block at {block:#x}, named again: the copy of its cache's \
++                         write into its pages did not land within {NAMED_AGAIN_COPY_WAIT:?}; its \
++                         fill reads the pages as they are"
++                    );
++                }
++                self.wait_copies(&mut state, block);
++                let remade = state.remade_ways(block, length, &host_pages);
++                if reserve_ahead(&mut state, device, &remade) {
++                    self.wait_copies(&mut state, block);
++                }
++            }
++            if state.keeps(block, length, &host_pages) {
++                return state.named_again(device, block, generation);
++            }
+         }
+         let (room, maker) = (state.cache_room(block), state.maker());
+         drop(state);
+@@ -19853,11 +19905,67 @@ pub(super) mod tests {
+         }
+     }
+ 
+-    /// Where the caches' copies are staged, a block named again over the same pages, which
+-    /// copies what a buffer wrote of its cache into its pages and then fills the cache again
+-    /// under the caches' lock, has the pieces both copies lack made with the lock let go of, and
+-    /// reserved for its block: the copy out takes them, the fill what it left, and neither makes
+-    /// one under the lock ([`PIECE_MAKES_LOCKED`])
++    /// The block at [`BLOCK`] named again over pages 1 and 2, `length` bytes, cached, on a thread
++    /// of its own, as a lane names it, whose cache a buffer wrote: it is not answered while its
++    /// copy out, committed, has not landed. Once the copy is committed, `gpu` stands in for the
++    /// GPU's part of the copies so far (their source, source offset, destination, destination
++    /// offset and size), every command buffer committed completes, and the answer is given.
++    fn named_again_on_a_thread(
++        r: &Rig,
++        length: u64,
++        gpu: impl FnOnce(&[(u64, u64, u64, u64, u64)]),
++    ) -> u32 {
++        let mark = r.p.call_log().mark();
++        let already = r.p.world().committed().len();
++        let (tx, rx) = std::sync::mpsc::channel();
++        std::thread::scope(|scope| {
++            // A decoder of its own, as a lane's is.
++            let dec = r.dec.sender(None, super::super::Sinks::default());
++            let device = r.device.clone_ref();
++            let page = r.page;
++            scope.spawn(move || {
++                let runs = [RgfxPageRun {
++                    address: RAM + page,
++                    length: 2 * page,
++                }];
++                let m = RgfxSurfacePages {
++                    header: RgfxMsgHeader {
++                        r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
++                        size: size_of::<RgfxSurfacePages>() as u32,
++                        seqno: 0,
++                    },
++                    context: 0,
++                    run_count: 1,
++                    block_offset: BLOCK,
++                    block_size: 0x2000,
++                    runs_offset: BLOCK + 0x1000,
++                    length,
++                };
++                tx.send(dec.surface_pages(&device, &m, &runs, RGFX_SURFACE_PAGES_CACHED))
++                    .unwrap();
++            });
++            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
++            while r.p.world().committed().len() <= already {
++                assert!(std::time::Instant::now() < deadline, "the copy out committed");
++                std::thread::sleep(std::time::Duration::from_millis(1));
++            }
++            assert!(
++                rx.recv_timeout(std::time::Duration::from_millis(200))
++                    .is_err(),
++                "waits for the copy out to land"
++            );
++            gpu(&copies_at(&r.p.call_log().since(mark)));
++            r.p.world().complete_all(CompleteOn::Thread);
++            rx.recv_timeout(std::time::Duration::from_secs(5))
++                .expect("answered once the copy out landed")
++        })
++    }
++
++    /// Where the caches copy through pieces on the host's CPU, a block named again over the same
++    /// pages, which copies what a buffer wrote of its cache into its pages and then, once that
++    /// copy has landed, fills the cache again, has the pieces both copies lack made with the
++    /// caches' lock let go of: the copy out takes those reserved for its block, the fill those reserved again
++    /// or kept, and neither makes one under the lock ([`PIECE_MAKES_LOCKED`])
+     #[test]
+     fn a_block_named_again_makes_its_copies_pieces_with_the_caches_lock_let_go_of() {
+         let (mut r, length) = staged_cached();
+@@ -19866,7 +19974,7 @@ pub(super) mod tests {
+         let locked = counted(PIECE_MAKES_LOCKED);
+         let mark = r.p.call_log().mark();
+         assert_eq!(
+-            r.pages_cached(BLOCK, &[(1, 2)], length, true),
++            named_again_on_a_thread(&r, length, |_| ()),
+             RGFX_STATUS_OK
+         );
+         let calls = r.p.call_log().since(mark);
+@@ -19888,6 +19996,47 @@ pub(super) mod tests {
+         );
+     }
+ 
++    /// Where the caches copy through pieces on the host's CPU, a block named again over the same
++    /// pages, whose cache a buffer wrote, fills the cache from its pages only once the copy of the
++    /// write into them has landed, with the caches' lock let go of meanwhile: the fill's CPU copy
++    /// takes the bytes the copy out moved into the pages, not those from before it
++    #[test]
++    fn a_copied_block_named_again_fills_once_its_write_landed_in_its_pages() {
++        let (mut r, length) = staged_cached();
++        let cache = cache_id(&r);
++        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
++        r.p.world().complete_all(CompleteOn::Caller);
++        // The pages as the CPU left them, before the copy out.
++        let before = ram_pattern(&r, 1, length);
++        let mark = r.p.call_log().mark();
++        let mut written = 0..0;
++        let answer = named_again_on_a_thread(&r, length, |out| {
++            assert_eq!(out.len(), 1, "the copy out alone so far: {out:?}");
++            let (from, from_at, piece, at, size) = out[0];
++            assert_eq!(from, cache, "out of the cache");
++            // The GPU's copy of the cache's write into its piece.
++            fill_buffer(&r, piece, at..at + size, 0xab);
++            written = from_at.to_usize()..(from_at + size).to_usize();
++        });
++        assert_eq!(answer, RGFX_STATUS_OK);
++        assert_eq!(cache_id(&r), cache, "kept");
++        let landed = ram_bytes(&r, 1, length, None);
++        assert!(
++            landed[written].iter().all(|&b| b == 0xab) && landed != before,
++            "the write landed in the pages"
++        );
++        let copied = copies_at(&r.p.call_log().since(mark));
++        assert_eq!(copied.len(), 2, "out, then the fill: {copied:?}");
++        let (piece, piece_at, into, at, size) = copied[1];
++        assert_eq!(into, cache, "the fill");
++        let (piece_at, at, size) = (piece_at.to_usize(), at.to_usize(), size.to_usize());
++        assert_eq!(
++            buffer_bytes(&r, piece, None)[piece_at..piece_at + size],
++            landed[at..at + size],
++            "the fill's piece holds the pages as the copy out left them"
++        );
++    }
++
+     /// Where the caches' copies are staged, a first fill made under the caches' lock (one the
+     /// work of a command buffer in the context of the first buffer over the cache reaches, or a
+     /// buffer over it in another context makes) and a refill after a recovery of the device have

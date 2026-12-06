@@ -1,0 +1,269 @@
+The window macOS shows in.
+
+- The pointer shows as soon as the mouse moves after typing, and stays visible while macOS is busy.
+- Windows warns before it shuts down or signs out while macOS runs. Before, it ended macOS without
+  a word.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-window/src/game.rs b/crates/reims-vgpu-window/src/game.rs
+index 29d11009a..1da5b331d 100644
+--- a/crates/reims-vgpu-window/src/game.rs
++++ b/crates/reims-vgpu-window/src/game.rs
+@@ -43,7 +43,10 @@ use crate::config::PointerMotion;
+ /// mouse. The settle is past a hide and a show in a row too: WindowServer hides and shows the
+ /// cursor a dozen times as it starts (lane gamemouse, potluck job m3-max-35167), and the cursor
+ /// going from one display to the next is hidden on the one before it shows on the other.
+-pub const SETTLE_NS: u64 = 50_000_000;
++///
++/// An emulated processor is far slower than that: a busy guest shows its cursor seconds after the
++/// move, and the pointer would be gone until then.
++pub const SETTLE_NS: u64 = 10_000_000_000;
+ 
+ /// The captured pointer driving the guest's mouse, or not (the module doc).
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index 696abdecd..06c4de16b 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -41,6 +41,10 @@
+ //! window's next pointer event gives the cursor back to the host's pointer. A move the guest
+ //! reports soon after a pointer event of the window's is the guest following it, however late its
+ //! report comes within that time.
++//!
++//! Where the guest hides its cursor, the host's is hidden over the image, but shows again as soon
++//! as the pointer moves ([`SHOWN_AT_A_MOVE_FOR`]): so does macOS's after typing, once the move has
++//! reached it.
+ 
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+@@ -85,9 +89,15 @@ pub struct PixelRect {
+ 
+ /// How long after a pointer event of the window's the guest's cursor moves are taken as following
+ /// it: a move of the guest's later than that, with none of the window's between, is the guest's
+-/// own (the module doc). Well past the guest's answer to a move under load, and short enough that
+-/// a passed-through mouse is followed from its first move once the host's pointer rests.
+-pub(crate) const POINTER_LEADS_FOR: Duration = Duration::from_secs(1);
++/// own (the module doc). Well past the guest's answer to a move under load, which takes seconds on
++/// an emulated processor, and short enough that a passed-through mouse is followed from its first
++/// move once the host's pointer rests.
++pub(crate) const POINTER_LEADS_FOR: Duration = Duration::from_secs(10);
++
++/// How long the host's cursor shows over the image from the first move of the pointer on, where the
++/// guest hides its own: macOS hides it while text is typed, until the mouse moves, and may take
++/// seconds to show it again (the module doc). A guest that still hides it then means it.
++const SHOWN_AT_A_MOVE_FOR: Duration = Duration::from_nanos(crate::game::SETTLE_NS);
+ 
+ /// The guest's side of the window, as the display's callbacks last reported it.
+ #[derive(Clone, Debug, Default)]
+@@ -98,15 +108,40 @@ pub(crate) struct GuestState {
+     pub(crate) cursor: Option<Arc<Glyph>>,
+     /// Whether the guest shows its cursor.
+     pub(crate) cursor_visible: bool,
++    /// When the window's pointer first moved since the guest hid its cursor.
++    first_move: Option<MonoTime>,
++    /// The host's cursor shows although the guest hides its own: the pointer moved, and the guest
++    /// is about to show it ([`SHOWN_AT_A_MOVE_FOR`]).
++    shown_at_a_move: bool,
+     /// Who moves the guest's cursor.
+     pub(crate) lead: CursorLead,
+ }
+ 
+ impl GuestState {
+     /// Whether the host's cursor shows the guest's over the image: while the guest shows its
+-    /// cursor and the window does not draw it itself.
++    /// cursor, or is about to, and the window does not draw it itself.
+     pub(crate) fn host_cursor_visible(&self) -> bool {
+-        self.cursor_visible && !self.lead.guest_leads()
++        (self.cursor_visible || self.shown_at_a_move) && !self.lead.guest_leads()
++    }
++
++    /// The guest showed or hid its cursor. Whether that is new.
++    fn cursor_show(&mut self, show: bool) -> bool {
++        if std::mem::replace(&mut self.cursor_visible, show) == show {
++            return false;
++        }
++        self.first_move = None;
++        self.shown_at_a_move = false;
++        true
++    }
++
++    /// The window sent the host a pointer event at `now`. Whether the host's cursor shows or hides
++    /// with it, where the guest hides its own.
++    fn pointer_moved(&mut self, now: MonoTime) -> bool {
++        let shown = !self.cursor_visible && {
++            let first = *self.first_move.get_or_insert(now);
++            now.saturating_duration_since(first) < SHOWN_AT_A_MOVE_FOR
++        };
++        std::mem::replace(&mut self.shown_at_a_move, shown) != shown
+     }
+ }
+ 
+@@ -404,14 +439,13 @@ impl Window {
+     pub fn cursor_show(&self, show: bool) {
+         let drawn = {
+             let mut guest = self.guest.lock();
+-            if guest.cursor_visible != show {
++            if guest.cursor_show(show) {
+                 log::debug!(
+                     target: "reims_vgpu_window",
+                     "the guest {} its cursor",
+                     if show { "shows" } else { "hides" }
+                 );
+             }
+-            guest.cursor_visible = show;
+             guest.lead.guest_leads()
+         };
+         self.post_cursor_refresh();
+@@ -548,12 +582,19 @@ impl Window {
+     /// host's pointer leads it again, and a cursor the window drew goes (the module doc). On the
+     /// UI thread, as the event's callback.
+     pub(crate) fn pointer_sent(&self) {
+-        if self.guest.lock().lead.pointer_sent(native::now()) {
++        let now = native::now();
++        let (leads, shows) = {
++            let mut guest = self.guest.lock();
++            (guest.lead.pointer_sent(now), guest.pointer_moved(now))
++        };
++        if leads || shows {
++            self.post_cursor_refresh();
++        }
++        if leads {
+             log::debug!(
+                 target: "reims_vgpu_window",
+                 "the window moves the guest's cursor: the host's cursor shows it again"
+             );
+-            self.post_cursor_refresh();
+             self.surface.request_draw();
+         }
+     }
+@@ -855,6 +896,27 @@ mod tests {
+         window.close();
+     }
+ 
++    /// Where the guest hides its cursor, the host's hides over the image too, until the pointer
++    /// moves; one that the guest hides all the same goes after a while, and the next hide is one
++    /// of its own
++    #[test]
++    fn a_hidden_cursor_shows_as_the_pointer_moves() {
++        let t0 = MonoTime::from_nanos(1_000);
++        let late = t0.saturating_add(SHOWN_AT_A_MOVE_FOR);
++        let mut guest = GuestState::default();
++        assert!(guest.cursor_show(true) && !guest.cursor_show(true));
++        assert!(!guest.pointer_moved(t0), "it shows as it is");
++        assert!(guest.cursor_show(false) && !guest.host_cursor_visible());
++        assert!(guest.pointer_moved(t0) && guest.host_cursor_visible());
++        assert!(!guest.cursor_show(false) && guest.host_cursor_visible());
++        assert!(!guest.pointer_moved(t0) && guest.host_cursor_visible());
++        assert!(guest.pointer_moved(late) && !guest.host_cursor_visible());
++        assert!(!guest.pointer_moved(late) && !guest.host_cursor_visible());
++        assert!(guest.cursor_show(true) && guest.host_cursor_visible());
++        assert!(guest.cursor_show(false) && !guest.host_cursor_visible());
++        assert!(guest.pointer_moved(late) && guest.host_cursor_visible());
++    }
++
+     /// A captured pointer gone past another window's image's edge goes to this window's host
+     /// callback while the window lives, and the window draws the guest's cursor there, as the
+     /// host's pointer is not over its image; its own pointer event gives the cursor back to the
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread.rs b/crates/reims-vgpu-window/src/native/sdl_thread.rs
+index 3965f7434..79b5377b9 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread.rs
+@@ -16,6 +16,8 @@ mod keymap;
+ mod question;
+ mod render;
+ pub(crate) mod sdl;
++#[cfg(target_os = "windows")]
++mod shutdown;
+ mod ui;
+ 
+ use std::sync::Arc;
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+index d9a5b05e2..47d8fdefa 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+@@ -230,6 +230,11 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) ->
+     // shown (SDL applies the full screen asked of a hidden window as it shows it).
+     #[cfg(target_os = "windows")]
+     let full_screen = unsafe { super::super::windows::FullScreenMark::of(sdl, window.title()) };
++    // SAFETY: as above.
++    #[cfg(target_os = "windows")]
++    unsafe {
++        super::shutdown::hold(sdl)
++    };
+     window.surface().set_target(Target(sdl));
+     window.surface().set_visible(true);
+     log::debug!(
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+new file mode 100644
+index 000000000..ef701e68c
+--- /dev/null
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+@@ -0,0 +1,67 @@
++//! Windows' shutdown while a VM runs.
++//!
++//! Windows asks every window before it shuts down or signs out (`WM_QUERYENDSESSION`), which SDL
++//! leaves to Windows' own yes (read from SDL 3.4.18's code, `WIN_WindowProc`), and Windows then ends
++//! the process, the VM with it. A window that holds the shutdown ([`hold`]) says no in its place, so
++//! Windows tells the person that macOS is running, and goes on only if they shut down anyway.
++
++use std::sync::atomic::{AtomicIsize, Ordering};
++
++use sdl3_sys::everything::SDL_Window;
++use windows_sys::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, WPARAM};
++use windows_sys::Win32::UI::WindowsAndMessaging::{
++    CallWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, SetWindowLongPtrW, WM_QUERYENDSESSION,
++    WNDPROC,
++};
++use windows_sys::core::{BOOL, PCWSTR, w};
++
++#[link(name = "user32")]
++unsafe extern "system" {
++    fn ShutdownBlockReasonCreate(hwnd: HWND, reason: PCWSTR) -> BOOL;
++}
++
++/// What Windows tells the person who shuts it down or signs out while the VM runs.
++const REASON: PCWSTR = w!("macOS is running. Shut it down first, or it loses what isn't saved.");
++
++/// SDL's window procedure, the same for each of its windows, which [`window_proc`] calls.
++static SDL_PROC: AtomicIsize = AtomicIsize::new(0);
++
++/// Has SDL's window `window` hold Windows' shutdown while it is open (the module doc).
++///
++/// # Safety
++///
++/// On the UI thread, which made `window`, a window SDL has open.
++pub(super) unsafe fn hold(window: *mut SDL_Window) {
++    // SAFETY: as this function's.
++    let hwnd = unsafe { super::super::windows::handle_of(window) };
++    if hwnd.is_null() {
++        return;
++    }
++    let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = window_proc;
++    // SAFETY: the window's handle, on the thread that made it and takes its messages, so none comes
++    // between; the procedure passes every message on to the one it replaces.
++    unsafe {
++        SDL_PROC.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Ordering::Relaxed);
++        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as usize as isize);
++        ShutdownBlockReasonCreate(hwnd, REASON);
++    }
++}
++
++/// The window's procedure: SDL's, but for Windows' question before it shuts down or signs out,
++/// which it answers with no (the module doc).
++unsafe extern "system" fn window_proc(
++    hwnd: HWND,
++    message: u32,
++    wparam: WPARAM,
++    lparam: LPARAM,
++) -> LRESULT {
++    if message == WM_QUERYENDSESSION {
++        return FALSE as LRESULT;
++    }
++    // SAFETY: SDL's procedure, which [`hold`] read before it set this one, or none, which is an
++    // empty WNDPROC; the message is the window's own.
++    unsafe {
++        let sdl = std::mem::transmute::<isize, WNDPROC>(SDL_PROC.load(Ordering::Relaxed));
++        CallWindowProcW(sdl, hwnd, message, wparam, lparam)
++    }
++}

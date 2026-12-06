@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Item" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>Header File</Name>
+    <Description>A C or Objective-C header.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <AppliesTo>VMacMMac</AppliesTo>
+    <SortOrder>60</SortOrder>
+    <TemplateID>vMac-M.Item.HeaderFile</TemplateID>
+    <DefaultName>Header.h</DefaultName>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Objective-C</LanguageTag>
+    <LanguageTag>C</LanguageTag>
+  </TemplateData>
+  <TemplateContent>
+    <ProjectItem ReplaceParameters="true" TargetFileName="$fileinputname$.h" OpenInEditor="true">Header.h</ProjectItem>
+  </TemplateContent>
+</VSTemplate>

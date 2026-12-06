@@ -1,0 +1,218 @@
+// vMac-M by SvenGDK
+// Copyright (C) 2026 SvenGDK
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace VMacM
+{
+    /// <summary>
+    /// vMac-M's tools in macOS: its agent (clipboard, Coherence, Docker's context), which a LaunchAgent
+    /// starts in each session at the screen, a LaunchDaemon that mounts the shared folders, Docker's
+    /// relay, which launchd starts for each connection to its socket, and, where the developer tools
+    /// are on, the build and debug service for Visual Studio and vmacmctl's xcode commands
+    /// (vmac-xcode). vMac-M puts them into macOS through macOS's own guest agent, as root.
+    /// </summary>
+    public static class GuestTools
+    {
+        const string Dir = "/Library/Application Support/vMac-M";
+        const string AgentPlist = "/Library/LaunchAgents/com.vmac-m.agent.plist";
+        const string SharesPlist = "/Library/LaunchDaemons/com.vmac-m.shares.plist";
+        const string XcodeService = Dir + "/vmac-xcode";
+        /// <summary>The agent's file, the name macOS's permissions and Login Items show.</summary>
+        const string AgentName = "vMac-M Agent";
+        /// <summary>The shared folders' script, as Login Items shows it.</summary>
+        const string SharesName = "vMac-M Shared Folders";
+        /// <summary>Docker's relay, as Login Items shows it; its LaunchDaemon listens on the socket and starts it for each connection.</summary>
+        const string DockerName = "vMac-M Docker";
+        const string DockerPlist = "/Library/LaunchDaemons/com.vmac-m.docker.plist";
+        /// <summary>The port of vMac-M's Docker bridge on Windows, for the relay; missing where Docker isn't shared.</summary>
+        const string DockerPort = Dir + "/docker-port";
+        const string XcodeLog = "/var/log/vmac-xcode.log";
+
+        /// <summary>
+        /// Starts the build service where it doesn't run, or runs as an earlier version: through macOS's
+        /// guest agent, whose programs macOS lets read the folders Windows shares. A service launchd
+        /// started (as vMac-M's first version of it did) can't, and gives way.
+        /// </summary>
+        public static void EnsureXcodeService(QgaClient qga)
+        {
+            // [s]erve: the pattern matches the service's command line, not the one of the shell that looks for it.
+            const string pattern = "'vMac-M/vmac-xcode [s]erve'";
+            string check =
+                // the oldest: the service itself, not one of its connections
+                $"s=$(pgrep -o -f {pattern})\n" +
+                "a=$(pgrep -x AppleQEMUGuestAgent | head -1)\n" +
+                "[ -n \"$s\" ] || { echo none; exit 0; }\n" +
+                "[ \"$(ps -o ppid= -p $s | tr -d ' ')\" = \"$a\" ] && echo ok || echo other\n";
+            string state = qga.Shell(check, 30000).Text.Trim();
+            if (state == "ok")
+                return;
+            // A LaunchDaemon of an earlier version, or a service of the tools before these
+            qga.Shell("launchctl bootout system/com.vmac-m.xcode 2>/dev/null; rm -f /Library/LaunchDaemons/com.vmac-m.xcode.plist; " +
+                      $"pkill -f {pattern}; sleep 1; pkill -9 -f {pattern}; true", 30000);
+            qga.Spawn(XcodeService, new[] { "serve", "--log", XcodeLog });
+            // Ready once it listens.
+            qga.Shell("for i in $(seq 1 50); do nc -z 127.0.0.1 7311 2>/dev/null && exit 0; sleep 0.2; done; exit 1", 30000);
+            Log.Info($"started vmac-xcode in macOS ({state})");
+        }
+
+        /// <summary>The version of the tools this vMac-M brings, or null where it brings none.</summary>
+        public static string BundledVersion
+        {
+            get
+            {
+                string f = Path.Combine(Paths.Guest, "version.txt");
+                return File.Exists(f) ? File.ReadAllText(f).Trim() : null;
+            }
+        }
+
+        /// <summary>The version of the tools in macOS, or null where it has none; and whether vmac-xcode is among them.</summary>
+        public static (string Version, bool Xcode) Installed(QgaClient qga)
+        {
+            var r = qga.Shell($"d={QgaClient.ShellQuote(Dir)}; cat \"$d/version\" 2>/dev/null || exit 1; " +
+                              "[ -e \"$d/vmac-xcode\" ] && echo xcode; exit 0", 30000);
+            if (r.ExitCode != 0)
+                return (null, false);
+            string[] lines = r.Text.Replace("\r", "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return (lines.Length > 0 ? lines[0].Trim() : null, lines.Length > 1 && lines[1].Trim() == "xcode");
+        }
+
+        /// <summary>Whether macOS has this vMac-M's tools: with vmac-xcode where the developer tools are on, and without it where not.</summary>
+        public static bool IsCurrent(QgaClient qga)
+        {
+            string bundled = BundledVersion;
+            if (bundled == null)
+                return true;
+            var (version, xcode) = Installed(qga);
+            return version == bundled && xcode == DeveloperTools.On;
+        }
+
+        /// <summary>
+        /// Signs the new agent with the VM's own certificate. macOS keeps the agent's permissions
+        /// (Accessibility) for its signature's requirement, and for a program the linker signed
+        /// that is the program's hash: every new build changed it, and macOS dropped the
+        /// permissions at each update. The tools make the certificate at their first installation
+        /// and keep it in a keychain of root's alone, in macOS; every build it signs satisfies the
+        /// requirement macOS keeps. Where signing fails, the agent keeps the linker's signature.
+        /// </summary>
+        const string SignAgent = @"(
+  set +e
+  s=""$d/signing""
+  if ! security find-identity -p codesigning ""$s/agent.keychain"" 2>/dev/null | grep -q '""vMac-M Agent""'; then
+    rm -rf ""$s""; mkdir -p ""$s""; chmod 700 ""$s""
+    openssl rand -hex 24 > ""$s/password""; chmod 600 ""$s/password""
+    p=$(cat ""$s/password"")
+    openssl req -x509 -newkey rsa:2048 -nodes -days 36500 -subj '/CN=vMac-M Agent' \
+      -addext 'extendedKeyUsage=critical,codeSigning' -addext 'keyUsage=critical,digitalSignature' \
+      -addext 'basicConstraints=critical,CA:false' -keyout ""$s/key.pem"" -out ""$s/cert.pem"" 2>/dev/null
+    openssl pkcs12 -export -inkey ""$s/key.pem"" -in ""$s/cert.pem"" -name 'vMac-M Agent' -out ""$s/id.p12"" -passout ""pass:$p""
+    rm -f ""$s/key.pem""
+    security create-keychain -p ""$p"" ""$s/agent.keychain""
+    security import ""$s/id.p12"" -k ""$s/agent.keychain"" -P ""$p"" -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple: -s -k ""$p"" ""$s/agent.keychain"" >/dev/null 2>&1
+    rm -f ""$s/id.p12""
+  fi
+  security unlock-keychain -p ""$(cat ""$s/password"")"" ""$s/agent.keychain"" 2>/dev/null
+  codesign -f -s 'vMac-M Agent' --keychain ""$s/agent.keychain"" -i com.vmac-m.agent ""$d/vMac-M Agent.new"" 2>/dev/null ||
+    echo ""the agent keeps the linker's signature: macOS asks for its permissions again after updates"" >&2
+  security lock-keychain ""$s/agent.keychain"" 2>/dev/null
+  true
+)
+";
+
+        /// <summary>Puts the tools into macOS, or their newer version, and starts them.</summary>
+        public static void Install(QgaClient qga, Action<string> status = null)
+        {
+            string version = BundledVersion ?? throw new VMacException("This vMac-M has no tools for macOS: build them first (build\\Build.cmd).");
+            byte[] Read(string name)
+            {
+                string f = Path.Combine(Paths.Guest, name);
+                if (!File.Exists(f))
+                    throw new VMacException($"vMac-M's tools for macOS lack {name}. Build them again (build\\Build.cmd).");
+                return File.ReadAllBytes(f);
+            }
+            bool developer = DeveloperTools.On;
+            status?.Invoke("Putting vMac-M's tools into macOS");
+            qga.MustShell($"mkdir -p {QgaClient.ShellQuote(Dir)} /Library/LaunchAgents /Library/LaunchDaemons", "Making vMac-M's folder");
+            // Named as macOS lists them, in its permissions and in Login Items.
+            qga.WriteFile(Dir + "/" + AgentName + ".new", Read("vmac-agent"), "0755");
+            qga.WriteFile(Dir + "/" + SharesName, Read("mount-shares.sh"), "0755");
+            qga.WriteFile(Dir + "/" + DockerName + ".new", Read("vmac-docker"), "0755");
+            qga.WriteFile(Dir + "/agent.plist.new", Read("com.vmac-m.agent.plist"), "0644");
+            qga.WriteFile(Dir + "/shares.plist.new", Read("com.vmac-m.shares.plist"), "0644");
+            qga.WriteFile(Dir + "/docker.plist.new", Read("com.vmac-m.docker.plist"), "0644");
+            if (developer)
+                qga.WriteFile(Dir + "/vmac-xcode.new", Read("vmac-xcode"), "0755");
+            var script = new StringBuilder();
+            script.Append("set -e\n");
+            script.Append($"d={QgaClient.ShellQuote(Dir)}\n");
+            script.Append(SignAgent);
+            // A running agent keeps the file it started from: the new one takes its name.
+            script.Append($"mv -f \"$d/{AgentName}.new\" \"$d/{AgentName}\"\n");
+            // The build service of the tools before these ends, with its builds and debug sessions; vMac-M starts the new one.
+            script.Append("pkill -f 'vMac-M/vmac-xcode [s]erve' || true\n");
+            if (developer)
+                script.Append("mv -f \"$d/vmac-xcode.new\" \"$d/vmac-xcode\"\n");
+            else
+                // Without the developer tools, macOS keeps no build service, nor its token and its log.
+                script.Append($"rm -f \"$d/vmac-xcode\" \"$d/vmac-xcode.new\" {XcodeLog}; rm -rf /var/db/vmac-m\n");
+            // Connections that run keep the relay they started with.
+            script.Append($"mv -f \"$d/{DockerName}.new\" \"$d/{DockerName}\"\n");
+            script.Append($"mv -f \"$d/agent.plist.new\" {AgentPlist}\n");
+            script.Append($"mv -f \"$d/shares.plist.new\" {SharesPlist}\n");
+            script.Append($"mv -f \"$d/docker.plist.new\" {DockerPlist}\n");
+            // The files of tools before these, under their old names. macOS kept the old agent's
+            // permission for its hash: the agent under its new name asks for its own, once.
+            script.Append("rm -f \"$d/vmac-agent\" \"$d/vmac-agent.new\" \"$d/vmac-shares\" \"$d/mount-shares.sh\"\n");
+            script.Append($"chown -R root:wheel \"$d\" {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            script.Append($"chmod 644 {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            script.Append("launchctl bootout system/com.vmac-m.shares 2>/dev/null || true\n");
+            script.Append($"launchctl bootstrap system {SharesPlist} || launchctl kickstart -k system/com.vmac-m.shares\n");
+            script.Append("launchctl bootout system/com.vmac-m.docker 2>/dev/null || true\n");
+            script.Append($"launchctl bootstrap system {DockerPlist} || true\n");
+            // The person at the screen gets the agent now; everyone else as they sign in. At the
+            // login window and in macOS's setup the screen is a system account's, whose session
+            // takes no agents: the agent starts there once a person signs in.
+            script.Append("u=$(stat -f %u /dev/console)\n");
+            script.Append("if [ \"$u\" -ge 501 ] 2>/dev/null; then\n");
+            script.Append("  launchctl bootout gui/$u/com.vmac-m.agent 2>/dev/null || true\n");
+            script.Append($"  launchctl bootstrap gui/$u {AgentPlist} 2>/dev/null || launchctl kickstart -k gui/$u/com.vmac-m.agent 2>/dev/null || true\n");
+            script.Append("fi\n");
+            script.Append($"echo {QgaClient.ShellQuote(version)} > \"$d/version\"\n");
+            qga.MustShell(script.ToString(), "Starting vMac-M's tools");
+            Log.Info($"tools {version} are in macOS");
+        }
+
+        /// <summary>
+        /// Tells Docker's relay in macOS the port of vMac-M's Docker bridge on Windows, or, with null,
+        /// that no bridge listens. The file is root's: no program of macOS points the relay elsewhere.
+        /// </summary>
+        public static void SetDockerPort(QgaClient qga, int? port)
+        {
+            string f = QgaClient.ShellQuote(DockerPort);
+            qga.MustShell(port.HasValue
+                ? $"printf '%d\\n' {port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)} > {f}.new && " +
+                  $"chmod 644 {f}.new && mv -f {f}.new {f}"
+                : $"rm -f {f}", "Telling macOS where Docker is", 30000);
+        }
+
+        /// <summary>Sets macOS's clock to this PC's: after Windows slept, macOS's stood still.</summary>
+        public static void SyncTime(QgaClient qga)
+        {
+            long ns = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Ticks * 100;
+            qga.Execute("guest-set-time", new Dictionary<string, object> { ["time"] = ns });
+        }
+
+        /// <summary>The settings that matter in a VM (macos\settings.sh), as Install.cmd makes them.</summary>
+        public static void ApplySettings(QgaClient qga)
+        {
+            string f = Path.Combine(Paths.Guest, "settings.sh");
+            if (File.Exists(f))
+                qga.MustShell(File.ReadAllText(f).Replace("\r", ""), "Changing macOS's settings");
+        }
+    }
+}

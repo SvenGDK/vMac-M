@@ -1,0 +1,1281 @@
+// vMac-M by SvenGDK
+// Copyright (C) 2026 SvenGDK
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace VMacM.App
+{
+    /// <summary>A window of macOS, as vMac-M's agent reports it, in macOS's points.</summary>
+    sealed class MacWindow
+    {
+        public long Id;
+        public int Pid;
+        public string App = "", Title = "", Bundle = "";
+        public double X, Y, W, H, Alpha;
+        public int Layer;
+
+        static readonly HashSet<string> SystemBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "com.apple.WindowManager", "com.apple.controlcenter", "com.apple.notificationcenterui", "com.apple.systemuiserver",
+        };
+
+        /// <summary>
+        /// A piece of macOS itself among the apps' windows, such as the handle between two tiled windows
+        /// or Stage Manager's strip (WindowManager's): on the screen, but no app's window of the taskbar.
+        /// </summary>
+        public bool IsSystemUi => SystemBundles.Contains(Bundle ?? "") || App == "WindowManager";
+
+        public static MacWindow From(Dictionary<string, object> d) => new MacWindow
+        {
+            Id = d.Long("id"),
+            Pid = (int)d.Long("pid"),
+            App = d.Str("app") ?? "",
+            Title = d.Str("title") ?? "",
+            Bundle = d.Str("bundle") ?? "",
+            X = d.Num("x"),
+            Y = d.Num("y"),
+            W = d.Num("w"),
+            H = d.Num("h"),
+            Layer = (int)d.Long("layer"),
+            Alpha = d.Num("alpha", 1),
+        };
+    }
+
+    /// <summary>
+    /// Coherence for one VM: macOS's windows, each in a window of its own on the Windows desktop
+    /// and taskbar. The VM's own window stays, hidden from the screen (DWM's cloak), and sized to
+    /// the screen it was on; each macOS window shows the part of it where that window is, as a
+    /// live DWM thumbnail. Mouse and keyboard go to macOS through the VM's input monitor.
+    /// </summary>
+    sealed class CoherenceController : IDisposable
+    {
+        static readonly uint CloakMessage = Win32.RegisterWindowMessage("vMac-M.Window");
+
+        readonly AppHost host;
+        public readonly VmSession Session;
+        public Vm Vm => Session.Vm;
+        IntPtr source;
+        Win32.RECT savedRect;
+        bool savedZoomed;
+        QmpClient qmp;
+        InputQueue input;
+        readonly Dictionary<long, CoherenceWindow> forms = new Dictionary<long, CoherenceWindow>();
+        MenuBarStrip menuBar;
+        readonly Dictionary<int, Icon> icons = new Dictionary<int, Icon>();
+        readonly Dictionary<int, string> iconFiles = new Dictionary<int, string>();
+        readonly HashSet<int> iconAsked = new HashSet<int>();
+        IntPtr cursor;
+
+        // macOS's screen in points, where it lies on Windows, and the VM window's client size
+        double screenW = 1, screenH = 1, menuBarHeight = 24;
+        Rectangle area;
+        double scale = 1, originX, originY;
+        int clientW = 1, clientH = 1;
+        public long FrontWindow { get; private set; }
+        public int FrontPid { get; private set; }
+
+        public bool Active { get; private set; }
+        public IntPtr Cursor => cursor;
+
+        public CoherenceController(AppHost host, VmSession session)
+        {
+            this.host = host;
+            Session = session;
+        }
+
+        // ------------------------------------------------------------ enter, leave
+
+        /// <summary>The VM's window of its first display: its title is the VM's name.</summary>
+        IntPtr FindSource()
+        {
+            var windows = Win32.WindowsOf(Session.Pid);
+            // Its title is the VM's name, and a hint the window adds after it.
+            IntPtr named = windows.FirstOrDefault(h => IsFirstDisplay(Win32.TitleOf(h), Vm.DisplayName));
+            if (named != IntPtr.Zero)
+                return named;
+            return windows.FirstOrDefault(h => !Win32.TitleOf(h).Contains("(port ") && Win32.GetClientRect(h, out var r) && r.Width > 0);
+        }
+
+        static bool IsFirstDisplay(string title, string name) =>
+            title.StartsWith(name, StringComparison.Ordinal) && !title.Substring(name.Length).Contains("(port ");
+
+        public void Enter()
+        {
+            if (Active)
+                return;
+            source = FindSource();
+            if (source == IntPtr.Zero)
+                throw new VMacException($"{Vm.DisplayName} runs with no window, which Coherence needs. Shut it down and start it in its window or in Coherence.");
+            IntPtr monitor = Win32.MonitorFromWindow(source, Win32.MONITOR_DEFAULTTONEAREST);
+            var info = new Win32.MONITORINFO { Size = Marshal.SizeOf(typeof(Win32.MONITORINFO)) };
+            Win32.GetMonitorInfo(monitor, ref info);
+            area = Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
+            // The window's place before Coherence: from the file an earlier start of the app left,
+            // where Coherence ran when it ended; else as it is now.
+            if (!ReadState(Vm, out savedRect, out savedZoomed))
+            {
+                savedZoomed = Win32.IsZoomed(source);
+                Win32.GetWindowRect(source, out savedRect);
+                WriteState(Vm, savedRect, savedZoomed);
+            }
+
+            Cloak(true);
+            Win32.TaskbarButton(source, false);
+            if (Win32.IsIconic(source) || savedZoomed)
+                Win32.ShowWindow(source, Win32.SW_RESTORE);
+            // macOS takes the size of its window: the screen's, without the taskbar.
+            var frame = new Win32.RECT(area.Left, area.Top, area.Right, area.Bottom);
+            uint dpi = Win32.GetDpiForWindow(source);
+            Win32.AdjustWindowRectExForDpi(ref frame, (int)Win32.GetWindowLongPtr(source, Win32.GWL_STYLE), false,
+                (int)Win32.GetWindowLongPtr(source, Win32.GWL_EXSTYLE), dpi == 0 ? 96 : dpi);
+            Win32.SetWindowPos(source, IntPtr.Zero, frame.Left, frame.Top, frame.Width, frame.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+
+            qmp = new QmpClient(Vm.Socket("input"), 5000);
+            input = new InputQueue(qmp, this);
+            menuBar = new MenuBarStrip(this);
+            Active = true;
+            Session.Coherence = true;
+            Log.Info($"{Vm.Name}: Coherence on");
+        }
+
+        public void Leave() => Leave(false);
+
+        /// <summary>
+        /// Shows the VM in its window again. With @resume, as the app ends while the VM runs on, the
+        /// mark that the VM is in Coherence stays: the app's next start takes Coherence up again.
+        /// </summary>
+        void Leave(bool resume)
+        {
+            if (!Active)
+                return;
+            Active = false;
+            try
+            {
+                if (!Session.Ended)
+                    Session.Coherence = false;
+            }
+            catch (Exception e) when (e is IOException || e is VMacException)
+            {
+            }
+            foreach (CoherenceWindow f in forms.Values.ToList())
+                f.CloseNow();
+            forms.Clear();
+            menuBar?.CloseNow();
+            menuBar = null;
+            input?.Dispose();
+            input = null;
+            qmp?.Dispose();
+            qmp = null;
+            if (Win32.IsWindow(source))
+            {
+                Win32.SetWindowPos(source, IntPtr.Zero, savedRect.Left, savedRect.Top, savedRect.Width, savedRect.Height,
+                    Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                if (savedZoomed)
+                    Win32.ShowWindow(source, 3); // SW_MAXIMIZE
+                Win32.TaskbarButton(source, true);
+                Cloak(false);
+                Win32.SetForegroundWindow(source);
+            }
+            if (!resume)
+                ClearState(Vm);
+            Log.Info(resume ? $"{Vm.Name}: Coherence off until the app starts again" : $"{Vm.Name}: Coherence off");
+        }
+
+        static string StateFile(Vm vm) => Path.Combine(vm.Dir, "coherence.json");
+
+        static void WriteState(Vm vm, Win32.RECT r, bool zoomed) => Json.Save(StateFile(vm), new Dictionary<string, object>
+        {
+            ["left"] = r.Left, ["top"] = r.Top, ["right"] = r.Right, ["bottom"] = r.Bottom, ["zoomed"] = zoomed,
+        });
+
+        static bool ReadState(Vm vm, out Win32.RECT r, out bool zoomed)
+        {
+            r = default;
+            zoomed = false;
+            try
+            {
+                if (!File.Exists(StateFile(vm)))
+                    return false;
+                var d = Json.Parse(File.ReadAllText(StateFile(vm)));
+                r = new Win32.RECT((int)d.Long("left"), (int)d.Long("top"), (int)d.Long("right"), (int)d.Long("bottom"));
+                zoomed = d.Bool("zoomed");
+                return r.Width > 0 && r.Height > 0;
+            }
+            catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        static void ClearState(Vm vm)
+        {
+            try
+            {
+                if (File.Exists(StateFile(vm)))
+                    File.Delete(StateFile(vm));
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        /// <summary>Whether Coherence ran for the VM as the app ended last: the app then takes it up again.</summary>
+        public static bool WasOn(Vm vm) => File.Exists(StateFile(vm));
+
+        /// <summary>
+        /// The VM's window as it was before Coherence, where an app that ended left it hidden:
+        /// shown, at its place and on the taskbar again.
+        /// </summary>
+        public static void Restore(Vm vm)
+        {
+            if (!ReadState(vm, out var r, out bool zoomed))
+                return;
+            int? pid = vm.Pid;
+            if (pid != null)
+            {
+                var windows = Win32.WindowsOf(pid.Value);
+                IntPtr h = windows.FirstOrDefault(w => IsFirstDisplay(Win32.TitleOf(w), vm.DisplayName));
+                if (h == IntPtr.Zero)
+                    h = windows.FirstOrDefault(w => !Win32.TitleOf(w).Contains("(port "));
+                if (h != IntPtr.Zero)
+                {
+                    Win32.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                    if (zoomed)
+                        Win32.ShowWindow(h, 3);
+                    Win32.TaskbarButton(h, true);
+                    Win32.SendMessageTimeout(h, CloakMessage, IntPtr.Zero, IntPtr.Zero, 0x0002, 2000, out _);
+                }
+            }
+            ClearState(vm);
+        }
+
+        void Cloak(bool on)
+        {
+            // QEMU answers within moments; a VM that hangs must not hang the app.
+            Win32.SendMessageTimeout(source, CloakMessage, (IntPtr)(on ? 1 : 0), IntPtr.Zero, 0x0002, 2000, out _);
+        }
+
+        public void Dispose() => Dispose(false);
+
+        /// <summary>Ends Coherence: for good, as the VM stops; with @resume as the app ends, until it starts again.</summary>
+        public void Dispose(bool resume)
+        {
+            Leave(resume);
+            foreach (Icon i in icons.Values)
+                i.Dispose();
+            icons.Clear();
+            if (cursor != IntPtr.Zero)
+                Win32.DestroyCursor(cursor);
+            cursor = IntPtr.Zero;
+        }
+
+        // --------------------------------------------------------- macOS's windows
+
+        /// <summary>The agent's list of windows, front to back: on the app's thread.</summary>
+        public void OnWindows(Dictionary<string, object> json)
+        {
+            if (!Active || !Win32.IsWindow(source))
+                return;
+            var screen = json.Obj("screen");
+            if (screen != null && screen.Num("w") > 0 && screen.Num("h") > 0)
+            {
+                screenW = screen.Num("w");
+                screenH = screen.Num("h");
+            }
+            Win32.GetClientRect(source, out var client);
+            clientW = Math.Max(1, client.Width);
+            clientH = Math.Max(1, client.Height);
+            // macOS's screen fills the area, its sides kept.
+            scale = Math.Min(area.Width / screenW, area.Height / screenH);
+            originX = area.Left + (area.Width - screenW * scale) / 2;
+            originY = area.Top + (area.Height - screenH * scale) / 2;
+
+            var list = (json.List("windows") ?? new List<object>()).OfType<Dictionary<string, object>>().Select(MacWindow.From).ToList();
+            FrontPid = (int)json.Long("front");
+            var bar = list.Where(w => (w.Layer == 24 || w.Layer == 25) && w.Y < 1 && w.H < 60).Select(w => w.H).DefaultIfEmpty(24).Max();
+            menuBarHeight = bar;
+
+            var shown = new List<MacWindow>();
+            foreach (MacWindow w in list)
+            {
+                if (w.Alpha <= 0.01 || w.W < 3 || w.H < 3)
+                    continue;
+                if (w.Bundle == "com.apple.dock" || w.App == "Dock" || w.App == "Window Server")
+                    continue;
+                // Below the windows lies macOS's desktop: its widgets, which Notification Center draws
+                // at the desktop's levels, and what else belongs to it stay in macOS.
+                if (w.Layer < 0)
+                    continue;
+                // A window above the apps' that spans the screen (Notification Center's, which holds
+                // its banners, and other sheets over the whole screen) is clear but for what it
+                // holds, and shows macOS's desktop through it on Windows: it stays in macOS too.
+                if (w.Layer > 0 && w.W * w.H >= 0.9 * screenW * screenH)
+                    continue;
+                if (w.Y + w.H <= menuBarHeight + 1 && w.Layer >= 20)
+                    continue; // the menu bar and its items: the strip shows them
+                if (w.X >= screenW || w.Y >= screenH || w.X + w.W <= 0 || w.Y + w.H <= 0)
+                    continue;
+                shown.Add(w);
+            }
+            MacWindow front = shown.FirstOrDefault(w => w.Layer == 0 && !w.IsSystemUi && w.Pid == FrontPid) ??
+                              shown.FirstOrDefault(w => w.Layer == 0 && !w.IsSystemUi);
+            long previousFront = FrontWindow;
+            FrontWindow = front?.Id ?? 0;
+            input?.FrontChanged(FrontWindow);
+
+            var keep = new HashSet<long>(shown.Select(w => w.Id));
+            foreach (var gone in forms.Where(kv => !keep.Contains(kv.Key)).ToList())
+            {
+                gone.Value.CloseNow();
+                forms.Remove(gone.Key);
+            }
+            bool ours = OwnsForeground();
+            // back to front, so that each topmost window goes above the one before
+            for (int i = shown.Count - 1; i >= 0; i--)
+            {
+                MacWindow w = shown[i];
+                if (!forms.TryGetValue(w.Id, out CoherenceWindow f))
+                {
+                    f = new CoherenceWindow(this, w);
+                    forms[w.Id] = f;
+                    f.Place(w);
+                    f.ShowFirst(ours && w.Layer == 0 && w.Id == FrontWindow);
+                }
+                else
+                    f.Place(w);
+                if (!iconAsked.Contains(w.Pid))
+                {
+                    iconAsked.Add(w.Pid);
+                    Session.Send(AgentMessage.IconRequest, new Dictionary<string, object> { ["pid"] = w.Pid });
+                }
+                else if (icons.TryGetValue(w.Pid, out Icon icon))
+                    f.SetIcon(icon, iconFiles.TryGetValue(w.Pid, out string file) ? file : null);
+            }
+            // macOS brought another window to the front: Windows does too, while vMac-M's are in front.
+            if (ours && FrontWindow != 0 && FrontWindow != previousFront && forms.TryGetValue(FrontWindow, out CoherenceWindow top) && !top.ContainsFocus)
+                top.BringForward();
+            UpdateMenuBar();
+        }
+
+        public bool OwnsForeground()
+        {
+            IntPtr fg = Win32.GetForegroundWindow();
+            return forms.Values.Any(f => f.IsHandleCreated && f.Handle == fg) || (menuBar != null && menuBar.IsHandleCreated && menuBar.Handle == fg);
+        }
+
+        public bool Owns(IntPtr hwnd) =>
+            forms.Values.Any(f => f.IsHandleCreated && f.Handle == hwnd) || (menuBar != null && menuBar.IsHandleCreated && menuBar.Handle == hwnd);
+
+        /// <summary>macOS's menu bar at the top of the screen, while a macOS window is in front.</summary>
+        public void UpdateMenuBar()
+        {
+            if (menuBar == null)
+                return;
+            bool show = host.Settings.CoherenceMenuBar && OwnsForeground();
+            if (show)
+            {
+                menuBar.Place();
+                if (!menuBar.Visible)
+                    menuBar.ShowStrip();
+            }
+            else if (menuBar.Visible)
+                menuBar.Hide();
+        }
+
+        public void OnIcon(Dictionary<string, object> json, byte[] png)
+        {
+            int pid = (int)json.Long("pid");
+            if (png == null || png.Length == 0)
+                return;
+            try
+            {
+                string bundle = json.Str("bundle");
+                string dir = Path.Combine(Paths.Cache, "icons", Vm.Name);
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, (string.IsNullOrEmpty(bundle) ? "pid-" + pid : bundle) + ".ico");
+                using (var ms = new MemoryStream(png))
+                using (var image = Image.FromStream(ms))
+                    Icons.WriteIco(image, file);
+                var icon = new Icon(file);
+                if (icons.TryGetValue(pid, out Icon old))
+                    old.Dispose();
+                icons[pid] = icon;
+                iconFiles[pid] = file;
+                foreach (CoherenceWindow f in forms.Values.Where(f => f.Mac.Pid == pid))
+                    f.SetIcon(icon, file);
+            }
+            catch (Exception e) when (e is ArgumentException || e is IOException || e is ExternalException)
+            {
+                Log.Warn($"{Vm.Name}: the icon of process {pid}: {e.Message}");
+            }
+        }
+
+        /// <summary>macOS's pointer, as Windows shows it over its windows.</summary>
+        public void OnCursor(Dictionary<string, object> json, byte[] png)
+        {
+            if (png == null || png.Length == 0)
+                return;
+            try
+            {
+                using (var ms = new MemoryStream(png))
+                using (var image = Image.FromStream(ms))
+                {
+                    double w = Math.Max(1, json.Num("w", image.Width)), h = Math.Max(1, json.Num("h", image.Height));
+                    int pw = Math.Max(1, (int)Math.Round(w * scale)), ph = Math.Max(1, (int)Math.Round(h * scale));
+                    using (var bmp = new Bitmap(pw, ph, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.Clear(Color.Transparent);
+                            g.DrawImage(image, 0, 0, pw, ph);
+                        }
+                        IntPtr hicon = bmp.GetHicon();
+                        try
+                        {
+                            var info = new Win32.ICONINFO();
+                            if (!GetIconInfo(hicon, out info))
+                                return;
+                            info.IsIcon = false;
+                            info.HotspotX = Math.Min(pw - 1, (int)Math.Round(json.Num("hotX") * scale));
+                            info.HotspotY = Math.Min(ph - 1, (int)Math.Round(json.Num("hotY") * scale));
+                            IntPtr made = Win32.CreateIconIndirect(ref info);
+                            Win32.DeleteObject(info.Mask);
+                            Win32.DeleteObject(info.Color);
+                            if (made == IntPtr.Zero)
+                                return;
+                            IntPtr old = cursor;
+                            cursor = made;
+                            if (old != IntPtr.Zero)
+                                Win32.DestroyCursor(old);
+                            if (OwnsUnderPointer())
+                                Win32.SetCursor(cursor);
+                        }
+                        finally
+                        {
+                            Win32.DestroyIcon(hicon);
+                        }
+                    }
+                }
+            }
+            catch (Exception e) when (e is ArgumentException || e is ExternalException)
+            {
+                Log.Warn($"{Vm.Name}: the pointer's picture: {e.Message}");
+            }
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool GetIconInfo(IntPtr icon, out Win32.ICONINFO info);
+
+        bool OwnsUnderPointer()
+        {
+            Win32.GetCursorPos(out var p);
+            return forms.Values.Any(f => f.Visible && f.Bounds.Contains(p.X, p.Y));
+        }
+
+        // ------------------------------------------------------------- mapping
+
+        public Rectangle ToScreen(double x, double y, double w, double h)
+        {
+            int left = (int)Math.Round(originX + x * scale), top = (int)Math.Round(originY + y * scale);
+            int right = (int)Math.Round(originX + (x + w) * scale), bottom = (int)Math.Round(originY + (y + h) * scale);
+            return Rectangle.FromLTRB(left, top, right, bottom);
+        }
+
+        public Win32.RECT ToSource(double x, double y, double w, double h) => new Win32.RECT(
+            (int)Math.Round(x * clientW / screenW), (int)Math.Round(y * clientH / screenH),
+            (int)Math.Round((x + w) * clientW / screenW), (int)Math.Round((y + h) * clientH / screenH));
+
+        public double MenuBarHeight => menuBarHeight;
+        public double ScreenWidth => screenW;
+        public IntPtr Source => source;
+
+        /// <summary>A point on Windows' screen as the guest's absolute pointer takes it, 0 to 32767 on each axis.</summary>
+        public (int x, int y) ToPointer(int screenX, int screenY)
+        {
+            double mx = (screenX - originX) / scale, my = (screenY - originY) / scale;
+            int ax = (int)Math.Round(Math.Max(0, Math.Min(screenW, mx)) * 32767 / screenW);
+            int ay = (int)Math.Round(Math.Max(0, Math.Min(screenH, my)) * 32767 / screenH);
+            return (Math.Min(32767, ax), Math.Min(32767, ay));
+        }
+
+        public InputQueue Input => input;
+
+        // ---------------------------------------------------------- the user acts
+
+        /// <summary>A macOS window became Windows' active window: macOS raises it too.</summary>
+        public void Activated(CoherenceWindow f)
+        {
+            if (f.Mac.Layer == 0 && f.Mac.Id != FrontWindow)
+                Session.Send(AgentMessage.Activate, new Dictionary<string, object> { ["pid"] = f.Mac.Pid, ["id"] = f.Mac.Id });
+            UpdateMenuBar();
+        }
+
+        public void Deactivated()
+        {
+            input?.ReleaseAll();
+            host.Ui.BeginInvoke((Action)UpdateMenuBar);
+        }
+
+        public void CloseWindow(CoherenceWindow f) =>
+            Session.Send(AgentMessage.Close, new Dictionary<string, object> { ["pid"] = f.Mac.Pid, ["id"] = f.Mac.Id });
+
+        /// <summary>
+        /// Windows moved or sized a macOS window itself (Snap, Win+arrow keys, the keyboard's Move): macOS
+        /// gives its window that place too, through Accessibility. Its own moves come back as it reports them.
+        /// </summary>
+        public void MoveWindow(CoherenceWindow f, Rectangle screen)
+        {
+            double x = (screen.Left - originX) / scale, y = (screen.Top - originY) / scale;
+            double w = screen.Width / scale, h = screen.Height / scale;
+            if (Math.Abs(x - f.Mac.X) < 1 && Math.Abs(y - f.Mac.Y) < 1 && Math.Abs(w - f.Mac.W) < 1 && Math.Abs(h - f.Mac.H) < 1)
+                return;
+            Session.Send(AgentMessage.Frame, new Dictionary<string, object>
+            {
+                ["pid"] = f.Mac.Pid, ["id"] = f.Mac.Id,
+                ["x"] = Math.Round(x), ["y"] = Math.Round(y), ["w"] = Math.Round(w), ["h"] = Math.Round(h),
+            });
+        }
+
+        public void QuitApp(int pid) => Session.Send(AgentMessage.QuitApp, new Dictionary<string, object> { ["pid"] = pid });
+
+        public string AppId(MacWindow w) =>
+            "vMac-M." + Safe(Vm.Name) + "." + Safe(string.IsNullOrEmpty(w.Bundle) ? w.App : w.Bundle);
+
+        static string Safe(string s)
+        {
+            var chars = (s ?? "").Select(c => char.IsLetterOrDigit(c) || c == '.' || c == '-' ? c : '-').ToArray();
+            string r = new string(chars);
+            return r.Length > 50 ? r.Substring(0, 50) : r;
+        }
+
+        public string RelaunchCommand(MacWindow w) => string.IsNullOrEmpty(w.Bundle) ? null :
+            "\"" + AppLink.AppExe + "\" launch " + Vm.Name + " " + w.Bundle;
+    }
+
+    /// <summary>A macOS window on the Windows desktop: a live picture of it, which passes on the mouse.</summary>
+    sealed class CoherenceWindow : Form
+    {
+        readonly CoherenceController owner;
+        public MacWindow Mac { get; private set; }
+        IntPtr thumbnail;
+        bool closingNow;
+        // Set while Place() moves it: what Windows moves otherwise goes to macOS, a moment after the last move.
+        bool placing;
+        readonly System.Windows.Forms.Timer moved = new System.Windows.Forms.Timer { Interval = 150 };
+        // Above the apps' windows in macOS (menus, alerts): above Windows' windows too.
+        readonly bool overlay;
+        // No app's window: an overlay, or a piece of macOS itself. No taskbar button, no focus of its own.
+        readonly bool bare;
+        string appIdSet;
+
+        public CoherenceWindow(CoherenceController owner, MacWindow mac)
+        {
+            this.owner = owner;
+            Mac = mac;
+            overlay = mac.Layer != 0;
+            bare = overlay || mac.IsSystemUi;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = !bare;
+            TopMost = overlay;
+            BackColor = Color.Black;
+            AutoScaleMode = AutoScaleMode.None;
+            Text = TitleFor(mac);
+            Icon = AppHost.AppIcon;
+            moved.Tick += (s, e) =>
+            {
+                moved.Stop();
+                if (!IsDisposed && WindowState == FormWindowState.Normal && Visible)
+                    owner.MoveWindow(this, Bounds);
+            };
+        }
+
+        static string TitleFor(MacWindow m) =>
+            string.IsNullOrEmpty(m.Title) || m.Title == m.App ? m.App : m.Title + " - " + m.App;
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style = unchecked((int)0x80000000) | 0x00080000; // WS_POPUP | WS_SYSMENU: the taskbar's menu has Close
+                if (bare)
+                    cp.ExStyle |= 0x80 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                else
+                    cp.ExStyle |= 0x40000; // WS_EX_APPWINDOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int round = bare ? 3 : 2; // DWMWCP_ROUNDSMALL for menus, DWMWCP_ROUND for windows
+            Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
+            if (Win32.DwmRegisterThumbnail(Handle, owner.Source, out thumbnail) != 0)
+                thumbnail = IntPtr.Zero;
+        }
+
+        public void ShowFirst(bool activate)
+        {
+            if (activate)
+            {
+                Show();
+                Activate();
+            }
+            else
+            {
+                // A new window while the person works in another program: shown, not taking the keyboard.
+                Win32.ShowWindow(Handle, Win32.SW_SHOWNOACTIVATE);
+                Visible = true;
+            }
+            UpdateThumbnail();
+        }
+
+        public void BringForward()
+        {
+            if (WindowState == FormWindowState.Minimized)
+                return;
+            Activate();
+        }
+
+        public void Place(MacWindow mac)
+        {
+            Mac = mac;
+            string title = TitleFor(mac);
+            if (Text != title)
+                Text = title;
+            if (WindowState == FormWindowState.Minimized)
+                return;
+            Rectangle r = owner.ToScreen(mac.X, mac.Y, mac.W, mac.H);
+            if (Bounds != r)
+            {
+                placing = true;
+                try
+                {
+                    Win32.SetWindowPos(Handle, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE | Win32.SWP_NOOWNERZORDER);
+                }
+                finally
+                {
+                    placing = false;
+                }
+                // macOS's own place wins over a move of Windows' still waiting to go out.
+                moved.Stop();
+            }
+            if (overlay)
+                Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+            UpdateThumbnail();
+        }
+
+        void UpdateThumbnail()
+        {
+            if (thumbnail == IntPtr.Zero || !IsHandleCreated)
+                return;
+            Win32.GetClientRect(Handle, out var client);
+            var p = new Win32.DWM_THUMBNAIL_PROPERTIES
+            {
+                Flags = Win32.DWM_TNP_RECTDESTINATION | Win32.DWM_TNP_RECTSOURCE | Win32.DWM_TNP_VISIBLE | Win32.DWM_TNP_SOURCECLIENTAREAONLY | Win32.DWM_TNP_OPACITY,
+                Destination = new Win32.RECT(0, 0, client.Width, client.Height),
+                Source = owner.ToSource(Mac.X, Mac.Y, Mac.W, Mac.H),
+                Opacity = 255,
+                Visible = true,
+                SourceClientAreaOnly = true,
+            };
+            Win32.DwmUpdateThumbnailProperties(thumbnail, ref p);
+        }
+
+        public void SetIcon(Icon icon, string iconFile)
+        {
+            if (!ReferenceEquals(Icon, icon))
+                Icon = icon;
+            if (bare || !IsHandleCreated)
+                return;
+            string id = owner.AppId(Mac);
+            if (appIdSet == id)
+                return;
+            appIdSet = id;
+            Win32.SetWindowApp(Handle, id, owner.RelaunchCommand(Mac), Mac.App, iconFile);
+        }
+
+        public void CloseNow()
+        {
+            closingNow = true;
+            if (IsHandleCreated && appIdSet != null)
+                Win32.SetWindowApp(Handle, null, null, null, null);
+            Close();
+            Dispose();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!closingNow && e.CloseReason == CloseReason.UserClosing)
+            {
+                // Closed from the taskbar or with Alt+F4: macOS closes it, and it goes then.
+                e.Cancel = true;
+                owner.CloseWindow(this);
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (thumbnail != IntPtr.Zero)
+                Win32.DwmUnregisterThumbnail(thumbnail);
+            thumbnail = IntPtr.Zero;
+            base.OnFormClosed(e);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateThumbnail();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // The thumbnail covers it all.
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            owner.Activated(this);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            owner.Deactivated();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (Pointer.Handle(ref m, this, owner, bare ? 0 : Mac.Id) || KeyMessages.Handle(ref m, owner))
+                return;
+            base.WndProc(ref m);
+            const int WM_WINDOWPOSCHANGED = 0x47;
+            if (m.Msg == WM_WINDOWPOSCHANGED && !placing && !bare && !closingNow && IsHandleCreated)
+            {
+                moved.Stop();
+                moved.Start();
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                moved.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Keys that reach a macOS window as messages: where the keyboard hook is not there to take
+    /// them first. The Windows keys stay Windows' then.
+    /// </summary>
+    static class KeyMessages
+    {
+        public static bool Handle(ref Message m, CoherenceController owner)
+        {
+            if (m.Msg != 0x100 && m.Msg != 0x101 && m.Msg != 0x104 && m.Msg != 0x105) // WM_(SYS)KEYDOWN, WM_(SYS)KEYUP
+                return false;
+            InputQueue input = owner.Input;
+            if (input == null)
+                return false;
+            long l = (long)m.LParam;
+            int scan = (int)((l >> 16) & 0xFF);
+            bool extended = ((l >> 24) & 1) != 0;
+            if (scan == 0 || scan > 0x7F)
+                return false;
+            input.KeyEvent(scan | (extended ? 0x80 : 0), m.Msg == 0x100 || m.Msg == 0x104);
+            return true;
+        }
+    }
+
+    /// <summary>macOS's menu bar, along the top of the screen while a macOS window is in front.</summary>
+    sealed class MenuBarStrip : Form
+    {
+        readonly CoherenceController owner;
+        IntPtr thumbnail;
+        bool closingNow;
+
+        public MenuBarStrip(CoherenceController owner)
+        {
+            this.owner = owner;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Color.Black;
+            AutoScaleMode = AutoScaleMode.None;
+            Text = "macOS menu bar";
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style = unchecked((int)0x80000000);
+                cp.ExStyle |= 0x80 | 0x08000000; // tool window that does not take the keyboard
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (Win32.DwmRegisterThumbnail(Handle, owner.Source, out thumbnail) != 0)
+                thumbnail = IntPtr.Zero;
+        }
+
+        public void ShowStrip()
+        {
+            Win32.ShowWindow(Handle, Win32.SW_SHOWNOACTIVATE);
+            Visible = true;
+            Place();
+        }
+
+        public void Place()
+        {
+            Rectangle r = owner.ToScreen(0, 0, owner.ScreenWidth, owner.MenuBarHeight);
+            if (Bounds != r)
+                Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Win32.SWP_NOACTIVATE);
+            if (thumbnail == IntPtr.Zero)
+                return;
+            var p = new Win32.DWM_THUMBNAIL_PROPERTIES
+            {
+                Flags = Win32.DWM_TNP_RECTDESTINATION | Win32.DWM_TNP_RECTSOURCE | Win32.DWM_TNP_VISIBLE | Win32.DWM_TNP_SOURCECLIENTAREAONLY,
+                Destination = new Win32.RECT(0, 0, r.Width, r.Height),
+                Source = owner.ToSource(0, 0, owner.ScreenWidth, owner.MenuBarHeight),
+                Visible = true,
+                SourceClientAreaOnly = true,
+            };
+            Win32.DwmUpdateThumbnailProperties(thumbnail, ref p);
+        }
+
+        public void CloseNow()
+        {
+            closingNow = true;
+            Close();
+            Dispose();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!closingNow && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (thumbnail != IntPtr.Zero)
+                Win32.DwmUnregisterThumbnail(thumbnail);
+            thumbnail = IntPtr.Zero;
+            base.OnFormClosed(e);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (Pointer.Handle(ref m, this, owner, 0))
+                return;
+            base.WndProc(ref m);
+        }
+    }
+
+    /// <summary>The mouse over a macOS window: where it is and what it does goes to macOS.</summary>
+    static class Pointer
+    {
+        const int WM_SETCURSOR = 0x20, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_LBUTTONDBLCLK = 0x203,
+            WM_RBUTTONDOWN = 0x204, WM_RBUTTONUP = 0x205, WM_RBUTTONDBLCLK = 0x206, WM_MBUTTONDOWN = 0x207, WM_MBUTTONUP = 0x208,
+            WM_MBUTTONDBLCLK = 0x209, WM_MOUSEWHEEL = 0x20A, WM_XBUTTONDOWN = 0x20B, WM_XBUTTONUP = 0x20C, WM_XBUTTONDBLCLK = 0x20D,
+            WM_MOUSEHWHEEL = 0x20E, WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
+
+        public static bool Handle(ref Message m, Form form, CoherenceController owner, long raiseWindow)
+        {
+            InputQueue input = owner.Input;
+            if (input == null)
+                return false;
+            switch (m.Msg)
+            {
+                case WM_SETCURSOR:
+                    if (((int)m.LParam & 0xFFFF) == 1 && owner.Cursor != IntPtr.Zero) // HTCLIENT
+                    {
+                        Win32.SetCursor(owner.Cursor);
+                        m.Result = (IntPtr)1;
+                        return true;
+                    }
+                    return false;
+                case WM_MOUSEACTIVATE:
+                    if (raiseWindow == 0)
+                    {
+                        m.Result = (IntPtr)MA_NOACTIVATE; // menus and the menu bar keep the active window
+                        return true;
+                    }
+                    return false;
+                case WM_MOUSEMOVE:
+                    input.Move(Screen(form, m.LParam));
+                    return true;
+                case WM_LBUTTONDOWN:
+                case WM_LBUTTONDBLCLK:
+                    Press(form, input, m.LParam, "left", true, raiseWindow);
+                    return true;
+                case WM_LBUTTONUP:
+                    Press(form, input, m.LParam, "left", false, 0);
+                    return true;
+                case WM_RBUTTONDOWN:
+                case WM_RBUTTONDBLCLK:
+                    Press(form, input, m.LParam, "right", true, raiseWindow);
+                    return true;
+                case WM_RBUTTONUP:
+                    Press(form, input, m.LParam, "right", false, 0);
+                    return true;
+                case WM_MBUTTONDOWN:
+                case WM_MBUTTONDBLCLK:
+                    Press(form, input, m.LParam, "middle", true, raiseWindow);
+                    return true;
+                case WM_MBUTTONUP:
+                    Press(form, input, m.LParam, "middle", false, 0);
+                    return true;
+                case WM_XBUTTONDOWN:
+                case WM_XBUTTONDBLCLK:
+                case WM_XBUTTONUP:
+                    {
+                        string button = (((long)m.WParam >> 16) & 0xFFFF) == 1 ? "side" : "extra";
+                        Press(form, input, m.LParam, button, m.Msg != WM_XBUTTONUP, m.Msg != WM_XBUTTONUP ? raiseWindow : 0);
+                        m.Result = (IntPtr)1;
+                        return true;
+                    }
+                case WM_MOUSEWHEEL:
+                case WM_MOUSEHWHEEL:
+                    {
+                        int delta = (short)(((long)m.WParam >> 16) & 0xFFFF);
+                        Win32.GetCursorPos(out var p);
+                        input.Move(new Point(p.X, p.Y));
+                        input.Wheel(m.Msg == WM_MOUSEHWHEEL, delta);
+                        return true;
+                    }
+            }
+            return false;
+        }
+
+        static Point Screen(Form form, IntPtr lParam)
+        {
+            int x = (short)((long)lParam & 0xFFFF), y = (short)(((long)lParam >> 16) & 0xFFFF);
+            return form.PointToScreen(new Point(x, y));
+        }
+
+        static void Press(Form form, InputQueue input, IntPtr lParam, string button, bool down, long raiseWindow)
+        {
+            input.Move(Screen(form, lParam));
+            input.Button(button, down, raiseWindow);
+            // The mouse stays the window's while a button is down, out of the window too: a drag of
+            // a macOS window by its title bar goes on as the pointer leaves the old place.
+            form.Capture = down;
+        }
+    }
+
+    /// <summary>
+    /// What goes to macOS's keyboard and mouse, in order, from a thread of its own: moves that
+    /// pile up merge into the last, and a click on a window macOS has not raised yet waits until
+    /// it has, so that the click lands on that window.
+    /// </summary>
+    sealed class InputQueue : IDisposable
+    {
+        readonly QmpClient qmp;
+        readonly CoherenceController owner;
+        readonly BlockingCollection<Action> queue = new BlockingCollection<Action>();
+        readonly Thread thread;
+        readonly object moveGate = new object();
+        Point? pendingMove;
+        int lastX = -1, lastY = -1;
+        readonly HashSet<int> keysDown = new HashSet<int>();
+        readonly HashSet<string> buttonsDown = new HashSet<string>();
+        readonly ManualResetEventSlim frontChanged = new ManualResetEventSlim(false);
+        long front;
+        int wheelX, wheelY;
+
+        public InputQueue(QmpClient qmp, CoherenceController owner)
+        {
+            this.qmp = qmp;
+            this.owner = owner;
+            thread = new Thread(Run) { IsBackground = true, Name = "Coherence input " + owner.Vm.Name };
+            thread.Start();
+        }
+
+        void Run()
+        {
+            try
+            {
+                foreach (Action a in queue.GetConsumingEnumerable())
+                    a();
+            }
+            catch (VMacException e)
+            {
+                Log.Warn($"{owner.Vm.Name}: Coherence's input: {e.Message}");
+            }
+        }
+
+        void Send(params Dictionary<string, object>[] events) =>
+            qmp.Post("input-send-event", new Dictionary<string, object> { ["events"] = events });
+
+        static Dictionary<string, object> Abs(string axis, int value) => new Dictionary<string, object>
+        {
+            ["type"] = "abs", ["data"] = new Dictionary<string, object> { ["axis"] = axis, ["value"] = value },
+        };
+
+        static Dictionary<string, object> Btn(string button, bool down) => new Dictionary<string, object>
+        {
+            ["type"] = "btn", ["data"] = new Dictionary<string, object> { ["down"] = down, ["button"] = button },
+        };
+
+        static Dictionary<string, object> Key(int qnum, bool down) => new Dictionary<string, object>
+        {
+            ["type"] = "key",
+            ["data"] = new Dictionary<string, object> { ["down"] = down, ["key"] = new Dictionary<string, object> { ["type"] = "number", ["data"] = qnum } },
+        };
+
+        public void Move(Point screen)
+        {
+            lock (moveGate)
+            {
+                bool queued = pendingMove != null;
+                pendingMove = screen;
+                if (queued)
+                    return;
+            }
+            Add(FlushMove);
+        }
+
+        void FlushMove()
+        {
+            Point p;
+            lock (moveGate)
+            {
+                if (pendingMove == null)
+                    return;
+                p = pendingMove.Value;
+                pendingMove = null;
+            }
+            var (x, y) = owner.ToPointer(p.X, p.Y);
+            if (x == lastX && y == lastY)
+                return;
+            lastX = x;
+            lastY = y;
+            Send(Abs("x", x), Abs("y", y));
+        }
+
+        public void FrontChanged(long window)
+        {
+            Interlocked.Exchange(ref front, window);
+            frontChanged.Set();
+        }
+
+        public void Button(string button, bool down, long raiseWindow)
+        {
+            Add(() =>
+            {
+                FlushMove();
+                if (down && raiseWindow != 0 && Interlocked.Read(ref front) != raiseWindow)
+                {
+                    // macOS raises the window first: the click is for it, not for one above it in macOS.
+                    var until = DateTime.UtcNow.AddMilliseconds(600);
+                    while (Interlocked.Read(ref front) != raiseWindow && DateTime.UtcNow < until)
+                    {
+                        frontChanged.Reset();
+                        frontChanged.Wait(50);
+                    }
+                }
+                if (down)
+                    buttonsDown.Add(button);
+                else if (!buttonsDown.Remove(button))
+                    return;
+                Send(Btn(button, down));
+            });
+        }
+
+        public void Wheel(bool horizontal, int delta)
+        {
+            Add(() =>
+            {
+                FlushMove();
+                // a notch is 120; fine-grained wheels and touchpads send less at a time
+                if (horizontal)
+                    wheelX += delta;
+                else
+                    wheelY += delta;
+                while (Math.Abs(horizontal ? wheelX : wheelY) >= 120)
+                {
+                    int sign = Math.Sign(horizontal ? wheelX : wheelY);
+                    string b = horizontal ? (sign > 0 ? "wheel-right" : "wheel-left") : (sign > 0 ? "wheel-up" : "wheel-down");
+                    Send(Btn(b, true));
+                    Send(Btn(b, false));
+                    if (horizontal)
+                        wheelX -= sign * 120;
+                    else
+                        wheelY -= sign * 120;
+                }
+            });
+        }
+
+        public void KeyEvent(int qnum, bool down)
+        {
+            Add(() =>
+            {
+                if (down)
+                {
+                    if (!keysDown.Add(qnum))
+                        return; // Windows' repeat: macOS repeats a held key by itself
+                }
+                else if (!keysDown.Remove(qnum))
+                    return;
+                Send(Key(qnum, down));
+            });
+        }
+
+        /// <summary>Lets go of every key and button macOS holds down: the keyboard went to another window.</summary>
+        public void ReleaseAll()
+        {
+            Add(() =>
+            {
+                foreach (int k in keysDown.ToList())
+                    Send(Key(k, false));
+                keysDown.Clear();
+                foreach (string b in buttonsDown.ToList())
+                    Send(Btn(b, false));
+                buttonsDown.Clear();
+            });
+        }
+
+        void Add(Action a)
+        {
+            try
+            {
+                if (!queue.IsAddingCompleted)
+                    queue.Add(a);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            ReleaseAll();
+            queue.CompleteAdding();
+            thread.Join(2000);
+        }
+    }
+
+    /// <summary>
+    /// The keyboard while a macOS window is in front: every key goes to macOS, the Windows keys
+    /// as Command, so that Windows' own shortcuts don't fire. Alt+Tab, Ctrl+Esc and the volume
+    /// and media keys stay Windows'.
+    /// </summary>
+    sealed class KeyboardHook : IDisposable
+    {
+        readonly Func<IntPtr, CoherenceController> ownerOf;
+        readonly Win32.HookProc proc;
+        IntPtr hook;
+        bool altDown, ctrlDown;
+
+        public KeyboardHook(Func<IntPtr, CoherenceController> ownerOf)
+        {
+            this.ownerOf = ownerOf;
+            proc = Callback;
+            hook = Win32.SetWindowsHookEx(Win32.WH_KEYBOARD_LL, proc, Win32.GetModuleHandle(null), 0);
+            if (hook == IntPtr.Zero)
+                Log.Warn("Coherence: Windows did not let vMac-M watch the keyboard; the Windows keys stay Windows'");
+        }
+
+        IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
+        {
+            if (code >= 0)
+            {
+                var k = Marshal.PtrToStructure<Win32.KBDLLHOOKSTRUCT>(lParam);
+                bool up = (k.Flags & Win32.LLKHF_UP) != 0;
+                if (k.VkCode == 0x12 || k.VkCode == 0xA4 || k.VkCode == 0xA5)
+                    altDown = !up;
+                if (k.VkCode == 0x11 || k.VkCode == 0xA2 || k.VkCode == 0xA3)
+                    ctrlDown = !up;
+                // Keys of on-screen keyboards and remote tools come injected: they go to macOS too.
+                CoherenceController owner = ownerOf(Win32.GetForegroundWindow());
+                if (owner?.Input != null && !Passes(k))
+                {
+                    int qnum = Qnum(k);
+                    if (qnum > 0)
+                    {
+                        owner.Input.KeyEvent(qnum, !up);
+                        return (IntPtr)1;
+                    }
+                }
+            }
+            return Win32.CallNextHookEx(hook, code, wParam, lParam);
+        }
+
+        bool Passes(Win32.KBDLLHOOKSTRUCT k)
+        {
+            uint vk = k.VkCode;
+            if (vk >= 0xAD && vk <= 0xB7) // volume, media, mail and app keys
+                return true;
+            if (vk == 0x09 && altDown) // Alt+Tab
+                return true;
+            if (vk == 0x1B && ctrlDown && !altDown) // Ctrl+Esc: the Start menu
+                return true;
+            return false;
+        }
+
+        /// <summary>QEMU's number of a key: its PC scan code, 0x80 more for the extended ones.</summary>
+        static int Qnum(Win32.KBDLLHOOKSTRUCT k)
+        {
+            switch (k.VkCode)
+            {
+                case 0x13: return 0xC6; // Pause
+                case 0x90: return 0x45; // Num Lock
+                case 0x2C: return 0xB7; // Print Screen
+            }
+            uint scan = k.ScanCode;
+            bool extended = (k.Flags & Win32.LLKHF_EXTENDED) != 0;
+            if (scan == 0)
+            {
+                uint ex = Win32.MapVirtualKey(k.VkCode, Win32.MAPVK_VK_TO_VSC_EX);
+                scan = ex & 0xFF;
+                extended = (ex & 0xFF00) == 0xE000;
+            }
+            if (scan == 0 || scan > 0x7F)
+                return 0;
+            return (int)scan | (extended ? 0x80 : 0);
+        }
+
+        public void Dispose()
+        {
+            if (hook != IntPtr.Zero)
+                Win32.UnhookWindowsHookEx(hook);
+            hook = IntPtr.Zero;
+        }
+    }
+}

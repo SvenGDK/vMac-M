@@ -1,0 +1,17 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>vMac-M</AssemblyName>
+    <RootNamespace>VMacM.App</RootNamespace>
+    <ApplicationIcon>vmac-m.ico</ApplicationIcon>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\VMacM.Core\VMacM.Core.csproj" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <EmbeddedResource Include="vmac-m.ico" LogicalName="vmac-m.ico" />
+    <None Remove="make-icon.ps1;vmac-m.png" />
+  </ItemGroup>
+</Project>

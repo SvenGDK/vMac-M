@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- vMac-M's commands: the Extensions > vMac-M menu, its toolbar with the Mac destination, and the project's menu. -->
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <Include href="KnownImageIds.vsct" />
+
+  <Commands package="guidVMacMPackage">
+    <Menus>
+      <Menu guid="guidVMacMCmdSet" id="menuVMacM" priority="0x0700" type="Menu">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_MM_TOOLSADDINS" />
+        <Strings>
+          <ButtonText>vMac-M</ButtonText>
+          <CommandName>vMac-M</CommandName>
+        </Strings>
+      </Menu>
+      <Menu guid="guidVMacMCmdSet" id="toolbarVMacM" priority="0x0000" type="Toolbar">
+        <CommandFlag>DefaultDocked</CommandFlag>
+        <Strings>
+          <ButtonText>vMac-M</ButtonText>
+          <CommandName>vMac-M</CommandName>
+        </Strings>
+      </Menu>
+    </Menus>
+
+    <Groups>
+      <Group guid="guidVMacMCmdSet" id="grpMacs" priority="0x0100">
+        <Parent guid="guidVMacMCmdSet" id="menuVMacM" />
+      </Group>
+      <Group guid="guidVMacMCmdSet" id="grpProject" priority="0x0200">
+        <Parent guid="guidVMacMCmdSet" id="menuVMacM" />
+      </Group>
+      <Group guid="guidVMacMCmdSet" id="grpTools" priority="0x0300">
+        <Parent guid="guidVMacMCmdSet" id="menuVMacM" />
+      </Group>
+      <Group guid="guidVMacMCmdSet" id="grpToolbar" priority="0x0100">
+        <Parent guid="guidVMacMCmdSet" id="toolbarVMacM" />
+      </Group>
+      <Group guid="guidVMacMCmdSet" id="grpProjectContext" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_PROJNODE" />
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <Button guid="guidVMacMCmdSet" id="cmdShowVirtualMacs" priority="0x0100" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpMacs" />
+        <Icon guid="ImageCatalogGuid" id="VirtualMachineGroup" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Virtual Macs</ButtonText>
+          <ToolTipText>Shows vMac-M's virtual Macs: start, pause and manage them</ToolTipText>
+          <CommandName>vMacM.VirtualMacs</CommandName>
+          <CanonicalName>.vMacM.VirtualMacs</CanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdNewVm" priority="0x0110" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpMacs" />
+        <Strings>
+          <ButtonText>New Virtual Mac...</ButtonText>
+          <CommandName>vMacM.NewVirtualMac</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdControlCenter" priority="0x0120" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpMacs" />
+        <Strings>
+          <ButtonText>vMac-M Control Center</ButtonText>
+          <CommandName>vMacM.ControlCenter</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdShowVmWindow" priority="0x0100" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Show the Project's Mac</ButtonText>
+          <ToolTipText>Shows the window of the VM the project builds in</ToolTipText>
+          <CommandName>vMacM.ShowMac</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdOpenInXcode" priority="0x0110" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Open in Xcode</ButtonText>
+          <ToolTipText>Opens the project in Xcode on macOS's screen</ToolTipText>
+          <CommandName>vMacM.OpenInXcode</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdSyncToMac" priority="0x0120" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Copy to macOS Now</ButtonText>
+          <ToolTipText>Brings the project's copy on the Mac's disk up to date, and what builds wrote back to Windows</ToolTipText>
+          <CommandName>vMacM.SyncToMac</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdRestartLanguageServer" priority="0x0100" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpTools" />
+        <Strings>
+          <ButtonText>Restart Code Completion</ButtonText>
+          <ToolTipText>Starts Xcode's language server for the solution's projects of the Mac again</ToolTipText>
+          <CommandName>vMacM.RestartLanguageServer</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdOptions" priority="0x0110" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpTools" />
+        <Strings>
+          <ButtonText>Options...</ButtonText>
+          <CommandName>vMacM.Options</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdToolbarVirtualMacs" priority="0x0200" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpToolbar" />
+        <Icon guid="ImageCatalogGuid" id="VirtualMachineGroup" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Virtual Macs</ButtonText>
+          <ToolTipText>Shows vMac-M's virtual Macs</ToolTipText>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdContextOpenInXcode" priority="0x0100" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProjectContext" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Open in Xcode</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdContextSyncToMac" priority="0x0110" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProjectContext" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Copy to macOS Now</ButtonText>
+        </Strings>
+      </Button>
+    </Buttons>
+
+    <Combos>
+      <Combo guid="guidVMacMCmdSet" id="cmdDestination" priority="0x0100" type="DropDownCombo" defaultWidth="220" idCommandList="cmdDestinationList">
+        <Parent guid="guidVMacMCmdSet" id="grpToolbar" />
+        <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>CommandWellOnly</CommandFlag>
+        <Strings>
+          <MenuText>Mac destination: </MenuText>
+          <ButtonText>Mac destination</ButtonText>
+          <ToolTipText>Where the startup project of the Mac runs: this Mac, a simulated device or a connected one</ToolTipText>
+          <CommandName>vMacM.Destination</CommandName>
+        </Strings>
+      </Combo>
+    </Combos>
+  </Commands>
+
+  <CommandPlacements>
+    <CommandPlacement guid="guidVMacMCmdSet" id="cmdShowVirtualMacs" priority="0x0900">
+      <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1" />
+    </CommandPlacement>
+  </CommandPlacements>
+
+  <VisibilityConstraints>
+    <!-- The toolbar shows itself while the solution has a project of the Mac -->
+    <VisibilityItem guid="guidVMacMCmdSet" id="toolbarVMacM" context="guidSolutionContext" />
+    <VisibilityItem guid="guidVMacMCmdSet" id="cmdContextOpenInXcode" context="guidMacProjectContext" />
+    <VisibilityItem guid="guidVMacMCmdSet" id="cmdContextSyncToMac" context="guidMacProjectContext" />
+  </VisibilityConstraints>
+
+  <Symbols>
+    <GuidSymbol name="guidVMacMPackage" value="{7B1C3A52-6F0E-4D7E-9A3B-2F9A8D4C1E01}" />
+    <GuidSymbol name="guidMacProjectContext" value="{E2F4A6C8-0B1D-4E3F-A5C7-9E1F3B5D7A90}" />
+    <GuidSymbol name="guidSolutionContext" value="{1D3F5B7A-9C2E-4A6B-8D0F-2B4D6F8A0C13}" />
+    <GuidSymbol name="guidVMacMCmdSet" value="{2C9D7E41-8A35-4F6B-B1D2-6E7F9C0A4B28}">
+      <IDSymbol name="menuVMacM" value="0x2000" />
+      <IDSymbol name="toolbarVMacM" value="0x2001" />
+      <IDSymbol name="grpMacs" value="0x1000" />
+      <IDSymbol name="grpProject" value="0x1001" />
+      <IDSymbol name="grpTools" value="0x1002" />
+      <IDSymbol name="grpToolbar" value="0x1003" />
+      <IDSymbol name="grpProjectContext" value="0x1004" />
+      <IDSymbol name="cmdShowVirtualMacs" value="0x0100" />
+      <IDSymbol name="cmdOpenInXcode" value="0x0101" />
+      <IDSymbol name="cmdSyncToMac" value="0x0102" />
+      <IDSymbol name="cmdShowVmWindow" value="0x0103" />
+      <IDSymbol name="cmdControlCenter" value="0x0105" />
+      <IDSymbol name="cmdNewVm" value="0x0106" />
+      <IDSymbol name="cmdRestartLanguageServer" value="0x0107" />
+      <IDSymbol name="cmdOptions" value="0x0108" />
+      <IDSymbol name="cmdToolbarVirtualMacs" value="0x0109" />
+      <IDSymbol name="cmdContextOpenInXcode" value="0x010A" />
+      <IDSymbol name="cmdContextSyncToMac" value="0x010B" />
+      <IDSymbol name="cmdDestination" value="0x0110" />
+      <IDSymbol name="cmdDestinationList" value="0x0111" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

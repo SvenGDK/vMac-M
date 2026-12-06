@@ -1,0 +1,2284 @@
+Translated code: how it is made and how long it is kept.
+
+- QEMU keeps up to 3.75 GB of translated code instead of 1 GB. When it runs low, a thread
+  empties the oldest parts while macOS runs on. Before, everything was thrown away at once.
+- A block is found again by its place in the store instead of a tree.
+- The analysis before code generation looks only at the registers a block uses.
+- Memory accesses and calls take fewer x86 instructions.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/tb-context.h b/accel/tcg/tb-context.h
+index cac62d9..eaa2c89 100644
+--- a/accel/tcg/tb-context.h
++++ b/accel/tcg/tb-context.h
+@@ -34,6 +34,7 @@ struct TBContext {
+ 
+     /* statistics */
+     unsigned tb_flush_count;
++    unsigned tb_reclaim_count;  /* regions of the code buffer emptied */
+     unsigned tb_phys_invalidate_count;
+ };
+ 
+diff --git a/accel/tcg/tb-internal.h b/accel/tcg/tb-internal.h
+index 40439f0..43b7675 100644
+--- a/accel/tcg/tb-internal.h
++++ b/accel/tcg/tb-internal.h
+@@ -22,6 +22,23 @@
+  */
+ #define GETPC_ADJ   2
+ 
++/**
++ * tb_context() - the number of a state of the guest that TBs are for
++ * @flags, @cs_base, @cflags: as in struct TranslationBlock
++ * @high: bit 63 of the PC, which is the number's lowest bit
++ *
++ * Returns 0 where generated code cannot jump to TBs of this state by itself.
++ */
++uint32_t tb_context(uint32_t flags, uint64_t cs_base, uint32_t cflags,
++                    bool high);
++
++/**
++ * tb_reclaim_wake() - have the oldest TBs removed, to make room for new ones
++ *
++ * Call this while tcg_regions_short() is true. It doesn't wait.
++ */
++void tb_reclaim_wake(void);
++
+ void tb_lock_page0(tb_page_addr_t);
+ 
+ #ifdef CONFIG_USER_ONLY
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 4313864..a358426 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -52,6 +52,18 @@
+ #define TB_FOR_EACH_JMP(head_tb, tb, n)                                 \
+     TB_FOR_EACH_TAGGED((head_tb)->jmp_list_head, tb, n, jmp_list_next)
+ 
++#ifndef CONFIG_USER_ONLY
++/* What removes the oldest TBs: see tb_reclaim_wake(). */
++static struct {
++    /* Held while TBs are removed, and to flush all of them. */
++    QemuMutex lock;
++    QemuEvent wanted;
++    QemuEvent left;
++    unsigned vcpus;
++    bool started;
++} tb_reclaim;
++#endif
++
+ static bool tb_cmp(const void *ap, const void *bp)
+ {
+     const TranslationBlock *a = ap;
+@@ -65,11 +77,25 @@ static bool tb_cmp(const void *ap, const void *bp)
+             tb_page_addr1(a) == tb_page_addr1(b));
+ }
+ 
++/*
++ * The size the hash table needs when the code buffer is full.  It would grow to
++ * that as well, but each time no vCPU can add a TB until it is copied.
++ */
++static size_t tb_htable_size(void)
++{
++    return MAX(CODE_GEN_HTABLE_SIZE, tcg_code_capacity() / 512);
++}
++
+ void tb_htable_init(void)
+ {
+     unsigned int mode = QHT_MODE_AUTO_RESIZE;
+ 
+-    qht_init(&tb_ctx.htable, tb_cmp, CODE_GEN_HTABLE_SIZE, mode);
++    qht_init(&tb_ctx.htable, tb_cmp, tb_htable_size(), mode);
++#ifndef CONFIG_USER_ONLY
++    qemu_mutex_init(&tb_reclaim.lock);
++    qemu_event_init(&tb_reclaim.wanted, false);
++    qemu_event_init(&tb_reclaim.left, false);
++#endif
+ }
+ 
+ typedef struct PageDesc PageDesc;
+@@ -778,11 +804,15 @@ void tb_flush__exclusive_or_serial(void)
+     assert(!runstate_is_running() ||
+            (current_cpu && cpu_in_serial_context(current_cpu)));
+ 
++#ifndef CONFIG_USER_ONLY
++    QEMU_LOCK_GUARD(&tb_reclaim.lock);
++#endif
++
+     CPU_FOREACH(cpu) {
+         tcg_flush_jmp_cache(cpu);
+     }
+ 
+-    qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
++    qht_reset_size(&tb_ctx.htable, tb_htable_size());
+     tb_remove_all();
+ 
+     tcg_region_reset_all();
+@@ -897,18 +927,26 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
+     CPUState *cpu;
+ 
+     if (tb_cflags(tb) & CF_PCREL) {
+-        /* A TB may be at any virtual address */
+-        CPU_FOREACH(cpu) {
+-            tcg_flush_jmp_cache(cpu);
+-        }
++        /*
++         * A TB may be at any virtual address, so any entry of any cache may
++         * refer to it.  None is searched: tb_lookup() takes no TB with
++         * CF_INVALID, which this TB has by now, and generated code that jumps
++         * to its code leaves for the main loop there.  The PC is up to date
++         * then.  The TB's memory is reused only after every cache was cleared:
++         * by a flush of all TBs, or tb_reclaim_some().
++         */
++#ifdef TCG_TARGET_HAS_TB_LEAVE
++        tb_target_leave(tb);
++#endif
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+ 
+         CPU_FOREACH(cpu) {
+             CPUJumpCache *jc = cpu->tb_jmp_cache;
+ 
+-            if (qatomic_read(&jc->array[h].tb) == tb) {
+-                qatomic_set(&jc->array[h].tb, NULL);
++            if (qatomic_read(&jc->array[h].code) ==
++                tcg_code_offset(tb->tc.ptr)) {
++                qatomic_set(&jc->array[h].tag, 0);
+             }
+         }
+     }
+@@ -976,6 +1014,160 @@ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr)
+     }
+ }
+ 
++#ifndef CONFIG_USER_ONLY
++/*
++ * Once there is no room for more TBs, all of them have to be flushed, and the
++ * guest is slow for seconds, as everything it runs is translated anew.  So a
++ * thread removes the oldest TBs before that, while the vCPUs run: those of the
++ * regions of the code buffer that were filled first.  What is still in use of
++ * them is translated anew as well, but a little at a time.
++ */
++
++/* Remove the TBs from @first to @last, and those between them, from a page. */
++static void tb_reclaim_page(tb_page_addr_t addr, const TranslationBlock *first,
++                            const TranslationBlock *last)
++{
++    PageDesc *pd = page_find(addr >> TARGET_PAGE_BITS);
++    TranslationBlock *tb;
++    PageForEachNext n;
++    uintptr_t *pprev;
++
++    page_lock(pd);
++    pprev = &pd->first_tb;
++    PAGE_FOR_EACH_TB(unused, unused, pd, tb, n) {
++        if (tb >= first && tb <= last && tb_page_addr1(tb) == -1) {
++            *pprev = tb->page_next[n];
++            do_tb_phys_invalidate(tb, false);
++        } else {
++            pprev = &tb->page_next[n];
++        }
++    }
++    page_unlock(pd);
++}
++
++/* Remove all TBs of a region that was taken. */
++static void tb_reclaim_region(int region)
++{
++    size_t n = tcg_region_nb_tbs(region);
++    /* The pages done last, by their numbers' lowest bits. */
++    tb_page_addr_t done[256];
++
++    memset(done, -1, sizeof(done));
++    for (size_t i = 0; i < n; i++) {
++        TranslationBlock *tb = tcg_region_get_tb(region, i);
++        tb_page_addr_t page = tb_page_addr0(tb) & TARGET_PAGE_MASK;
++        tb_page_addr_t *slot = &done[(page >> TARGET_PAGE_BITS) %
++                                     ARRAY_SIZE(done)];
++
++        if (tb_page_addr0(tb) == -1) {
++            /* It was for one time, and is in no list. */
++            continue;
++        }
++        if (tb_page_addr1(tb) != -1) {
++            tb_phys_invalidate(tb, -1);
++        } else if (*slot != page) {
++            /*
++             * This waits for others that remove a TB of the page, too, where
++             * the TB is in no list any more.
++             */
++            tb_reclaim_page(page, tcg_region_get_tb(region, 0),
++                            tcg_region_get_tb(region, n - 1));
++            *slot = page;
++        }
++    }
++}
++
++static void tb_reclaim_put_vcpu(void)
++{
++    if (qatomic_dec_fetch(&tb_reclaim.vcpus) == 0) {
++        qemu_event_set(&tb_reclaim.left);
++    }
++}
++
++/* The vCPU runs no TB now. */
++static void tb_reclaim_left(CPUState *cpu, run_on_cpu_data data)
++{
++    tcg_flush_jmp_cache(cpu);
++    tb_reclaim_put_vcpu();
++}
++
++/* Empty some regions, and let them be used again.  False if there are none. */
++static bool tb_reclaim_some(void)
++{
++    int regions[8];
++    unsigned n = 0, flush_count;
++    CPUState *cpu;
++
++    WITH_QEMU_LOCK_GUARD(&tb_reclaim.lock) {
++        flush_count = tb_ctx.tb_flush_count;
++        while (n < ARRAY_SIZE(regions)) {
++            regions[n] = tcg_region_take_oldest();
++            if (regions[n] < 0) {
++                break;
++            }
++            WITH_RCU_READ_LOCK_GUARD() {
++                tb_reclaim_region(regions[n++]);
++            }
++        }
++    }
++    if (n == 0) {
++        return false;
++    }
++
++    /*
++     * Nobody finds these TBs any more, but a vCPU may run one, or have its jump
++     * cache refer to it.  Other threads that met them do so under RCU.
++     */
++    qemu_event_reset(&tb_reclaim.left);
++    qatomic_set(&tb_reclaim.vcpus, 1);
++    WITH_RCU_READ_LOCK_GUARD() {
++        CPU_FOREACH(cpu) {
++            qatomic_inc(&tb_reclaim.vcpus);
++            async_run_on_cpu(cpu, tb_reclaim_left, RUN_ON_CPU_NULL);
++        }
++    }
++    tb_reclaim_put_vcpu();
++    qemu_event_wait(&tb_reclaim.left);
++    synchronize_rcu();
++
++    WITH_QEMU_LOCK_GUARD(&tb_reclaim.lock) {
++        /* A flush in the meantime has freed all regions. */
++        if (tb_ctx.tb_flush_count == flush_count) {
++            for (unsigned i = 0; i < n; i++) {
++                tcg_region_free(regions[i]);
++            }
++            tb_ctx.tb_reclaim_count += n;
++        }
++    }
++    return true;
++}
++
++static void *tb_reclaim_thread(void *opaque)
++{
++    rcu_register_thread();
++    while (true) {
++        qemu_event_wait(&tb_reclaim.wanted);
++        qemu_event_reset(&tb_reclaim.wanted);
++        while (tcg_regions_short() && tb_reclaim_some()) {
++            /* go on */
++        }
++    }
++    return NULL;
++}
++
++void tb_reclaim_wake(void)
++{
++    if (!qatomic_read(&tb_reclaim.started) &&
++        !qatomic_xchg(&tb_reclaim.started, true)) {
++        QemuThread thread;
++
++        qemu_thread_create(&thread, "TCG reclaim", tb_reclaim_thread, NULL,
++                           QEMU_THREAD_DETACHED);
++    }
++    qemu_event_set(&tb_reclaim.wanted);
++}
++#endif /* !CONFIG_USER_ONLY */
++
+ /*
+  * Add a new TB and link it to the physical page tables.
+  * Called with mmap_lock held for user-mode emulation.
+diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
+index bbc733a..ba18274 100644
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -165,8 +165,8 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
+     }
+ 
+     page_init();
+-    tb_htable_init();
+     tcg_init(s->tb_size * MiB, s->splitwx_enabled, max_threads);
++    tb_htable_init();
+ 
+ #if defined(CONFIG_SOFTMMU)
+     /*
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index ced5dec..1eaca68 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -132,34 +132,98 @@ static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
+     return false;
+ }
+ 
+-static void tlb_flush_counts(size_t *pfull, size_t *ppart, size_t *pelide)
++static void tlb_flush_counts(size_t *pfull, size_t *ppart, size_t *pelide,
++                             size_t *pask, size_t *pstop)
+ {
+     CPUState *cpu;
+-    size_t full = 0, part = 0, elide = 0;
++    size_t full = 0, part = 0, elide = 0, ask = 0, stop = 0;
+ 
+     CPU_FOREACH(cpu) {
+         full += qatomic_read(&cpu->neg.tlb.c.full_flush_count);
+         part += qatomic_read(&cpu->neg.tlb.c.part_flush_count);
+         elide += qatomic_read(&cpu->neg.tlb.c.elide_flush_count);
++        ask += qatomic_read(&cpu->neg.tlb.c.ask_flush_count);
++        stop += qatomic_read(&cpu->neg.tlb.c.stop_flush_count);
+     }
+     *pfull = full;
+     *ppart = part;
+     *pelide = elide;
++    *pask = ask;
++    *pstop = stop;
++}
++
++static void tcg_dump_asid_info(GString *buf)
++{
++    CPUState *cpu;
++    size_t all = 0, kept = 0;
++
++    CPU_FOREACH(cpu) {
++        all += qatomic_read(&cpu->neg.tlb.c.asid_count);
++        kept += qatomic_read(&cpu->neg.tlb.c.asid_kept_count);
++    }
++    g_string_append_printf(buf, "TLB address spaces  %zu (%zu kept)\n",
++                           all, kept);
++
++    for (int i = 0; i < TLB_STAT_MAX; i++) {
++        static const char *const name[TLB_STAT_MAX] = {
++            [TLB_STAT_PAGES] = "range flushes",
++            [TLB_STAT_LARGE] = "  full, large pages",
++            [TLB_STAT_SKIPPED] = "  not concerned",
++            [TLB_STAT_GROW] = "TLBs grown",
++            [TLB_STAT_CODE_ALL] = "code forgotten, all",
++            [TLB_STAT_CODE_LOW] = "  lower half",
++            [TLB_STAT_CODE_HIGH] = "  upper half",
++            [TLB_STAT_CODE_PAGE] = "  page",
++            [TLB_STAT_CODE_LOOKUP] = "code lookups",
++            [TLB_STAT_FILL] = "page table walks",
++        };
++        size_t n = 0;
++
++        CPU_FOREACH(cpu) {
++            n += qatomic_read(&cpu->neg.tlb.c.stat[i]);
++        }
++        g_string_append_printf(buf, "%-19s %zu\n", name[i], n);
++    }
++
++    for (int i = 0; i < NB_MMU_MODES; i++) {
++        size_t fills = 0;
++
++        CPU_FOREACH(cpu) {
++            fills += qatomic_read(&cpu->neg.tlb.c.fills[i]);
++        }
++        if (fills) {
++            g_string_append_printf(buf, "  mode %2d           %zu, entries",
++                                   i, fills);
++            CPU_FOREACH(cpu) {
++                g_string_append_printf(buf, " %zu/%zu",
++                                       cpu->neg.tlb.d[i].n_used_entries,
++                                       (size_t)(cpu_tlb_fast(cpu, i)->mask >>
++                                                CPU_TLB_ENTRY_BITS) + 1);
++            }
++            g_string_append(buf, "\n");
++        }
++    }
+ }
+ 
+ static void tcg_dump_flush_info(GString *buf)
+ {
+-    size_t flush_full, flush_part, flush_elide;
++    size_t flush_full, flush_part, flush_elide, flush_ask, flush_stop;
+ 
+     g_string_append_printf(buf, "TB flush count      %u\n",
+                            qatomic_read(&tb_ctx.tb_flush_count));
++    g_string_append_printf(buf, "TB regions emptied  %u\n",
++                           qatomic_read(&tb_ctx.tb_reclaim_count));
+     g_string_append_printf(buf, "TB invalidate count %u\n",
+                            qatomic_read(&tb_ctx.tb_phys_invalidate_count));
+ 
+-    tlb_flush_counts(&flush_full, &flush_part, &flush_elide);
++    tlb_flush_counts(&flush_full, &flush_part, &flush_elide, &flush_ask,
++                     &flush_stop);
+     g_string_append_printf(buf, "TLB full flushes    %zu\n", flush_full);
+     g_string_append_printf(buf, "TLB partial flushes %zu\n", flush_part);
+     g_string_append_printf(buf, "TLB elided flushes  %zu\n", flush_elide);
++    g_string_append_printf(buf, "TLB shared flushes  %zu (%zu stopped vCPUs)\n",
++                           flush_ask, flush_stop);
++    tcg_dump_asid_info(buf);
+ }
+ 
+ static void dump_exec_info(GString *buf)
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index ea82579..8cd1147 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -257,6 +257,70 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
+     return tcg_gen_code(tcg_ctx, tb, pc);
+ }
+ 
++/*
++ * The states of the guest that TBs are for, other than their PC, by their
++ * numbers.  They are few: a guest's kernel and its programs run with the same
++ * flags all the time.  New ones are added at the end, by one thread at a time.
++ */
++#define TB_CONTEXTS (1 << (TB_JMP_GEN_SHIFT - 1))
++
++static struct {
++    uint64_t cs_base;
++    uint32_t flags;
++    uint32_t cflags;
++} tb_contexts[TB_CONTEXTS];
++static unsigned tb_n_contexts = 1;
++static QemuSpin tb_contexts_lock;
++
++uint32_t tb_context(uint32_t flags, uint64_t cs_base, uint32_t cflags,
++                    bool high)
++{
++    /* The numbers the thread had last, by the states' hash values. */
++    static __thread uint16_t seen[16];
++    uint16_t *last = &seen[((flags ^ cs_base) * 0x9e3779b97f4a7c15ull) >> 60];
++    unsigned n = qatomic_load_acquire(&tb_n_contexts);
++    unsigned i = *last;
++
++    /*
++     * TBs with other flags are for one time, or end the chain of TBs.  Those of
++     * a PC alone are removed from the jump cache without their code's help.
++     */
++    if ((cflags & ~(CF_PARALLEL | CF_CLUSTER_MASK)) != CF_PCREL) {
++        return 0;
++    }
++#ifndef TCG_TARGET_HAS_TB_LEAVE
++    return 0;
++#endif
++
++    if (i != 0 && i < n && tb_contexts[i].flags == flags &&
++        tb_contexts[i].cs_base == cs_base && tb_contexts[i].cflags == cflags) {
++        return i << 1 | high;
++    }
++
++    qemu_spin_lock(&tb_contexts_lock);
++    for (i = 1; i < tb_n_contexts; i++) {
++        if (tb_contexts[i].flags == flags &&
++            tb_contexts[i].cs_base == cs_base &&
++            tb_contexts[i].cflags == cflags) {
++            break;
++        }
++    }
++    if (i == TB_CONTEXTS) {
++        qemu_spin_unlock(&tb_contexts_lock);
++        return 0;
++    }
++    if (i == tb_n_contexts) {
++        tb_contexts[i].flags = flags;
++        tb_contexts[i].cs_base = cs_base;
++        tb_contexts[i].cflags = cflags;
++        qatomic_store_release(&tb_n_contexts, i + 1);
++    }
++    qemu_spin_unlock(&tb_contexts_lock);
++
++    *last = i;
++    return i << 1 | high;
++}
++
+ /* Called with mmap_lock held for user mode emulation.  */
+ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+ {
+@@ -300,6 +364,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+         cpu_loop_exit(cpu);
+     }
+ 
++#ifndef CONFIG_USER_ONLY
++    if (unlikely(tcg_regions_short())) {
++        tb_reclaim_wake();
++    }
++#endif
++
+     gen_code_buf = tcg_ctx->code_gen_ptr;
+     tb->tc.ptr = tcg_splitwx_to_rx(gen_code_buf);
+     if (!(s.cflags & CF_PCREL)) {
+@@ -308,6 +378,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+     tb->cs_base = s.cs_base;
+     tb->flags = s.flags;
+     tb->cflags = s.cflags;
++    tb->context = tb_context(s.flags, s.cs_base, s.cflags, s.pc >> 63);
+     tb_set_page_addr0(tb, phys_pc);
+     tb_set_page_addr1(tb, -1);
+     if (phys_pc != -1) {
+@@ -621,6 +692,10 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
+ /*
+  * Called by generic code at e.g. cpu reset after cpu creation,
+  * therefore we must be prepared to allocate the jump cache.
++ *
++ * This leaves no reference to a TB behind.  A vCPU which only wants to look
++ * its TBs up afresh, as after a flush of its TLB, starts a new generation
++ * instead, with tb_jmp_cache_new_gen().
+  */
+ void tcg_flush_jmp_cache(CPUState *cpu)
+ {
+@@ -632,6 +707,12 @@ void tcg_flush_jmp_cache(CPUState *cpu)
+     }
+ 
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+-        qatomic_set(&jc->array[i].tb, NULL);
++        qatomic_set(&jc->array[i].tag, 0);
++    }
++    if (jc->n_pages) {
++        jc->n_pages = 0;
++        memset(jc->pages, 0, sizeof(jc->pages));
++        memset(jc->regions, 0, sizeof(jc->regions));
+     }
++    jc->last_page = -1;
+ }
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index 2083f42..da4869d 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -20,9 +20,11 @@
+ #endif
+ #include "exec/plugin-gen.h"
+ #include "tcg/tcg-op-common.h"
++#include "tcg/tcg-temp-internal.h"
+ #include "internal-common.h"
+ #include "disas/disas.h"
+ #include "tb-internal.h"
++#include "tb-hash.h"
+ 
+ #ifndef CONFIG_USER_ONLY
+ static void set_can_do_io(DisasContextBase *db, bool val)
+@@ -33,6 +35,67 @@ static void set_can_do_io(DisasContextBase *db, bool val)
+ }
+ #endif
+ 
++void translator_lookup_and_goto_ptr(DisasContextBase *db, TCGv_i64 pc,
++                                    uint64_t cs_base)
++{
++#ifdef CONFIG_USER_ONLY
++    tcg_gen_lookup_and_goto_ptr();
++#else
++    const int env_ofs = -(int)sizeof(CPUState);
++    bool high = db->pc_first >> 63;
++    uint32_t context = tb_context(db->tb->flags, cs_base, tb_cflags(db->tb),
++                                  high);
++    TCGLabel *slow;
++    TCGv_ptr e, ptr;
++    TCGv_i32 tag, want;
++    TCGv_i64 t;
++
++    if (context == 0) {
++        tcg_gen_lookup_and_goto_ptr();
++        return;
++    }
++
++    plugin_gen_disable_mem_helpers();
++    slow = gen_new_label();
++    e = tcg_temp_ebb_new_ptr();
++    ptr = tcg_temp_ebb_new_ptr();
++    tag = tcg_temp_ebb_new_i32();
++    want = tcg_temp_ebb_new_i32();
++    t = tcg_temp_ebb_new_i64();
++
++    /* The entry for the PC: tb_jmp_cache_hash_func() */
++    QEMU_BUILD_BUG_ON(sizeof(CPUJumpCacheEntry) != 16);
++    tcg_gen_shri_i64(t, pc, TB_JMP_CACHE_BITS);
++    tcg_gen_xor_i64(t, t, pc);
++    tcg_gen_andi_i64(t, t, (TB_JMP_CACHE_SIZE - 1) << 2);
++    tcg_gen_shli_i64(t, t, 2);
++    tcg_gen_trunc_i64_ptr(e, t);
++    tcg_gen_ld_ptr(ptr, tcg_env, offsetof(CPUState, neg.jmp_cache) + env_ofs);
++    tcg_gen_add_ptr(e, e, ptr);
++
++    tcg_gen_ld_i64(t, e, offsetof(CPUJumpCacheEntry, pc));
++    tcg_gen_brcond_i64(TCG_COND_NE, t, pc, slow);
++    tcg_gen_ld_i32(want, tcg_env,
++                   offsetof(CPUState, neg.jmp_gen[high]) + env_ofs);
++    tcg_gen_addi_i32(want, want, context);
++    tcg_gen_ld_i32(tag, e, offsetof(CPUJumpCacheEntry, tag));
++    tcg_gen_brcond_i32(TCG_COND_NE, tag, want, slow);
++
++    tcg_gen_ld32u_i64(t, e, offsetof(CPUJumpCacheEntry, code));
++    tcg_gen_trunc_i64_ptr(ptr, t);
++    if (tcg_code_base) {
++        tcg_gen_addi_ptr(ptr, ptr, tcg_code_base);
++    }
++#ifdef CONFIG_DEBUG_TCG
++    gen_helper_check_tb_jump(tcg_env, ptr);
++#endif
++    tcg_gen_goto_ptr(ptr);
++
++    gen_set_label(slow);
++    tcg_gen_lookup_and_goto_ptr();
++#endif
++}
++
+ bool translator_io_start(DisasContextBase *db)
+ {
+     /*
+diff --git a/include/exec/translation-block.h b/include/exec/translation-block.h
+index 5a7a638..3fa4f98 100644
+--- a/include/exec/translation-block.h
++++ b/include/exec/translation-block.h
+@@ -96,6 +96,9 @@ struct TranslationBlock {
+     uint16_t size;
+     uint16_t icount;
+ 
++    /* The number of the state the TB is for, or 0: see tb_context(). */
++    uint32_t context;
++
+     struct tb_tc tc;
+ 
+     /*
+@@ -109,8 +112,9 @@ struct TranslationBlock {
+ #ifdef CONFIG_USER_ONLY
+     IntervalTreeNode itree;
+ #else
+-    uintptr_t page_next[2];
++    /* Compared as well, so in the same cache line as the above. */
+     tb_page_addr_t page_addr[2];
++    uintptr_t page_next[2];
+ #endif
+ 
+     /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
+diff --git a/include/exec/translator.h b/include/exec/translator.h
+index 4e6e424..55c4009 100644
+--- a/include/exec/translator.h
++++ b/include/exec/translator.h
+@@ -164,6 +164,19 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+  */
+ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest);
+ 
++/**
++ * translator_lookup_and_goto_ptr
++ * @db: Disassembly context
++ * @pc, @cs_base: what the target's get_tb_cpu_state() gives for the state the
++ *                TB leaves the guest in, with the flags of this TB
++ *
++ * Continue with the TB for that state, as tcg_gen_lookup_and_goto_ptr() does.
++ * The generated code finds it in the jump cache itself, and calls the helper
++ * only where it isn't there.
++ */
++void translator_lookup_and_goto_ptr(DisasContextBase *db, TCGv_i64 pc,
++                                    uint64_t cs_base);
++
+ /**
+  * translator_io_start
+  * @db: Disassembly context
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index f80a895..658c860 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -100,6 +100,14 @@ void tcg_gen_goto_tb(unsigned idx);
+  */
+ void tcg_gen_lookup_and_goto_ptr(void);
+ 
++/**
++ * tcg_gen_goto_ptr() - continue in translated code
++ * @code: the code of the TB for the state the guest is in
++ *
++ * See translator_lookup_and_goto_ptr().
++ */
++void tcg_gen_goto_ptr(TCGv_ptr code);
++
+ void tcg_gen_plugin_cb(unsigned from);
+ QEMU_ARG_NONNULL
+ void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
+diff --git a/include/tcg/tcg-opc.h b/include/tcg/tcg-opc.h
+index 884345a..d5c048d 100644
+--- a/include/tcg/tcg-opc.h
++++ b/include/tcg/tcg-opc.h
+@@ -126,6 +126,14 @@ DEF(goto_ptr, 0, 1, 0, TCG_OPF_BB_EXIT | TCG_OPF_BB_END)
+ DEF(plugin_cb, 0, 0, 1, TCG_OPF_NOT_PRESENT)
+ DEF(plugin_mem_cb, 0, 1, 1, TCG_OPF_NOT_PRESENT)
+ 
++/*
++ * Atomic operations on host memory, aligned, which return what was there: ret,
++ * val, ptr, and ret, cmp, new, ptr.  For TCG_TARGET_HAS_HOST_ATOMICS.
++ */
++DEF(host_xadd, 1, 2, 0, TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
++DEF(host_xchg, 1, 2, 0, TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
++DEF(host_cmpxchg, 1, 3, 0, TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
++
+ DEF(qemu_ld, 1, 1, 1, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+ DEF(qemu_st, 0, 2, 1, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+ DEF(qemu_ld2, 2, 1, 1, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 3dc26b9..46e3e34 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -291,6 +291,7 @@ typedef struct TCGTemp {
+     unsigned int mem_allocated:1;
+     unsigned int temp_allocated:1;
+     unsigned int temp_subindex:2;
++    unsigned int global_used:1;     /* it is one of s->used_globals */
+ 
+     int64_t val;
+     struct TCGTemp *mem_base;
+@@ -433,6 +434,12 @@ struct TCGContext {
+     GHashTable *const_table[TCG_TYPE_COUNT];
+     TCGTempSet free_temps[TCG_TYPE_COUNT];
+     TCGTemp temps[TCG_MAX_TEMPS]; /* globals first, temps after */
++    /*
++     * The globals in the TB's ops, for the liveness analysis: the others stay in
++     * memory.  A target may have a hundred, and a TB a few.
++     */
++    TCGTemp *used_globals[TCG_MAX_TEMPS];
++    int nb_used_globals;
+ 
+     QTAILQ_HEAD(, TCGOp) ops, free_ops;
+     QSIMPLEQ_HEAD(, TCGLabel) labels;
+@@ -481,6 +488,26 @@ static inline void *tcg_splitwx_to_rw(const void *rx)
+ }
+ #endif
+ 
++/*
++ * The start of the buffer that generated code is run in, or 0 where 32 bits
++ * hold the addresses of code themselves.
++ */
++extern uintptr_t tcg_code_base;
++
++/* Whether TBs may be too far apart for the host's direct jumps. */
++extern bool tcg_code_is_far;
++
++/* The address of generated code in 32 bits, and back. */
++static inline uint32_t tcg_code_offset(const void *code)
++{
++    return (uintptr_t)code - tcg_code_base;
++}
++
++static inline const void *tcg_code_at(uint32_t offset)
++{
++    return (const void *)(tcg_code_base + offset);
++}
++
+ static inline TCGArg temp_arg(TCGTemp *ts)
+ {
+     return (uintptr_t)ts;
+@@ -658,6 +685,26 @@ QEMU_ARG_NONNULL TranslationBlock *tcg_tb_alloc(TCGContext *s);
+ 
+ void tcg_region_reset_all(void);
+ 
++/**
++ * tcg_regions_short() - whether few regions are free to generate code into
++ *
++ * The accelerator can then empty those that were filled first, for as long as
++ * this is so: take one, remove its TBs, make sure that nothing refers to them
++ * or runs their code any more, and free it.  Where it doesn't, all TBs have to
++ * be flushed once no region is free.
++ */
++bool tcg_regions_short(void);
++
++/* Take the region that was filled first: its number, or -1 for none. */
++int tcg_region_take_oldest(void);
++
++/* The TBs of a region that was taken, by their addresses. */
++size_t tcg_region_nb_tbs(int region);
++TranslationBlock *tcg_region_get_tb(int region, size_t n);
++
++/* Let a region that was taken be used again. */
++void tcg_region_free(int region);
++
+ size_t tcg_code_size(void);
+ size_t tcg_code_capacity(void);
+ 
+@@ -734,6 +781,15 @@ void tcg_func_start(TCGContext *s);
+ QEMU_ARG_NONNULL
+ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start);
+ 
++/**
++ * tb_target_leave() - have a TB's code return to the main loop at its start
++ * @tb: a TB that is no longer valid, with CF_PCREL
++ *
++ * Threads may be about to run the code, or run it: they see this, or the code
++ * as it was.  It is there where TCG_TARGET_HAS_TB_LEAVE is defined.
++ */
++void tb_target_leave(const TranslationBlock *tb);
++
+ void tb_target_set_jmp_target(const TranslationBlock *, int,
+                               uintptr_t, uintptr_t);
+ 
+diff --git a/tcg/region.c b/tcg/region.c
+index 1145f35..a018623 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -28,7 +28,7 @@
+ #include "qemu/mprotect.h"
+ #include "qemu/memalign.h"
+ #include "qemu/cacheinfo.h"
+-#include "qemu/qtree.h"
++#include "qemu/queue.h"
+ #include "qapi/error.h"
+ #include "tcg/tcg.h"
+ #include "exec/translation-block.h"
+@@ -46,9 +46,20 @@
+ #define PROT_EXEC   4
+ #endif
+ 
+-struct tcg_region_tree {
++/*
++ * A region of code_gen_buffer.  The thread that generates code into it does so
++ * from its lowest address on, so that its TBs are in the order of @code.
++ */
++struct tcg_region {
+     QemuMutex lock;
+-    QTree *tree;
++    /*
++     * Where each TB's code starts in the region, in units of CODE_GEN_ALIGN.
++     * NULL until the region is used for the first time.
++     */
++    uint32_t *code;
++    size_t n_tbs;
++    /* The next one to use or to empty; protected by the lock of them all. */
++    QSIMPLEQ_ENTRY(tcg_region) next;
+     /* padding to avoid false sharing is computed at run-time */
+ };
+ 
+@@ -57,6 +68,9 @@ struct tcg_region_tree {
+  * dynamically allocate from as demand dictates. Given appropriate region
+  * sizing, this minimizes flushes even when some TCG threads generate a lot
+  * more code than others.
++ *
++ * When few regions are free, the accelerator empties those that were filled
++ * first, with the TBs in use meanwhile: see tcg_regions_short().
+  */
+ struct tcg_region_state {
+     QemuMutex lock;
+@@ -68,21 +82,31 @@ struct tcg_region_state {
+     size_t size; /* size of one region */
+     size_t stride; /* .size + guard size */
+     size_t total_size; /* size of entire buffer, >= n * stride */
++    size_t first; /* the region with the prologue */
++    size_t n_short; /* how many regions are few */
++    void *hole; /* where a region ends before its size, or NULL */
++    bool reserved; /* a region has memory once it is used, on Windows */
++    bool large_pages; /* whose protection can't change in part */
+ 
+     /* fields protected by the lock */
+-    size_t current; /* current region index */
++    QSIMPLEQ_HEAD(, tcg_region) free; /* regions to generate code into */
++    QSIMPLEQ_HEAD(, tcg_region) full; /* the one filled first is the first */
++    size_t n_free; /* changed with the lock, and read without it */
+     size_t agg_size_full; /* aggregate size of full regions */
+ };
+ 
+ static struct tcg_region_state region;
+ 
++uintptr_t tcg_code_base;
++bool tcg_code_is_far;
++
+ /*
+- * This is an array of struct tcg_region_tree's, with padding.
+- * We use void * to simplify the computation of region_trees[i]; each
+- * struct is found every tree_size bytes.
++ * This is an array of struct tcg_region's, with padding.
++ * We use void * to simplify the computation of regions[i]; each
++ * struct is found every region_struct_size bytes.
+  */
+-static void *region_trees;
+-static size_t tree_size;
++static void *regions;
++static size_t region_struct_size;
+ 
+ bool in_code_gen_buffer(const void *p)
+ {
+@@ -129,71 +153,23 @@ void *tcg_splitwx_to_rw(const void *rx)
+ }
+ #endif /* CONFIG_DEBUG_TCG */
+ 
+-/* compare a pointer @ptr and a tb_tc @s */
+-static int ptr_cmp_tb_tc(const void *ptr, const struct tb_tc *s)
++static struct tcg_region *tcg_region(size_t i)
+ {
+-    if (ptr >= s->ptr + s->size) {
+-        return 1;
+-    } else if (ptr < s->ptr) {
+-        return -1;
+-    }
+-    return 0;
++    return regions + i * region_struct_size;
+ }
+ 
+-static gint tb_tc_cmp(gconstpointer ap, gconstpointer bp, gpointer userdata)
++static size_t tcg_region_index(const struct tcg_region *r)
+ {
+-    const struct tb_tc *a = ap;
+-    const struct tb_tc *b = bp;
+-
+-    /*
+-     * When both sizes are set, we know this isn't a lookup.
+-     * This is the most likely case: every TB must be inserted; lookups
+-     * are a lot less frequent.
+-     */
+-    if (likely(a->size && b->size)) {
+-        if (a->ptr > b->ptr) {
+-            return 1;
+-        } else if (a->ptr < b->ptr) {
+-            return -1;
+-        }
+-        /* a->ptr == b->ptr should happen only on deletions */
+-        g_assert(a->size == b->size);
+-        return 0;
+-    }
+-    /*
+-     * All lookups have either .size field set to 0.
+-     * From the glib sources we see that @ap is always the lookup key. However
+-     * the docs provide no guarantee, so we just mark this case as likely.
+-     */
+-    if (likely(a->size == 0)) {
+-        return ptr_cmp_tb_tc(a->ptr, b);
+-    }
+-    return ptr_cmp_tb_tc(b->ptr, a);
++    return ((const void *)r - regions) / region_struct_size;
+ }
+ 
+-static void tb_destroy(gpointer value)
+-{
+-    TranslationBlock *tb = value;
+-    qemu_spin_destroy(&tb->jmp_lock);
+-}
+-
+-static void tcg_region_trees_init(void)
+-{
+-    size_t i;
+-
+-    tree_size = ROUND_UP(sizeof(struct tcg_region_tree), qemu_dcache_linesize);
+-    region_trees = qemu_memalign(qemu_dcache_linesize, region.n * tree_size);
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
+-
+-        qemu_mutex_init(&rt->lock);
+-        rt->tree = q_tree_new_full(tb_tc_cmp, NULL, NULL, tb_destroy);
+-    }
+-}
+-
+-static struct tcg_region_tree *tc_ptr_to_region_tree(const void *p)
++/*
++ * The region of @p, and where in it @p is, in units of CODE_GEN_ALIGN, as in
++ * its @code.  NULL where @p isn't in code_gen_buffer.
++ */
++static struct tcg_region *tc_ptr_to_region(const void *p, size_t *offset)
+ {
+-    size_t region_idx;
++    size_t i = 0;
+ 
+     /*
+      * Like tcg_splitwx_to_rw, with no assert.  The pc may come from
+@@ -206,38 +182,59 @@ static struct tcg_region_tree *tc_ptr_to_region_tree(const void *p)
+         }
+     }
+ 
+-    if (p < region.start_aligned) {
+-        region_idx = 0;
+-    } else {
+-        ptrdiff_t offset = p - region.start_aligned;
++    if (p > region.start_aligned) {
++        i = MIN((p - region.start_aligned) / region.stride, region.n - 1);
++    }
++    *offset = (p - region.start_aligned - i * region.stride) / CODE_GEN_ALIGN;
++    return tcg_region(i);
++}
+ 
+-        if (offset > region.stride * (region.n - 1)) {
+-            region_idx = region.n - 1;
+-        } else {
+-            region_idx = offset / region.stride;
+-        }
++/* TB @n of @r: tcg_tb_alloc() puts its code right behind it. */
++static TranslationBlock *tcg_region_tb(const struct tcg_region *r, size_t n)
++{
++    return region.start_aligned + tcg_region_index(r) * region.stride +
++           (size_t)r->code[n] * CODE_GEN_ALIGN -
++           ROUND_UP(sizeof(TranslationBlock), qemu_icache_linesize);
++}
++
++static void tcg_regions_init(void)
++{
++    region_struct_size = ROUND_UP(sizeof(struct tcg_region),
++                                  qemu_dcache_linesize);
++    regions = qemu_memalign(qemu_dcache_linesize,
++                            region.n * region_struct_size);
++    for (size_t i = 0; i < region.n; i++) {
++        struct tcg_region *r = tcg_region(i);
++
++        qemu_mutex_init(&r->lock);
++        r->code = NULL;
++        r->n_tbs = 0;
+     }
+-    return region_trees + region_idx * tree_size;
+ }
+ 
+ void tcg_tb_insert(TranslationBlock *tb)
+ {
+-    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
+-
+-    g_assert(rt != NULL);
+-    qemu_mutex_lock(&rt->lock);
+-    q_tree_insert(rt->tree, &tb->tc, tb);
+-    qemu_mutex_unlock(&rt->lock);
++    size_t offset;
++    struct tcg_region *r = tc_ptr_to_region(tb->tc.ptr, &offset);
++
++    g_assert(r != NULL);
++    qemu_mutex_lock(&r->lock);
++    tcg_debug_assert(r->n_tbs == 0 || r->code[r->n_tbs - 1] < offset);
++    r->code[r->n_tbs++] = offset;
++    qemu_mutex_unlock(&r->lock);
+ }
+ 
+ void tcg_tb_remove(TranslationBlock *tb)
+ {
+-    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
+-
+-    g_assert(rt != NULL);
+-    qemu_mutex_lock(&rt->lock);
+-    q_tree_remove(rt->tree, &tb->tc);
+-    qemu_mutex_unlock(&rt->lock);
++    size_t offset;
++    struct tcg_region *r = tc_ptr_to_region(tb->tc.ptr, &offset);
++
++    g_assert(r != NULL);
++    qemu_mutex_lock(&r->lock);
++    g_assert(r->n_tbs != 0 && r->code[r->n_tbs - 1] == offset);
++    r->n_tbs--;
++    qemu_mutex_unlock(&r->lock);
++    qemu_spin_destroy(&tb->jmp_lock);
+ }
+ 
+ /*
+@@ -247,83 +244,76 @@ void tcg_tb_remove(TranslationBlock *tb)
+  */
+ TranslationBlock *tcg_tb_lookup(uintptr_t tc_ptr)
+ {
+-    struct tcg_region_tree *rt = tc_ptr_to_region_tree((void *)tc_ptr);
+-    TranslationBlock *tb;
+-    struct tb_tc s = { .ptr = (void *)tc_ptr };
++    size_t offset, first = 0, last;
++    struct tcg_region *r = tc_ptr_to_region((void *)tc_ptr, &offset);
++    TranslationBlock *tb = NULL;
+ 
+-    if (rt == NULL) {
++    if (r == NULL) {
+         return NULL;
+     }
+ 
+-    qemu_mutex_lock(&rt->lock);
+-    tb = q_tree_lookup(rt->tree, &s);
+-    qemu_mutex_unlock(&rt->lock);
+-    return tb;
+-}
+-
+-static void tcg_region_tree_lock_all(void)
+-{
+-    size_t i;
+-
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
++    qemu_mutex_lock(&r->lock);
++    /* The number of TBs that start before it. */
++    for (last = r->n_tbs; first < last; ) {
++        size_t i = first + (last - first) / 2;
+ 
+-        qemu_mutex_lock(&rt->lock);
++        if (r->code[i] <= offset) {
++            first = i + 1;
++        } else {
++            last = i;
++        }
+     }
+-}
+-
+-static void tcg_region_tree_unlock_all(void)
+-{
+-    size_t i;
+-
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
+-
+-        qemu_mutex_unlock(&rt->lock);
++    if (first != 0) {
++        tb = tcg_region_tb(r, first - 1);
++        if (tc_ptr - (uintptr_t)tb->tc.ptr >= tb->tc.size) {
++            tb = NULL;
++        }
+     }
++    qemu_mutex_unlock(&r->lock);
++    return tb;
+ }
+ 
+ void tcg_tb_foreach(GTraverseFunc func, gpointer user_data)
+ {
+-    size_t i;
++    for (size_t i = 0; i < region.n; i++) {
++        struct tcg_region *r = tcg_region(i);
+ 
+-    tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
++        qemu_mutex_lock(&r->lock);
++        for (size_t n = 0; n < r->n_tbs; n++) {
++            TranslationBlock *tb = tcg_region_tb(r, n);
+ 
+-        q_tree_foreach(rt->tree, func, user_data);
++            if (func(&tb->tc, tb, user_data)) {
++                break;
++            }
++        }
++        qemu_mutex_unlock(&r->lock);
+     }
+-    tcg_region_tree_unlock_all();
+ }
+ 
+ size_t tcg_nb_tbs(void)
+ {
+     size_t nb_tbs = 0;
+-    size_t i;
+ 
+-    tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
++    for (size_t i = 0; i < region.n; i++) {
++        struct tcg_region *r = tcg_region(i);
+ 
+-        nb_tbs += q_tree_nnodes(rt->tree);
++        qemu_mutex_lock(&r->lock);
++        nb_tbs += r->n_tbs;
++        qemu_mutex_unlock(&r->lock);
+     }
+-    tcg_region_tree_unlock_all();
+     return nb_tbs;
+ }
+ 
+-static void tcg_region_tree_reset_all(void)
++static void tcg_region_forget_tbs(struct tcg_region *r)
+ {
+-    size_t i;
+-
+-    tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
+-        struct tcg_region_tree *rt = region_trees + i * tree_size;
+-
+-        /* Increment the refcount first so that destroy acts as a reset */
+-        q_tree_ref(rt->tree);
+-        q_tree_destroy(rt->tree);
++    qemu_mutex_lock(&r->lock);
++#ifdef CONFIG_TSAN
++    for (size_t n = 0; n < r->n_tbs; n++) {
++        qemu_spin_destroy(&tcg_region_tb(r, n)->jmp_lock);
+     }
+-    tcg_region_tree_unlock_all();
++#endif
++    r->n_tbs = 0;
++    qemu_mutex_unlock(&r->lock);
+ }
+ 
+ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
+@@ -333,7 +323,10 @@ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
+     start = region.start_aligned + curr_region * region.stride;
+     end = start + region.size;
+ 
+-    if (curr_region == 0) {
++    if (region.hole > start && region.hole < end) {
++        end = region.hole;
++    }
++    if (curr_region == region.first) {
+         start = region.after_prologue;
+     }
+     /* The final region may have a few extra pages due to earlier rounding. */
+@@ -357,16 +350,54 @@ static void tcg_region_assign(TCGContext *s, size_t curr_region)
+     s->code_gen_highwater = end - TCG_HIGHWATER;
+ }
+ 
++/* Prepare a region for its first use.  False if there is no memory for it. */
++static bool tcg_region_prepare(struct tcg_region *r)
++{
++    /* The most TBs that fit into it */
++    size_t max_tbs = region.stride / ROUND_UP(sizeof(TranslationBlock) + 1,
++                                              qemu_icache_linesize);
++
++#ifdef _WIN32
++    if (region.reserved) {
++        void *start, *end;
++
++        tcg_region_bounds(tcg_region_index(r), &start, &end);
++        if (!VirtualAlloc(start, end - start, MEM_COMMIT,
++                          PAGE_EXECUTE_READWRITE)) {
++            return false;
++        }
++    }
++#endif
++    r->code = g_try_new(uint32_t, max_tbs + 1);
++    return r->code != NULL;
++}
++
+ static bool tcg_region_alloc__locked(TCGContext *s)
+ {
+-    if (region.current == region.n) {
++    struct tcg_region *r = QSIMPLEQ_FIRST(&region.free);
++
++    if (r == NULL || (r->code == NULL && !tcg_region_prepare(r))) {
+         return false;
+     }
+-    tcg_region_assign(s, region.current);
+-    region.current++;
++    QSIMPLEQ_REMOVE_HEAD(&region.free, next);
++    qatomic_set(&region.n_free, region.n_free - 1);
++    tcg_region_assign(s, tcg_region_index(r));
+     return true;
+ }
+ 
++/* Make all regions free, the one with the prologue first. */
++static void tcg_region_free_all__locked(void)
++{
++    QSIMPLEQ_INIT(&region.free);
++    QSIMPLEQ_INIT(&region.full);
++    region.agg_size_full = 0;
++    for (size_t i = 0; i < region.n; i++) {
++        QSIMPLEQ_INSERT_TAIL(&region.free,
++                             tcg_region((region.first + i) % region.n), next);
++    }
++    qatomic_set(&region.n_free, region.n);
++}
++
+ /*
+  * Request a new region once the one in use has filled up.
+  * Returns true on success.
+@@ -374,18 +405,65 @@ static bool tcg_region_alloc__locked(TCGContext *s)
+ bool tcg_region_alloc(TCGContext *s)
+ {
+     bool ok;
++    size_t offset;
++    void *full = s->code_gen_buffer;
+     /* read the region size now; alloc__locked will overwrite it on success */
+     size_t size_full = s->code_gen_buffer_size;
+ 
+     qemu_mutex_lock(&region.lock);
+     ok = tcg_region_alloc__locked(s);
+-    if (ok) {
++    if (ok && full) {
+         region.agg_size_full += size_full - TCG_HIGHWATER;
++        QSIMPLEQ_INSERT_TAIL(&region.full, tc_ptr_to_region(full, &offset),
++                             next);
+     }
+     qemu_mutex_unlock(&region.lock);
+     return ok;
+ }
+ 
++bool tcg_regions_short(void)
++{
++    return qatomic_read(&region.n_free) < region.n_short;
++}
++
++int tcg_region_take_oldest(void)
++{
++    struct tcg_region *r;
++
++    qemu_mutex_lock(&region.lock);
++    r = QSIMPLEQ_FIRST(&region.full);
++    if (r) {
++        QSIMPLEQ_REMOVE_HEAD(&region.full, next);
++    }
++    qemu_mutex_unlock(&region.lock);
++    return r ? tcg_region_index(r) : -1;
++}
++
++size_t tcg_region_nb_tbs(int i)
++{
++    return tcg_region(i)->n_tbs;
++}
++
++TranslationBlock *tcg_region_get_tb(int i, size_t n)
++{
++    return tcg_region_tb(tcg_region(i), n);
++}
++
++void tcg_region_free(int i)
++{
++    void *start, *end;
++
++    tcg_region_forget_tbs(tcg_region(i));
++    tcg_region_bounds(i, &start, &end);
++
++    qemu_mutex_lock(&region.lock);
++    region.agg_size_full -= end - start - TCG_HIGHWATER;
++    /* It is used before those that have no memory yet. */
++    QSIMPLEQ_INSERT_HEAD(&region.free, tcg_region(i), next);
++    qatomic_set(&region.n_free, region.n_free + 1);
++    qemu_mutex_unlock(&region.lock);
++}
++
+ /*
+  * Perform a context's first region allocation.
+  * This function does _not_ increment region.agg_size_full.
+@@ -430,18 +508,21 @@ void tcg_region_reset_all(void)
+     unsigned int i;
+ 
+     qemu_mutex_lock(&region.lock);
+-    region.current = 0;
+-    region.agg_size_full = 0;
+-
++    tcg_region_free_all__locked();
+     for (i = 0; i < n_ctxs; i++) {
+         TCGContext *s = qatomic_read(&tcg_ctxs[i]);
+         tcg_region_initial_alloc__locked(s);
+     }
+     qemu_mutex_unlock(&region.lock);
+ 
+-    tcg_region_tree_reset_all();
++    for (size_t n = 0; n < region.n; n++) {
++        tcg_region_forget_tbs(tcg_region(n));
++    }
+ }
+ 
++/* The size of the regions, where the buffer is large. */
++#define TCG_REGION_SIZE (16 * MiB)
++
+ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+ {
+ #ifdef CONFIG_USER_ONLY
+@@ -455,13 +536,9 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+      * being of reasonable size. If that's not possible we make do by evenly
+      * dividing the code_gen_buffer among the vCPUs.
+      *
+-     * Use a single region if all we have is one vCPU thread.
+-     */
+-    if (max_threads == 1) {
+-        return 1;
+-    }
+-
+-    /*
++     * A single vCPU thread has several as well: it can jump from the one with
++     * the prologue to any other, and some are emptied while it uses the rest.
++     *
+      * Try to have more regions than threads, with each region being >= 2 MB.
+      * If we can't, then just allocate one region per vCPU thread.
+      */
+@@ -469,7 +546,7 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+     if (n_regions <= max_threads) {
+         return max_threads;
+     }
+-    return MIN(n_regions, max_threads * 8);
++    return MAX(MIN(n_regions, max_threads * 8), tb_size / TCG_REGION_SIZE);
+ #endif
+ }
+ 
+@@ -496,9 +573,15 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+  * We expect most system emulation to run one or two guests per host.
+  * Users running large scale system emulation may want to tweak their
+  * runtime setup via the tb-size control on the command line.
++ *
++ * A guest with a desktop runs so much code that 1 GiB is full within seconds.
+  */
++#ifdef _WIN32
++#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (4 * GiB)
++#else
+ #define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
+ #endif
++#endif
+ 
+ #define DEFAULT_CODE_GEN_BUFFER_SIZE \
+   (DEFAULT_CODE_GEN_BUFFER_SIZE_1 < MAX_CODE_GEN_BUFFER_SIZE \
+@@ -537,6 +620,66 @@ static int alloc_code_gen_buffer(size_t tb_size, int splitwx, Error **errp)
+     return PROT_READ | PROT_WRITE;
+ }
+ #elif defined(_WIN32)
++/* Whether the process can allocate large pages. */
++static bool enable_large_pages(void)
++{
++    TOKEN_PRIVILEGES privileges = {
++        .PrivilegeCount = 1,
++        .Privileges[0].Attributes = SE_PRIVILEGE_ENABLED,
++    };
++    bool ok = false;
++    HANDLE token;
++
++    if (!GetLargePageMinimum() ||
++        !OpenProcessToken(GetCurrentProcess(),
++                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
++        return false;
++    }
++    if (LookupPrivilegeValue(NULL, SE_LOCK_MEMORY_NAME,
++                             &privileges.Privileges[0].Luid) &&
++        AdjustTokenPrivileges(token, FALSE, &privileges, 0, NULL, NULL)) {
++        /* It succeeds where the user doesn't have the privilege, too. */
++        ok = GetLastError() == ERROR_SUCCESS;
++    }
++    CloseHandle(token);
++    return ok;
++}
++
++/*
++ * Large pages have their memory at once.  Otherwise a region gets it as it is
++ * used, so that the pages between them have none, as guards.
++ */
++static void *alloc_code(uintptr_t at, size_t size, bool large)
++{
++    return VirtualAlloc((void *)at, size,
++                        large ? MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES
++                              : MEM_RESERVE,
++                        large ? PAGE_EXECUTE_READWRITE : PAGE_NOACCESS);
++}
++
++/*
++ * The last @size bytes below 4 GiB, which are more than 2 GiB of them, but for
++ * the end of the first 2 GiB, where Windows has KUSER_SHARED_DATA.
++ */
++static bool alloc_large_code_gen_buffer(size_t size, bool large)
++{
++    uintptr_t start = 4 * GiB - size;
++    uintptr_t hole = large ? 0x7fe00000 : 0x7ffe0000;
++    void *low = alloc_code(start, hole - start, large);
++    void *high = low ? alloc_code(2 * GiB, 2 * GiB, large) : NULL;
++
++    if (!high) {
++        if (low) {
++            VirtualFree(low, 0, MEM_RELEASE);
++        }
++        return false;
++    }
++    region.hole = (void *)hole;
++    region.start_aligned = low;
++    region.total_size = size;
++    return true;
++}
++
+ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+ {
+     void *buf;
+@@ -546,12 +689,39 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+         return -1;
+     }
+ 
+-    buf = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT,
+-                             PAGE_EXECUTE_READWRITE);
++    /*
++     * Generated code is all over the buffer, so that the processor looks for
++     * the address of another page all the time: make them large, where the
++     * user may lock pages in memory.
++     *
++     * Try below 4 GiB first, for tcg_code_base: from 2 GiB on there is
++     * nothing in a process, as a rule, and next to nothing before.
++     */
++    buf = NULL;
++    for (int large = enable_large_pages(); !buf && large >= 0; large--) {
++        size_t room;
++
++        region.large_pages = large;
++        region.reserved = !large;
++        if (size > 2 * GiB) {
++            if (alloc_large_code_gen_buffer(size, large)) {
++                return PROT_READ | PROT_WRITE | PROT_EXEC;
++            }
++            size = large ? size : 2 * GiB;
++        }
++        room = large ? ROUND_UP(size, GetLargePageMinimum()) : size;
++        for (uintptr_t at = 2 * GiB; !buf && at + room <= 4 * GiB;
++             at += 64 * MiB) {
++            buf = alloc_code(at, room, large);
++        }
++        if (buf == NULL && size <= 2 * GiB) {
++            buf = alloc_code(0, room, large);
++        }
++    }
+     if (buf == NULL) {
+         error_setg_win32(errp, GetLastError(),
+                          "allocate %zu bytes for jit buffer", size);
+-        return false;
++        return -1;
+     }
+ 
+     region.start_aligned = buf;
+@@ -776,9 +946,20 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
+     if (tb_size > MAX_CODE_GEN_BUFFER_SIZE) {
+         tb_size = MAX_CODE_GEN_BUFFER_SIZE;
+     }
++    if (tb_size > 2 * GiB) {
++        /* For a region to start at 2 GiB: see region.hole. */
++        tb_size = QEMU_ALIGN_DOWN(tb_size, TCG_REGION_SIZE);
++    }
+ 
+     have_prot = alloc_code_gen_buffer(tb_size, splitwx, &error_fatal);
+     assert(have_prot >= 0);
++    tb_size = region.total_size;
++
++    tcg_code_base = (uintptr_t)tcg_splitwx_to_rx(region.start_aligned);
++    if (tcg_code_base + region.total_size <= 4 * GiB) {
++        tcg_code_base = 0;
++    }
++    tcg_code_is_far = region.total_size > 2 * GiB;
+ 
+     /* Request large pages for the buffer and the splitwx.  */
+     qemu_madvise(region.start_aligned, region.total_size, QEMU_MADV_HUGEPAGE);
+@@ -807,12 +988,20 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
+     /*
+      * The first region will be smaller than the others, via the prologue,
+      * which has yet to be allocated.  For now, the first region begins at
+-     * the page boundary.
++     * the page boundary.  In a buffer around 2 GiB it is the one there, which
++     * all the others can jump to.
+      */
+-    region.after_prologue = region.start_aligned;
++    if (region.hole) {
++        region.first = DIV_ROUND_UP(2 * GiB - (uintptr_t)region.start_aligned,
++                                    region.stride);
++    }
++    region.after_prologue = region.start_aligned + region.first * region.stride;
+ 
+     /* init the region struct */
+     qemu_mutex_init(&region.lock);
++    if (region.n >= max_threads * 4) {
++        region.n_short = MAX(region.n / 16, max_threads);
++    }
+ 
+     /*
+      * Set guard pages in the rw buffer, as that's the one into which
+@@ -852,13 +1041,14 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
+                 exit(1);
+             }
+         }
+-        if (have_prot != 0) {
++        if (have_prot != 0 && !region.large_pages && !region.reserved) {
+             /* Guard pages are nice for bug detection but are not essential. */
+             (void)qemu_mprotect_none(end, page_size);
+         }
+     }
+ 
+-    tcg_region_trees_init();
++    tcg_regions_init();
++    tcg_region_free_all__locked();
+ 
+     /*
+      * Leave the initial context initialized to the first region.
+@@ -871,11 +1061,11 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
+ void tcg_region_prologue_set(TCGContext *s)
+ {
+     /* Deduct the prologue from the first region.  */
+-    g_assert(region.start_aligned == s->code_gen_buffer);
++    g_assert(region.after_prologue == s->code_gen_buffer);
+     region.after_prologue = s->code_ptr;
+ 
+     /* Recompute boundaries of the first region. */
+-    tcg_region_assign(s, 0);
++    tcg_region_assign(s, region.first);
+ 
+     /* Register the balance of the buffer with gdb. */
+     tcg_register_jit(tcg_splitwx_to_rx(region.after_prologue),
+diff --git a/tcg/tcg-op-ldst.c b/tcg/tcg-op-ldst.c
+index 919d541..304bc35 100644
+--- a/tcg/tcg-op-ldst.c
++++ b/tcg/tcg-op-ldst.c
+@@ -29,7 +29,9 @@
+ #include "tcg/tcg-mo.h"
+ #include "exec/target_page.h"
+ #include "exec/translation-block.h"
++#include "exec/tlb-common.h"
+ #include "exec/plugin-gen.h"
++#include "hw/core/cpu.h"
+ #include "tcg-internal.h"
+ #include "tcg-has.h"
+ #include "tcg-target-mo.h"
+@@ -699,6 +701,105 @@ void tcg_gen_nonatomic_cmpxchg_chk(TCGType val_type, TCGTemp *retv,
+     tcg_gen_nonatomic_cmpxchg_int(val_type, retv, addr, cmpv, newv, idx, memop);
+ }
+ 
++/*
++ * Atomic operations on guest memory, by the host's own instructions: where the
++ * TLB has the page, for reading and writing, with nothing else to do for them,
++ * and the address is aligned.  For all others the generated code branches to
++ * @slow, which is the helper's call.
++ */
++typedef struct HostAtomic {
++    TCGLabel *slow;
++    TCGLabel *done;
++    TCGTemp *ptr;
++    TCGTemp *ret;
++    TCGType type;
++} HostAtomic;
++
++static bool host_atomic_start(HostAtomic *h, TCGTemp *addr, unsigned idx,
++                              MemOp memop)
++{
++#if defined(TCG_TARGET_HAS_HOST_ATOMICS) && !defined(CONFIG_USER_ONLY)
++    const int fast = offsetof(CPUNegativeOffsetState,
++                              tlb.f[NB_MMU_MODES - 1 - idx]) -
++                     (int)sizeof(CPUNegativeOffsetState);
++    const unsigned size = memop_size(memop);
++    TCGv_i64 a, t, tag;
++    TCGv_ptr e, p;
++
++    if (!tcg_use_softmmu || size < 4 || size > 8 ||
++        (memop & MO_BSWAP) != 0 || tcg_ctx->addr_type != TCG_TYPE_I64) {
++        return false;
++    }
++#ifdef CONFIG_PLUGIN
++    if (tcg_ctx->plugin_insn) {
++        return false;
++    }
++#endif
++
++    h->slow = gen_new_label();
++    h->done = gen_new_label();
++    h->type = size == 8 ? TCG_TYPE_I64 : TCG_TYPE_I32;
++    a = temp_tcgv_i64(addr);
++    t = tcg_temp_ebb_new_i64();
++    tag = tcg_temp_ebb_new_i64();
++    e = tcg_temp_ebb_new_ptr();
++    p = tcg_temp_ebb_new_ptr();
++
++    /* The TLB's entry for the page: tlb_entry() */
++    QEMU_BUILD_BUG_ON(sizeof_field(CPUTLBDescFast, mask) != 8);
++    tcg_gen_shri_i64(t, a, TARGET_PAGE_BITS - CPU_TLB_ENTRY_BITS);
++    tcg_gen_ld_i64(tag, tcg_env, fast + offsetof(CPUTLBDescFast, mask));
++    tcg_gen_and_i64(t, t, tag);
++    tcg_gen_trunc_i64_ptr(e, t);
++    tcg_gen_ld_ptr(p, tcg_env, fast + offsetof(CPUTLBDescFast, table));
++    tcg_gen_add_ptr(e, e, p);
++
++    /* Any of the flags in it, and an address that is not aligned, differ. */
++    tcg_gen_andi_i64(tag, a, (uint64_t)TARGET_PAGE_MASK | (size - 1));
++    tcg_gen_ld_i64(t, e, offsetof(CPUTLBEntry, addr_write));
++    tcg_gen_brcond_i64(TCG_COND_NE, t, tag, h->slow);
++    tcg_gen_ld_i64(t, e, offsetof(CPUTLBEntry, addr_read));
++    tcg_gen_brcond_i64(TCG_COND_NE, t, tag, h->slow);
++
++    tcg_gen_ld_ptr(p, e, offsetof(CPUTLBEntry, addend));
++    tcg_gen_trunc_i64_ptr(e, a);
++    tcg_gen_add_ptr(p, p, e);
++    h->ptr = tcgv_ptr_temp(p);
++    h->ret = tcg_temp_new_ebb(h->type);
++    return true;
++#else
++    return false;
++#endif
++}
++
++/* An operand of the operation, in its type. */
++static TCGTemp *host_atomic_arg(HostAtomic *h, TCGType type, TCGTemp *val)
++{
++    TCGTemp *t;
++
++    if (type == h->type) {
++        return val;
++    }
++    t = tcg_temp_new_ebb(TCG_TYPE_I32);
++    tcg_gen_extrl(t, val);
++    return t;
++}
++
++/* Set @ret to the result, go on behind the helper's call, and start that. */
++static void host_atomic_result(HostAtomic *h, TCGType type, TCGTemp *ret,
++                               MemOp memop)
++{
++    if (type == h->type) {
++        tcg_gen_mov(type, ret, h->ret);
++    } else if (memop & MO_SIGN) {
++        tcg_gen_exts(ret, h->ret);
++    } else {
++        tcg_gen_extu(ret, h->ret);
++    }
++    tcg_gen_br(h->done);
++    gen_set_label(h->slow);
++}
++
+ static void tcg_gen_atomic_cmpxchg_int(TCGType type, TCGTemp *retv,
+                                        TCGTemp *addr, TCGTemp *cmpv,
+                                        TCGTemp *newv, unsigned idx,
+@@ -707,6 +808,8 @@ static void tcg_gen_atomic_cmpxchg_int(TCGType type, TCGTemp *retv,
+     MemOp memop = orig_memop;
+     TCGv_i64 a64;
+     MemOpIdx oi;
++    HostAtomic h;
++    bool host;
+ 
+     if (!(tcg_ctx->gen_tb->cflags & CF_PARALLEL)) {
+         tcg_gen_nonatomic_cmpxchg_int(type, retv, addr, cmpv,
+@@ -714,6 +817,15 @@ static void tcg_gen_atomic_cmpxchg_int(TCGType type, TCGTemp *retv,
+         return;
+     }
+ 
++    host = host_atomic_start(&h, addr, idx, memop);
++    if (host) {
++        tcg_gen_op4(INDEX_op_host_cmpxchg, h.type, temp_arg(h.ret),
++                    temp_arg(host_atomic_arg(&h, type, cmpv)),
++                    temp_arg(host_atomic_arg(&h, type, newv)),
++                    temp_arg(h.ptr));
++        host_atomic_result(&h, type, retv, memop);
++    }
++
+     a64 = maybe_extend_addr64(addr);
+ 
+     if ((memop & MO_SIZE) == MO_64) {
+@@ -779,6 +891,9 @@ static void tcg_gen_atomic_cmpxchg_int(TCGType type, TCGTemp *retv,
+         }
+     }
+     maybe_free_addr64(a64);
++    if (host) {
++        gen_set_label(h.done);
++    }
+ }
+ 
+ void tcg_gen_atomic_cmpxchg_chk(TCGType val_type, TCGTemp *retv, TCGTemp *addr,
+@@ -904,9 +1019,27 @@ static void do_atomic_op(TCGType type, TCGTemp *ret, TCGTemp *addr,
+                          TCGTemp *val, unsigned idx, MemOp orig_memop,
+                          void * const table[])
+ {
+-    TCGv_i64 a64 = maybe_extend_addr64(addr);
++    TCGOpcode opc = INDEX_op_last_generic;
+     MemOp memop = orig_memop;
++    bool host = false;
++    HostAtomic h;
+     MemOpIdx oi;
++    TCGv_i64 a64;
++
++    if (table[MO_32 | MO_LE] == gen_helper_atomic_fetch_addl_le) {
++        opc = INDEX_op_host_xadd;
++    } else if (table[MO_32 | MO_LE] == gen_helper_atomic_xchgl_le) {
++        opc = INDEX_op_host_xchg;
++    }
++    if (opc != INDEX_op_last_generic) {
++        host = host_atomic_start(&h, addr, idx, memop);
++    }
++    if (host) {
++        tcg_gen_op3(opc, h.type, temp_arg(h.ret),
++                    temp_arg(host_atomic_arg(&h, type, val)), temp_arg(h.ptr));
++        host_atomic_result(&h, type, ret, memop);
++    }
++    a64 = maybe_extend_addr64(addr);
+ 
+     if ((memop & MO_SIZE) == MO_64) {
+         gen_atomic_op_i64 gen;
+@@ -957,6 +1090,9 @@ static void do_atomic_op(TCGType type, TCGTemp *ret, TCGTemp *addr,
+         }
+     }
+     maybe_free_addr64(a64);
++    if (host) {
++        gen_set_label(h.done);
++    }
+ }
+ 
+ static void do_nonatomic_op_i128(TCGv_i128 ret, TCGTemp *addr, TCGv_i128 val,
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index fced381..07958ce 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -1838,6 +1838,11 @@ void tcg_gen_goto_tb(unsigned idx)
+     tcg_gen_op1i(INDEX_op_goto_tb, 0, idx);
+ }
+ 
++void tcg_gen_goto_ptr(TCGv_ptr code)
++{
++    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(code));
++}
++
+ void tcg_gen_lookup_and_goto_ptr(void)
+ {
+     TCGv_ptr ptr;
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index d19c3fb..41fcd95 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -1007,6 +1007,12 @@ typedef struct TCGOutOpBswap {
+                    TCGReg a0, TCGReg a1, unsigned flags);
+ } TCGOutOpBswap;
+ 
++typedef struct TCGOutOpCmpxchg {
++    TCGOutOp base;
++    void (*out_rrrr)(TCGContext *s, TCGType type,
++                     TCGReg a0, TCGReg a1, TCGReg a2, TCGReg a3);
++} TCGOutOpCmpxchg;
++
+ typedef struct TCGOutOpDeposit {
+     TCGOutOp base;
+     void (*out_rrr)(TCGContext *s, TCGType type, TCGReg a0, TCGReg a1,
+@@ -1243,6 +1249,12 @@ static const TCGOutOp * const all_outop[NB_OPS] = {
+     OUTOP(INDEX_op_umin, TCGOutOpBinary, outop_umin),
+     OUTOP(INDEX_op_xor, TCGOutOpBinary, outop_xor),
+ 
++#ifdef TCG_TARGET_HAS_HOST_ATOMICS
++    OUTOP(INDEX_op_host_cmpxchg, TCGOutOpCmpxchg, outop_host_cmpxchg),
++    OUTOP(INDEX_op_host_xadd, TCGOutOpBinary, outop_host_xadd),
++    OUTOP(INDEX_op_host_xchg, TCGOutOpBinary, outop_host_xchg),
++#endif
++
+     [INDEX_op_goto_ptr] = &outop_goto_ptr,
+ };
+ 
+@@ -3707,9 +3719,9 @@ static void la_func_end(TCGContext *s, int ng, int nt)
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; ++i) {
+-        s->temps[i].state = TS_DEAD | TS_MEM;
+-        la_reset_pref(&s->temps[i]);
++    for (i = 0; i < s->nb_used_globals; ++i) {
++        s->used_globals[i]->state = TS_DEAD | TS_MEM;
++        la_reset_pref(s->used_globals[i]);
+     }
+     for (i = ng; i < nt; ++i) {
+         s->temps[i].state = TS_DEAD;
+@@ -3723,39 +3735,31 @@ static void la_bb_end(TCGContext *s, int ng, int nt)
+ {
+     int i;
+ 
+-    for (i = 0; i < nt; ++i) {
++    for (i = 0; i < s->nb_used_globals; ++i) {
++        s->used_globals[i]->state = TS_DEAD | TS_MEM;
++        la_reset_pref(s->used_globals[i]);
++    }
++    for (i = ng; i < nt; ++i) {
+         TCGTemp *ts = &s->temps[i];
+-        int state;
+ 
+-        switch (ts->kind) {
+-        case TEMP_FIXED:
+-        case TEMP_GLOBAL:
+-        case TEMP_TB:
+-            state = TS_DEAD | TS_MEM;
+-            break;
+-        case TEMP_EBB:
+-        case TEMP_CONST:
+-            state = TS_DEAD;
+-            break;
+-        default:
+-            g_assert_not_reached();
+-        }
+-        ts->state = state;
++        ts->state = ts->kind == TEMP_TB ? TS_DEAD | TS_MEM : TS_DEAD;
+         la_reset_pref(ts);
+     }
+ }
+ 
+ /* liveness analysis: sync globals back to memory.  */
+-static void la_global_sync(TCGContext *s, int ng)
++static void la_global_sync(TCGContext *s)
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; ++i) {
+-        int state = s->temps[i].state;
+-        s->temps[i].state = state | TS_MEM;
++    for (i = 0; i < s->nb_used_globals; ++i) {
++        TCGTemp *ts = s->used_globals[i];
++        int state = ts->state;
++
++        ts->state = state | TS_MEM;
+         if (state == TS_DEAD) {
+             /* If the global was previously dead, reset prefs.  */
+-            la_reset_pref(&s->temps[i]);
++            la_reset_pref(ts);
+         }
+     }
+ }
+@@ -3767,60 +3771,70 @@ static void la_global_sync(TCGContext *s, int ng)
+  */
+ static void la_bb_sync(TCGContext *s, int ng, int nt)
+ {
+-    la_global_sync(s, ng);
++    la_global_sync(s);
+ 
+     for (int i = ng; i < nt; ++i) {
+         TCGTemp *ts = &s->temps[i];
+-        int state;
+ 
+-        switch (ts->kind) {
+-        case TEMP_TB:
+-            state = ts->state;
++        if (ts->kind == TEMP_TB) {
++            int state = ts->state;
++
+             ts->state = state | TS_MEM;
+-            if (state != TS_DEAD) {
+-                continue;
++            if (state == TS_DEAD) {
++                la_reset_pref(ts);
+             }
+-            break;
+-        case TEMP_EBB:
+-        case TEMP_CONST:
+-            continue;
+-        default:
+-            g_assert_not_reached();
+         }
+-        la_reset_pref(&s->temps[i]);
+     }
+ }
+ 
+ /* liveness analysis: sync globals back to memory and kill.  */
+-static void la_global_kill(TCGContext *s, int ng)
++static void la_global_kill(TCGContext *s)
+ {
+     int i;
+ 
+-    for (i = 0; i < ng; i++) {
+-        s->temps[i].state = TS_DEAD | TS_MEM;
+-        la_reset_pref(&s->temps[i]);
++    for (i = 0; i < s->nb_used_globals; i++) {
++        s->used_globals[i]->state = TS_DEAD | TS_MEM;
++        la_reset_pref(s->used_globals[i]);
+     }
+ }
+ 
+-/* liveness analysis: note live globals crossing calls.  */
+-static void la_cross_call(TCGContext *s, int nt)
++static void la_cross_call_temp(TCGTemp *ts)
+ {
+     TCGRegSet mask = ~tcg_target_call_clobber_regs;
+-    int i;
+ 
+-    for (i = 0; i < nt; i++) {
+-        TCGTemp *ts = &s->temps[i];
+-        if (!(ts->state & TS_DEAD)) {
+-            TCGRegSet *pset = la_temp_pref(ts);
+-            TCGRegSet set = *pset;
+-
+-            set &= mask;
+-            /* If the combination is not possible, restart.  */
+-            if (set == 0) {
+-                set = tcg_target_available_regs[ts->type] & mask;
+-            }
+-            *pset = set;
++    if (!(ts->state & TS_DEAD)) {
++        TCGRegSet *pset = la_temp_pref(ts);
++        TCGRegSet set = *pset;
++
++        set &= mask;
++        /* If the combination is not possible, restart.  */
++        if (set == 0) {
++            set = tcg_target_available_regs[ts->type] & mask;
+         }
++        *pset = set;
++    }
++}
++
++/* liveness analysis: note live globals crossing calls.  */
++static void la_cross_call(TCGContext *s, int ng, int nt)
++{
++    int i;
++
++    for (i = 0; i < s->nb_used_globals; i++) {
++        la_cross_call_temp(s->used_globals[i]);
++    }
++    for (i = ng; i < nt; i++) {
++        la_cross_call_temp(&s->temps[i]);
++    }
++}
++
++/* Note a temp that the TB uses, if it is a global. */
++static void la_use_global(TCGContext *s, TCGTemp *ts)
++{
++    if ((ts->kind == TEMP_GLOBAL || ts->kind == TEMP_FIXED) &&
++        !ts->global_used) {
++        ts->global_used = 1;
++        s->used_globals[s->nb_used_globals++] = ts;
+     }
+ }
+ 
+@@ -3839,6 +3853,18 @@ liveness_pass_0(TCGContext *s)
+         s->temps[i].state_ptr = NULL;
+     }
+ 
++    /* Forget the last TB's globals, and collect those of this one. */
++    for (int i = 0; i < s->nb_used_globals; ++i) {
++        s->used_globals[i]->global_used = 0;
++    }
++    s->nb_used_globals = 0;
++    if (s->nb_indirects > 0) {
++        /* Others may appear in liveness_pass_2(). */
++        for (int i = 0; i < s->nb_globals; ++i) {
++            la_use_global(s, &s->temps[i]);
++        }
++    }
++
+     /*
+      * Represent each EBB by the op at which it begins.  In the case of
+      * the first EBB, this is the first op, otherwise it is a label.
+@@ -3855,6 +3881,7 @@ liveness_pass_0(TCGContext *s)
+             ebb = op;
+             continue;
+         case INDEX_op_discard:
++            la_use_global(s, arg_temp(op->args[0]));
+             continue;
+         case INDEX_op_call:
+             nb_oargs = TCGOP_CALLO(op);
+@@ -3871,6 +3898,7 @@ liveness_pass_0(TCGContext *s)
+             TCGTemp *ts = arg_temp(op->args[i]);
+ 
+             if (ts->kind != TEMP_TB) {
++                la_use_global(s, ts);
+                 continue;
+             }
+             if (ts->state_ptr == NULL) {
+@@ -3915,9 +3943,12 @@ liveness_pass_1(TCGContext *s)
+     TCGOp *op, *op_prev;
+     TCGRegSet *prefs;
+ 
+-    prefs = tcg_malloc(sizeof(TCGRegSet) * nb_temps);
+-    for (int i = 0; i < nb_temps; ++i) {
+-        s->temps[i].state_ptr = prefs + i;
++    prefs = tcg_malloc(sizeof(TCGRegSet) * (s->nb_used_globals + nb_temps));
++    for (int i = 0; i < s->nb_used_globals; ++i) {
++        s->used_globals[i]->state_ptr = prefs++;
++    }
++    for (int i = nb_globals; i < nb_temps; ++i) {
++        s->temps[i].state_ptr = prefs++;
+     }
+ 
+     /* ??? Should be redundant with the exit_tb that ends the TB.  */
+@@ -3973,9 +4004,9 @@ liveness_pass_1(TCGContext *s)
+ 
+                 if (!(call_flags & (TCG_CALL_NO_WRITE_GLOBALS |
+                                     TCG_CALL_NO_READ_GLOBALS))) {
+-                    la_global_kill(s, nb_globals);
++                    la_global_kill(s);
+                 } else if (!(call_flags & TCG_CALL_NO_READ_GLOBALS)) {
+-                    la_global_sync(s, nb_globals);
++                    la_global_sync(s);
+                 }
+ 
+                 /* Record arguments that die in this helper.  */
+@@ -3987,7 +4018,7 @@ liveness_pass_1(TCGContext *s)
+                 }
+ 
+                 /* For all live registers, remove call-clobbered prefs.  */
+-                la_cross_call(s, nb_temps);
++                la_cross_call(s, nb_globals, nb_temps);
+ 
+                 /*
+                  * Input arguments are live for preceding opcodes.
+@@ -4221,9 +4252,9 @@ liveness_pass_1(TCGContext *s)
+                 la_bb_end(s, nb_globals, nb_temps);
+             } else if (def->flags & TCG_OPF_SIDE_EFFECTS) {
+                 assert_carry_dead(s);
+-                la_global_sync(s, nb_globals);
++                la_global_sync(s);
+                 if (def->flags & TCG_OPF_CALL_CLOBBER) {
+-                    la_cross_call(s, nb_temps);
++                    la_cross_call(s, nb_globals, nb_temps);
+                 }
+             }
+ 
+@@ -4871,6 +4902,7 @@ static void sync_globals(TCGContext *s, TCGRegSet allocated_regs)
+ static void tcg_reg_alloc_bb_end(TCGContext *s, TCGRegSet allocated_regs)
+ {
+     assert_carry_dead(s);
++#ifdef CONFIG_DEBUG_TCG
+     for (int i = s->nb_globals; i < s->nb_temps; i++) {
+         TCGTemp *ts = &s->temps[i];
+ 
+@@ -4891,6 +4923,7 @@ static void tcg_reg_alloc_bb_end(TCGContext *s, TCGRegSet allocated_regs)
+             g_assert_not_reached();
+         }
+     }
++#endif
+ 
+     save_globals(s, allocated_regs);
+ }
+@@ -4905,6 +4938,7 @@ static void tcg_reg_alloc_cbranch(TCGContext *s, TCGRegSet allocated_regs)
+     assert_carry_dead(s);
+     sync_globals(s, allocated_regs);
+ 
++#ifdef CONFIG_DEBUG_TCG
+     for (int i = s->nb_globals; i < s->nb_temps; i++) {
+         TCGTemp *ts = &s->temps[i];
+         /*
+@@ -4922,6 +4956,7 @@ static void tcg_reg_alloc_cbranch(TCGContext *s, TCGRegSet allocated_regs)
+             g_assert_not_reached();
+         }
+     }
++#endif
+ }
+ 
+ /*
+@@ -5522,6 +5557,8 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+     case INDEX_op_divs:
+     case INDEX_op_divu:
+     case INDEX_op_eqv:
++    case INDEX_op_host_xadd:
++    case INDEX_op_host_xchg:
+     case INDEX_op_mul:
+     case INDEX_op_mulsh:
+     case INDEX_op_muluh:
+@@ -5555,6 +5592,16 @@ static void tcg_reg_alloc_op(TCGContext *s, const TCGOp *op)
+         }
+         break;
+ 
++    case INDEX_op_host_cmpxchg:
++        {
++            const TCGOutOpCmpxchg *out =
++                container_of(all_outop[op->opc], TCGOutOpCmpxchg, base);
++
++            out->out_rrrr(s, type, new_args[0], new_args[1], new_args[2],
++                          new_args[3]);
++        }
++        break;
++
+     case INDEX_op_sub:
+         {
+             const TCGOutOpSubtract *out = &outop_sub;
+diff --git a/tcg/x86_64/tcg-target-con-set.h b/tcg/x86_64/tcg-target-con-set.h
+index 2529539..fd26b68 100644
+--- a/tcg/x86_64/tcg-target-con-set.h
++++ b/tcg/x86_64/tcg-target-con-set.h
+@@ -51,6 +51,7 @@ C_O1_I2(r, rz, r)
+ C_O1_I2(x, x, x)
+ C_N1_I2(r, r, r)
+ C_N1_I2(r, r, rW)
++C_O1_I3(a, 0, r, r)
+ C_O1_I3(x, 0, x, x)
+ C_O1_I3(x, x, x, x)
+ C_O1_I4(x, x, x, xO, x)
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index 3fca069..80451f3 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -2377,6 +2377,13 @@ static void tcg_out_goto_tb(TCGContext *s, int which)
+     tcg_out8(s, OPC_JMP_long); /* jmp im */
+     set_jmp_insn_offset(s, which);
+     tcg_out32(s, 0);
++    if (tcg_code_is_far) {
++        /* jmp *jmp_target_addr(%rip), for tb_target_set_jmp_target() */
++        tcg_out_opc(s, OPC_GRP5, 0, 0, 0);
++        tcg_out8(s, EXT5_JMPN_Ev << 3 | 5);
++        tcg_out32(s, tcg_pcrel_diff(s, (void *)get_jmp_target_addr(s, which)) -
++                     4);
++    }
+     set_jmp_reset_offset(s, which);
+ }
+ 
+@@ -2391,7 +2398,13 @@ void tb_target_set_jmp_target(const TranslationBlock *tb, int n,
+ {
+     /* patch the branch destination */
+     uintptr_t addr = tb->jmp_target_addr[n];
+-    qatomic_set((int32_t *)jmp_rw, addr - (jmp_rx + 4));
++    intptr_t disp = addr - (jmp_rx + 4);
++
++    if (disp != (int32_t)disp) {
++        /* To the indirect branch behind it, which sees the address by then */
++        disp = 0;
++    }
++    qatomic_store_release((int32_t *)jmp_rw, disp);
+     /* no need to flush icache explicitly */
+ }
+ 
+@@ -4574,9 +4587,70 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     tcg_out_opc(s, OPC_RET, 0, 0, 0);
+ }
+ 
++static void tgen_host_xadd(TCGContext *s, TCGType type,
++                           TCGReg a0, TCGReg a1, TCGReg a2)
++{
++    int rexw = type == TCG_TYPE_I32 ? 0 : P_REXW;
++
++    tcg_out8(s, 0xf0);                              /* lock */
++    tcg_out_modrm_offset(s, 0xc1 | P_EXT | rexw, a0, a2, 0);
++}
++
++static const TCGOutOpBinary outop_host_xadd = {
++    .base.static_constraint = C_O1_I2(r, 0, r),
++    .out_rrr = tgen_host_xadd,
++};
++
++static void tgen_host_xchg(TCGContext *s, TCGType type,
++                           TCGReg a0, TCGReg a1, TCGReg a2)
++{
++    int rexw = type == TCG_TYPE_I32 ? 0 : P_REXW;
++
++    /* It locks by itself. */
++    tcg_out_modrm_offset(s, 0x87 | rexw, a0, a2, 0);
++}
++
++static const TCGOutOpBinary outop_host_xchg = {
++    .base.static_constraint = C_O1_I2(r, 0, r),
++    .out_rrr = tgen_host_xchg,
++};
++
++/* a0 and a1 are both %rax. */
++static void tgen_host_cmpxchg(TCGContext *s, TCGType type,
++                              TCGReg a0, TCGReg a1, TCGReg a2, TCGReg a3)
++{
++    int rexw = type == TCG_TYPE_I32 ? 0 : P_REXW;
++
++    tcg_out8(s, 0xf0);                              /* lock */
++    tcg_out_modrm_offset(s, 0xb1 | P_EXT | rexw, a2, a3, 0);
++}
++
++static const TCGOutOpCmpxchg outop_host_cmpxchg = {
++    .base.static_constraint = C_O1_I3(a, 0, r, r),
++    .out_rrrr = tgen_host_cmpxchg,
++};
++
+ static void tcg_out_tb_start(TCGContext *s)
+ {
+-    /* nothing to do */
++    /* nopl 0(%rax,%rax,1), for tb_target_leave() */
++    tcg_out8(s, 0x0f);
++    tcg_out8(s, 0x1f);
++    tcg_out8(s, 0x44);
++    tcg_out16(s, 0);
++}
++
++void tb_target_leave(const TranslationBlock *tb)
++{
++    uintptr_t next = (uintptr_t)tb->tc.ptr + 5;
++    uint64_t *code = tcg_splitwx_to_rw(tb->tc.ptr);
++    uint32_t disp = (uintptr_t)tcg_code_gen_epilogue - next;
++
++    /*
++     * One instruction replaces another of the same size, with a single write:
++     * the code is aligned.
++     */
++    qatomic_set(code, deposit64(qatomic_read(code), 0, 40,
++                                OPC_JMP_long | (uint64_t)disp << 8));
+ }
+ 
+ static void tcg_out_nop_fill(tcg_insn_unit *p, int count)
+diff --git a/tcg/x86_64/tcg-target.h b/tcg/x86_64/tcg-target.h
+index 3444bcd..bca59b5 100644
+--- a/tcg/x86_64/tcg-target.h
++++ b/tcg/x86_64/tcg-target.h
+@@ -28,7 +28,15 @@
+ #define TCG_TARGET_INSN_UNIT_SIZE  1
+ 
+ #define TCG_TARGET_NB_REGS   32
++/*
++ * Jumps reach 2 GiB, which is as far as the epilogue may be.  On Windows it is in
++ * the middle of the buffer, and TBs jump further by tb->jmp_target_addr.
++ */
++#ifdef _WIN32
++#define MAX_CODE_GEN_BUFFER_SIZE  (4 * GiB - 256 * MiB)
++#else
+ #define MAX_CODE_GEN_BUFFER_SIZE  (2 * GiB)
++#endif
+ 
+ typedef enum {
+     TCG_REG_NONE = -1,
+@@ -82,4 +90,10 @@ typedef enum {
+ 
+ #define TCG_REG_ZERO  TCG_REG_NONE
+ 
++/* tb_target_leave() */
++#define TCG_TARGET_HAS_TB_LEAVE 1
++
++/* INDEX_op_host_xadd and the like */
++#define TCG_TARGET_HAS_HOST_ATOMICS 1
++
+ #endif

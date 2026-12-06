@@ -1,0 +1,21 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    An assembly with the name, an old version (11.0.0.0) and the public key of Visual Studio's
+    Microsoft.VisualStudio.TestWindow.Interfaces: public signing puts the public key in without the
+    private key. vMac-M's extension compiles against it; Visual Studio loads its own.
+  -->
+  <PropertyGroup>
+    <AssemblyName>Microsoft.VisualStudio.TestWindow.Interfaces</AssemblyName>
+    <RootNamespace>Microsoft.VisualStudio.TestWindow.Extensibility</RootNamespace>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <SignAssembly>true</SignAssembly>
+    <PublicSign>true</PublicSign>
+    <AssemblyOriginatorKeyFile>msshared.pubkey</AssemblyOriginatorKeyFile>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\out\Refs\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.11.1" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

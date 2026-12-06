@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The kinds of files of a project of the Mac, as Visual Studio's Add Item and Solution Explorer know them. -->
+<ProjectSchemaDefinitions xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <ContentType Name="Swift" DisplayName="Swift source" ItemType="MacSource" />
+  <ContentType Name="ObjC" DisplayName="Objective-C source" ItemType="MacSource" />
+  <ContentType Name="ObjCpp" DisplayName="Objective-C++ source" ItemType="MacSource" />
+  <ContentType Name="CSource" DisplayName="C or C++ source" ItemType="MacSource" />
+  <ContentType Name="Header" DisplayName="Header" ItemType="MacSource" />
+  <ContentType Name="Metal" DisplayName="Metal shader" ItemType="MacSource" />
+  <ContentType Name="Text" DisplayName="Other file" ItemType="None" />
+
+  <ItemType Name="MacSource" DisplayName="Source (Xcode builds it)" />
+  <ItemType Name="None" DisplayName="Other (Xcode decides)" />
+
+  <FileExtension Name=".swift" ContentType="Swift" />
+  <FileExtension Name=".m" ContentType="ObjC" />
+  <FileExtension Name=".mm" ContentType="ObjCpp" />
+  <FileExtension Name=".c" ContentType="CSource" />
+  <FileExtension Name=".cc" ContentType="CSource" />
+  <FileExtension Name=".cpp" ContentType="CSource" />
+  <FileExtension Name=".cxx" ContentType="CSource" />
+  <FileExtension Name=".h" ContentType="Header" />
+  <FileExtension Name=".hh" ContentType="Header" />
+  <FileExtension Name=".hpp" ContentType="Header" />
+  <FileExtension Name=".metal" ContentType="Metal" />
+  <FileExtension Name=".s" ContentType="CSource" />
+</ProjectSchemaDefinitions>

@@ -1,0 +1,272 @@
+// vMac-M by SvenGDK
+// Copyright (C) 2026 SvenGDK
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace VMacM
+{
+    public enum VmState { Stopped, Running, Paused, Template, Archived }
+
+    /// <summary>A folder Windows shares with macOS.</summary>
+    public sealed class SharedFolder
+    {
+        /// <summary>The name macOS mounts it by, at /Volumes/NAME.</summary>
+        public string Name { get; set; }
+        public string Path { get; set; }
+        public bool ReadOnly { get; set; }
+    }
+
+    /// <summary>A drive of the PC the VM has whole, as an internal disk of the Mac.</summary>
+    public sealed class PhysicalDiskEntry
+    {
+        /// <summary>Windows' unique ID of the disk, which stays as its number changes.</summary>
+        public string UniqueId { get; set; }
+        public string Name { get; set; }
+        public long Size { get; set; }
+    }
+
+    /// <summary>A USB device the VM takes at each start, and as it is plugged in while the VM runs.</summary>
+    public sealed class UsbDeviceEntry
+    {
+        /// <summary>Windows' device instance ID</summary>
+        public string InstanceId { get; set; }
+        /// <summary>"2e8a:0003": finds a device without a serial number in another port</summary>
+        public string VidPid { get; set; }
+        public string Name { get; set; }
+    }
+
+    /// <summary>What vMac-M keeps of a VM, beside reims-ctl's vm.toml: vmac.json.</summary>
+    public sealed class VmSettings
+    {
+        public string DisplayName { get; set; }
+        public string Description { get; set; }
+        public string Group { get; set; }
+        /// <summary>icon.ico in the VM's folder, where it has one of its own</summary>
+        public bool CustomIcon { get; set; }
+        public bool ShareClipboard { get; set; } = true;
+        /// <summary>window, coherence or headless</summary>
+        public string StartupView { get; set; } = "window";
+        public bool RollbackMode { get; set; }
+        /// <summary>off, logon (when you sign in to Windows) or service (as Windows starts)</summary>
+        public string Autostart { get; set; } = "off";
+        public int StartupDelay { get; set; }
+        public List<SharedFolder> SharedFolders { get; set; } = new List<SharedFolder>();
+        public bool ShareDocker { get; set; }
+        public List<PhysicalDiskEntry> PhysicalDisks { get; set; } = new List<PhysicalDiskEntry>();
+        /// <summary>Readers whose cards macOS gets: a reader's name, or part of it</summary>
+        public List<string> SmartCardReaders { get; set; } = new List<string>();
+        public bool SmartCardExclusive { get; set; }
+        /// <summary>USB devices of the PC it takes from Windows while it runs</summary>
+        public List<UsbDeviceEntry> UsbDevices { get; set; } = new List<UsbDeviceEntry>();
+        public bool FileHistoryBackup { get; set; }
+        public string LastBackup { get; set; }
+        public string CreatedFrom { get; set; }
+        public string Created { get; set; }
+        /// <summary>The version of the guest tools vMac-M last put into macOS</summary>
+        public string ToolsVersion { get; set; }
+    }
+
+    /// <summary>A VM: its folder, reims-ctl's settings of it, and vMac-M's.</summary>
+    public sealed class Vm
+    {
+        public string Name { get; }
+        public string Dir { get; }
+        public bool IsTemplate { get; }
+        public VmSettings Settings { get; private set; }
+        public TomlDocument Config { get; private set; }
+
+        Vm(string dir, bool template)
+        {
+            Dir = dir;
+            Name = Path.GetFileName(dir);
+            IsTemplate = template;
+            Reload();
+        }
+
+        public void Reload()
+        {
+            Config = TomlDocument.Load(Path.Combine(Dir, "vm.toml"));
+            Settings = Json.Load<VmSettings>(SettingsFile);
+        }
+
+        public string SettingsFile => Path.Combine(Dir, "vmac.json");
+
+        public void Save() => Json.Save(SettingsFile, Settings);
+
+        public string DisplayName => !string.IsNullOrWhiteSpace(Settings.DisplayName) ? Settings.DisplayName :
+            string.Equals(Name, "macos", StringComparison.OrdinalIgnoreCase) ? "macOS" : Name;
+
+        public int Cpus => (int)(Config.GetInt("", "cpus") ?? 0);
+        public long MemoryMiB => Config.GetInt("", "memory_mib") ?? 0;
+        public string DiskFile => Path.Combine(Dir, Config.GetString("", "disk") ?? "disk.img");
+        public bool DiskIsQcow2 => string.Equals(Config.GetString("", "disk_format"), "qcow2", StringComparison.OrdinalIgnoreCase);
+        public string Mac => Config.GetString("network", "mac");
+        public int? SshPort => Config.GetInt("network", "ssh_port") is long p && p > 0 ? (int)p : (int?)null;
+        public int Displays => (int)(Config.GetInt("display", "displays") ?? 1);
+        public string Resolution => Config.GetString("display", "resolution");
+        public string IconFile => Settings.CustomIcon && File.Exists(Path.Combine(Dir, "icon.ico")) ? Path.Combine(Dir, "icon.ico") : null;
+
+        /// <summary>Whether Install.cmd finished, or vMac-M made the VM from another one.</summary>
+        public bool IsReady => File.Exists(Path.Combine(Dir, "ready.txt"));
+
+        public int? Pid
+        {
+            get
+            {
+                try
+                {
+                    string text = File.ReadAllText(Path.Combine(Dir, "qemu.pid")).Trim();
+                    if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid))
+                        return null;
+                    using (Process p = Process.GetProcessById(pid))
+                        return string.Equals(p.ProcessName, "qemu-system-aarch64", StringComparison.OrdinalIgnoreCase) && Native.ProcessRunning(pid) ? pid : (int?)null;
+                }
+                catch (IOException)
+                {
+                    return null;
+                }
+                catch (ArgumentException)
+                {
+                    return null; // no such process
+                }
+                catch (InvalidOperationException)
+                {
+                    return null;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return null;
+                }
+            }
+        }
+
+        public bool IsRunning => Pid != null;
+
+        public VmState State => IsTemplate ? VmState.Template : IsRunning ? VmState.Running : VmState.Stopped;
+
+        /// <summary>The path of one of the VM's sockets: in its folder, or where the path is short.</summary>
+        public string Socket(string kind)
+        {
+            string own = Path.Combine(Dir, kind + ".sock");
+            if (own.Length < 100)
+                return own;
+            string hash = Hash(Dir.ToLowerInvariant());
+            string run = Path.Combine(Paths.Data, "run", hash + "-" + kind + ".sock");
+            if (run.Length < 100)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(run));
+                return run;
+            }
+            string shortRun = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "vMac-M", "run",
+                hash + "-" + kind + ".sock");
+            Directory.CreateDirectory(Path.GetDirectoryName(shortRun));
+            return shortRun;
+        }
+
+        static string Hash(string s)
+        {
+            ulong h = 0xcbf29ce484222325;
+            foreach (byte b in Encoding.UTF8.GetBytes(s))
+                h = (h ^ b) * 0x100000001b3;
+            return h.ToString("x16");
+        }
+
+        /// <summary>The VMs, ready ones first by name.</summary>
+        public static List<Vm> All(bool includeUnready = false)
+        {
+            var list = new List<Vm>();
+            foreach (string dir in Folders(Paths.Vms))
+            {
+                try
+                {
+                    var vm = new Vm(dir, false);
+                    if (includeUnready || vm.IsReady)
+                        list.Add(vm);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is InvalidOperationException)
+                {
+                    Log.Warn($"{dir}: {e.Message}");
+                }
+            }
+            return list.OrderBy(v => v.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        public static List<Vm> Templates()
+        {
+            var list = new List<Vm>();
+            foreach (string dir in Folders(Paths.Templates))
+            {
+                try
+                {
+                    list.Add(new Vm(dir, true));
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
+                {
+                    Log.Warn($"{dir}: {e.Message}");
+                }
+            }
+            return list.OrderBy(v => v.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        static IEnumerable<string> Folders(string parent)
+        {
+            if (!Directory.Exists(parent))
+                yield break;
+            foreach (string dir in Directory.GetDirectories(parent))
+                if (File.Exists(Path.Combine(dir, "vm.toml")))
+                    yield return dir;
+        }
+
+        /// <summary>A VM or template by its name or what Windows shows of it; null where none.</summary>
+        public static Vm Find(string name, bool templates = false)
+        {
+            var all = templates ? Templates() : All(true);
+            return all.FirstOrDefault(v => string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase)) ??
+                   all.FirstOrDefault(v => string.Equals(v.DisplayName, name, StringComparison.CurrentCultureIgnoreCase));
+        }
+
+        public static Vm Get(string name)
+        {
+            Vm vm = Find(name);
+            if (vm != null)
+                return vm;
+            if (Find(name, true) is Vm template)
+                throw new VMacException($"{template.DisplayName} is a template, not a VM. \"vmacmctl clone {template.Name} --name NEW\" makes a VM of it.");
+            throw new VMacException($"There is no VM named {name}. \"vmacmctl list -a\" lists them.");
+        }
+
+        public static Vm Open(string dir) => new Vm(dir, string.Equals(Path.GetDirectoryName(Path.GetFullPath(dir)),
+            Path.GetFullPath(Paths.Templates), StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Whether the name suits a VM's folder: what Install.cmd takes.</summary>
+        public static bool ValidName(string name) =>
+            !string.IsNullOrEmpty(name) && name.Length <= 30 && name.All(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-');
+
+        /// <summary>A folder name for a new VM, from what a person calls it.</summary>
+        public static string NewName(string wanted)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in wanted ?? "")
+                sb.Append((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : '-');
+            string b = sb.ToString().Trim('-');
+            if (b.Length == 0)
+                b = "macos";
+            if (b.Length > 26)
+                b = b.Substring(0, 26).Trim('-');
+            string name = b;
+            for (int i = 2; Directory.Exists(Path.Combine(Paths.Vms, name)) || Directory.Exists(Path.Combine(Paths.Templates, name)) ||
+                            Directory.Exists(Path.Combine(Paths.Archives, name)); i++)
+                name = b + "-" + i;
+            return name;
+        }
+
+        public override string ToString() => DisplayName;
+    }
+}

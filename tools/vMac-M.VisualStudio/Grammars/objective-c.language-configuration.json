@@ -1,0 +1,37 @@
+{
+  "comments": {
+    "lineComment": "//",
+    "blockComment": [ "/*", "*/" ]
+  },
+  "brackets": [
+    [ "{", "}" ],
+    [ "[", "]" ],
+    [ "(", ")" ]
+  ],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"", "close": "\"", "notIn": [ "string", "comment" ] },
+    { "open": "'", "close": "'", "notIn": [ "string", "comment" ] },
+    { "open": "/*", "close": " */", "notIn": [ "string" ] }
+  ],
+  "surroundingPairs": [
+    [ "{", "}" ],
+    [ "[", "]" ],
+    [ "(", ")" ],
+    [ "\"", "\"" ],
+    [ "'", "'" ]
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*(?:#pragma\\s+mark\\b|#region\\b|@(?:interface|implementation|protocol)\\b)",
+      "end": "^\\s*(?:#endregion\\b|@end\\b)"
+    }
+  },
+  "indentationRules": {
+    "increaseIndentPattern": "^.*(\\{[^}\"']*|\\([^)\"']*|\\[[^\\]\"']*|^\\s*(case\\b.*|default):)\\s*$",
+    "decreaseIndentPattern": "^\\s*(\\}|\\)|\\]|case\\b|default\\b)"
+  },
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_]*|-?\\d+(?:\\.\\d+)?"
+}

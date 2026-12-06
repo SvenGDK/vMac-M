@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
+  <Metadata>
+    <Identity Id="vMac-M.VisualStudio.7B1C3A52-6F0E-4D7E-9A3B-2F9A8D4C1E01" Version="1.0.0" Language="en-US" Publisher="SvenGDK" />
+    <DisplayName>vMac-M</DisplayName>
+    <Description xml:space="preserve">Virtual Macs in Visual Studio: start, pause and manage vMac-M's macOS VMs, and build, test, run and debug Swift and Objective-C projects in them with Xcode, for macOS, the iOS Simulator and connected devices, with Xcode's code completion and refactorings.</Description>
+    <License>LICENSE.txt</License>
+    <Icon>Resources/vmac-m-90.png</Icon>
+    <PreviewImage>Resources/vmac-m-200.png</PreviewImage>
+    <Tags>swift; objective-c; xcode; macos; ios; vmac-m</Tags>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.14,19.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" d:Source="Manual" Version="[4.8,)" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%;PkgdefProjectOutputGroup|" />
+    <Asset Type="Microsoft.VisualStudio.VsPackage" d:Source="File" Path="VMacM.pkgdef" />
+    <Asset Type="Microsoft.VisualStudio.MefComponent" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%|" />
+    <Asset Type="Microsoft.VisualStudio.Assembly" d:Source="Project" d:ProjectName="%CurrentProject%" Path="|%CurrentProject%|" AssemblyName="|%CurrentProject%;AssemblyName|" />
+    <Asset Type="UnitTestExtension" d:Source="Project" d:ProjectName="VMacM.TestAdapter" Path="|VMacM.TestAdapter|" />
+    <Asset Type="Microsoft.VisualStudio.ProjectTemplate" d:Source="File" Path="ProjectTemplates" />
+    <Asset Type="Microsoft.VisualStudio.ItemTemplate" d:Source="File" Path="ItemTemplates" />
+  </Assets>
+</PackageManifest>

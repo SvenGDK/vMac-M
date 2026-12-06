@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!--
+  Builds, tests and cleans a project of the Mac (.macproj) in vMac-M's macOS, through vmacmctl: its
+  messages reach Visual Studio's Error List with the files of Windows they are about.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <!-- What Visual Studio's project system and vMac-M's extension recognize the project by -->
+    <ProjectCapability Include="VMacMMac" />
+    <ProjectCapability Include="ProjectConfigurationsDeclaredAsItems" />
+    <ProjectCapability Include="UseFileGlobs" />
+    <ProjectCapability Include="OpenProjectFile" />
+    <ProjectCapability Include="HandlesOwnReload" />
+    <ProjectCapability Include="ProjectPropertiesEditor" />
+    <!-- The project's files are its items, which Solution Explorer shows and the person adds to -->
+    <ProjectCapability Include="DeclaredSourceItems" />
+    <ProjectCapability Include="UserSourceItems" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\ProjectItemsSchema.xaml" />
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\General.xaml;$(VMacMMSBuildDir)Rules\Mac.xaml;$(VMacMMSBuildDir)Rules\Debugger_General.xaml;$(VMacMMSBuildDir)Rules\MacDebugger.xaml">
+      <Context>Project</Context>
+    </PropertyPageSchema>
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\General.BrowseObject.xaml">
+      <Context>BrowseObject</Context>
+    </PropertyPageSchema>
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\MacSource.xaml;$(VMacMMSBuildDir)Rules\None.xaml;$(VMacMMSBuildDir)Rules\Folder.xaml">
+      <Context>File;BrowseObject</Context>
+    </PropertyPageSchema>
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\General_File.xaml">
+      <Context>File</Context>
+    </PropertyPageSchema>
+    <PropertyPageSchema Include="$(VMacMMSBuildDir)Rules\Scc.xaml">
+      <Context>Invisible</Context>
+    </PropertyPageSchema>
+  </ItemGroup>
+
+  <!-- The project's files, as the folder has them: Xcode keeps its targets in step with the folder too -->
+  <ItemGroup Condition="'$(EnableDefaultMacItems)' != 'false'">
+    <MacSource Include="**\*.swift;**\*.m;**\*.mm;**\*.c;**\*.cc;**\*.cpp;**\*.cxx;**\*.h;**\*.hh;**\*.hpp;**\*.metal;**\*.s" Exclude="$(DefaultMacExcludes)" />
+    <None Include="**\*" Exclude="$(DefaultMacExcludes);@(MacSource)" />
+    <None Include="*.xcodeproj\project.pbxproj;*.xcodeproj\xcshareddata\xcschemes\*.xcscheme;*.xcworkspace\contents.xcworkspacedata" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <MacProjectFullPath>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(MacProject)'))</MacProjectFullPath>
+    <VMacMArguments>&quot;$(MacProjectFullPath)&quot; --configuration &quot;$(MacConfiguration)&quot; --destination &quot;$(MacDestination)&quot; --msbuild</VMacMArguments>
+    <VMacMArguments Condition="'$(MacScheme)' != ''">$(VMacMArguments) --scheme &quot;$(MacScheme)&quot;</VMacMArguments>
+    <VMacMArguments Condition="'$(MacVm)' != ''">$(VMacMArguments) --vm &quot;$(MacVm)&quot;</VMacMArguments>
+    <VMacMArguments Condition="'$(MacXcode)' != ''">$(VMacMArguments) --xcode &quot;$(MacXcode)&quot;</VMacMArguments>
+    <VMacMArguments Condition="'$(MacSyncRoot)' != ''">$(VMacMArguments) --sync-root &quot;$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(MacSyncRoot)'))&quot;</VMacMArguments>
+    <!-- Each pattern of MacSyncExclude as an argument of its own; vmacmctl skips empty ones -->
+    <VMacMArguments Condition="'$(MacSyncExclude)' != ''">$(VMacMArguments) --sync-exclude &quot;$(MacSyncExclude.Replace(';', '&quot; --sync-exclude &quot;'))&quot;</VMacMArguments>
+  </PropertyGroup>
+
+  <!--
+    Runs vmacmctl and passes on what it prints: lines of MSBuild's error and warning form become errors
+    and warnings of the Error List. The build fails where vmacmctl does, with no message of its own on top
+    of vmacmctl's; Visual Studio's Cancel stops vmacmctl, and with it the build in macOS.
+  -->
+  <UsingTask TaskName="VMacMRun" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <Task>
+      <Code Type="Class" Language="cs"><![CDATA[
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using System.Threading;
+using Microsoft.Build.Framework;
+using Microsoft.Build.Utilities;
+
+public sealed class VMacMRun : Task, ICancelableTask
+{
+    [Required]
+    public string Vmacmctl { get; set; }
+
+    [Required]
+    public string Arguments { get; set; }
+
+    public string WorkingDirectory { get; set; }
+
+    Process process;
+    volatile bool cancelled;
+
+    public void Cancel()
+    {
+        cancelled = true;
+        try
+        {
+            Process p = process;
+            if (p != null && !p.HasExited)
+                p.Kill();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    public override bool Execute()
+    {
+        var info = new ProcessStartInfo(Vmacmctl, Arguments)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
+            WorkingDirectory = string.IsNullOrEmpty(WorkingDirectory) ? Environment.CurrentDirectory : WorkingDirectory,
+        };
+        var lines = new BlockingCollection<string>();
+        int open = 2;
+        DataReceivedEventHandler take = (s, e) =>
+        {
+            if (e.Data != null)
+                lines.Add(e.Data);
+            else if (Interlocked.Decrement(ref open) == 0)
+                lines.CompleteAdding();
+        };
+        using (process = new Process { StartInfo = info })
+        {
+            process.OutputDataReceived += take;
+            process.ErrorDataReceived += take;
+            try
+            {
+                process.Start();
+            }
+            catch (System.ComponentModel.Win32Exception e)
+            {
+                Log.LogError("vMac-M's vmacmctl.exe did not start ({0}): {1}", Vmacmctl, e.Message);
+                return false;
+            }
+            process.StandardInput.Close();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            // The lines reach MSBuild's log from the task's own thread, in the order vmacmctl printed them.
+            foreach (string line in lines.GetConsumingEnumerable())
+                Log.LogMessageFromText(line, MessageImportance.High);
+            process.WaitForExit();
+            int code = process.ExitCode;
+            if (cancelled)
+                return false;
+            if (code != 0 && !Log.HasLoggedErrors)
+                Log.LogError("vmacmctl ended with exit code {0}: the lines above say why.", code);
+            return code == 0 && !Log.HasLoggedErrors;
+        }
+    }
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="VMacMCheck">
+    <Error Condition="'$(MacProject)' == ''" Text="The project names no Xcode project, workspace or Swift package: set MacProject in $(MSBuildProjectFile)." />
+    <Error Condition="!Exists('$(VMacMCtl)')" Text="vMac-M's vmacmctl.exe is not at $(VMacMCtl). Run Install.cmd -DeveloperTools of vMac-M again." />
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+  </Target>
+
+  <!-- vmacmctl prints the tools' messages as MSBuild reads them, and an error of its own for a failure that printed none. -->
+  <Target Name="Build" DependsOnTargets="VMacMCheck">
+    <VMacMRun Vmacmctl="$(VMacMCtl)" Arguments="xcode-build $(VMacMArguments) --log &quot;$(IntermediateOutputPath)build.log&quot;"
+              WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+  <Target Name="Clean" DependsOnTargets="VMacMCheck">
+    <VMacMRun Vmacmctl="$(VMacMCtl)" Arguments="xcode-clean $(VMacMArguments)" WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+  <Target Name="Rebuild" DependsOnTargets="Clean;Build" />
+
+  <!--
+    Test Explorer's container of the project's tests: what this build used, which vMac-M's test
+    adapter reads to list and run the tests in macOS. Each build writes it again, so Test Explorer
+    lists the tests anew.
+  -->
+  <PropertyGroup>
+    <VMacMTestContainer>$(IntermediateOutputPath)$(MSBuildProjectName).mactests</VMacMTestContainer>
+  </PropertyGroup>
+
+  <Target Name="VMacMWriteTestContainer" AfterTargets="Build" Condition="'$(MacProject)' != ''">
+    <PropertyGroup>
+      <_VMacMSyncRootFull Condition="'$(MacSyncRoot)' != ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(MacSyncRoot)'))</_VMacMSyncRootFull>
+      <_VMacMTestJson>{"name":"$(MSBuildProjectName.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"project":"$(MacProjectFullPath.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"projectFile":"$(MSBuildProjectFullPath.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"scheme":"$(MacScheme.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"configuration":"$(MacConfiguration.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"destination":"$(MacDestination.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"vm":"$(MacVm.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"xcode":"$(MacXcode.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"syncRoot":"$(_VMacMSyncRootFull.Replace('\','\\').Replace('"','\"'))",</_VMacMTestJson>
+      <_VMacMTestJson>$(_VMacMTestJson)"syncExclude":"$(MacSyncExclude.Replace('\','\\').Replace('"','\"'))"}</_VMacMTestJson>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(VMacMTestContainer)" Lines="$([MSBuild]::Escape('$(_VMacMTestJson)'))" Overwrite="true" Encoding="UTF-8" />
+  </Target>
+
+  <!-- msbuild -t:Test: the tests, with each one's result in obj\CONFIGURATION\tests.json -->
+  <Target Name="Test" DependsOnTargets="VMacMCheck">
+    <VMacMRun Vmacmctl="$(VMacMCtl)"
+              Arguments="xcode-test $(VMacMArguments) --results &quot;$(IntermediateOutputPath)tests.json&quot; --log &quot;$(IntermediateOutputPath)test.log&quot;"
+              WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+  <!-- What other projects and Visual Studio's design-time builds ask of any project -->
+  <Target Name="GetTargetPath" Returns="$(MacProjectFullPath)" />
+  <Target Name="GetCopyToOutputDirectoryItems" />
+  <Target Name="CompileDesignTime" />
+</Project>

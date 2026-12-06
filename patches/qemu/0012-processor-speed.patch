@@ -1,0 +1,1001 @@
+More of the processor's work at the PC's speed.
+
+- macOS checks the code signature of every page of a program it starts, with the processor's SHA-256
+  instructions. They now run on the PC's own SHA instructions, as do SHA-1's: hashing runs several
+  times faster, and programs start sooner.
+- The timers macOS sets at nearly every switch between programs no longer wait for QEMU's global
+  lock: a vCPU takes it only where the timer's interrupt has to change.
+- Checks of system registers find the register directly instead of in a table.
+- The maximum and minimum of vectors of numbers run on the PC's vector unit, where softfloat would
+  come to the same result.
+- "info jit" counts the indirect jumps that generated code leaves to QEMU, and why.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 2458afd..2ff3365 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -390,19 +390,37 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+  * would take as long as all the rest, as the processor's cache rarely has it.
+  * Where it is no longer valid, its code leaves for the main loop.
+  */
++static inline void tb_lookup_stat(CPUState *cpu, CPUTLBStat stat)
++{
++    size_t *n = &cpu->neg.tlb.c.stat[stat];
++
++    qatomic_set(n, *n + 1);
++}
++
+ static inline const void *tb_lookup_again(CPUState *cpu, TCGTBCPUState s)
+ {
+ #ifndef CONFIG_USER_ONLY
+     unsigned int i = tb_jmp_cache_hash_func(s.pc);
+     const CPUJumpCacheEntry *e = &cpu->tb_jmp_cache->array[i];
+-    uint32_t context = TB_JMP_CONTEXT(qatomic_read(&e->tag));
+-
++    uint32_t tag = qatomic_read(&e->tag);
++    uint32_t context = TB_JMP_CONTEXT(tag);
++
++    if (e->pc != s.pc) {
++        tb_lookup_stat(cpu, TLB_STAT_JMP_OTHER_PC);
++    } else if (context == 0) {
++        tb_lookup_stat(cpu, TLB_STAT_JMP_NO_STATE);
++    } else if (TB_JMP_GEN(tag) != cpu->neg.jmp_gen[s.pc >> 63]) {
++        tb_lookup_stat(cpu, TLB_STAT_JMP_OLD);
++    } else {
++        tb_lookup_stat(cpu, TLB_STAT_JMP_CURRENT);
++    }
+     if (context != 0 && e->pc == s.pc &&
+         context == tb_context(s.flags, s.cs_base, s.cflags, s.pc >> 63)) {
+         tb_page_addr_t phys_pc = get_page_addr_code(cpu_env(cpu), s.pc);
+ 
+         if (phys_pc != -1 &&
+             phys_pc >> TARGET_PAGE_BITS == cpu->tb_jmp_cache->page[i]) {
++            tb_lookup_stat(cpu, TLB_STAT_JMP_AGAIN);
+             tb_jmp_cache_set(cpu, s.pc, e->code, context);
+             return tcg_code_at(e->code);
+         }
+@@ -450,6 +468,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+      * The next TB, if we chain to it, will clear the flag again.
+      */
+     cpu->neg.can_do_io = true;
++    tb_lookup_stat(cpu, TLB_STAT_JMP_SLOW);
+ 
+     TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+     s.cflags = curr_cflags(cpu);
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index 1eaca68..ed5409c 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -176,6 +176,13 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_CODE_PAGE] = "  page",
+             [TLB_STAT_CODE_LOOKUP] = "code lookups",
+             [TLB_STAT_FILL] = "page table walks",
++            [TLB_STAT_JMP_SLOW] = "indirect, slow",
++            [TLB_STAT_JMP_OTHER_PC] = "  other PC",
++            [TLB_STAT_JMP_NO_STATE] = "  no state",
++            [TLB_STAT_JMP_OLD] = "  older",
++            [TLB_STAT_JMP_CURRENT] = "  current",
++            [TLB_STAT_JMP_AGAIN] = "  found again",
++            [TLB_STAT_JMP_UNNUMBERED] = "  untranslated",
+         };
+         size_t n = 0;
+ 
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index da4869d..53cf548 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -51,6 +51,11 @@ void translator_lookup_and_goto_ptr(DisasContextBase *db, TCGv_i64 pc,
+     TCGv_i64 t;
+ 
+     if (context == 0) {
++        if (current_cpu) {
++            size_t *n = &current_cpu->neg.tlb.c.stat[TLB_STAT_JMP_UNNUMBERED];
++
++            qatomic_set(n, *n + 1);
++        }
+         tcg_gen_lookup_and_goto_ptr();
+         return;
+     }
+diff --git a/host/include/generic/host/crypto/sha.h b/host/include/generic/host/crypto/sha.h
+new file mode 100644
+index 0000000..fc1cbf7
+--- /dev/null
++++ b/host/include/generic/host/crypto/sha.h
+@@ -0,0 +1,30 @@
++/*
++ * No host specific SHA acceleration.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef GENERIC_HOST_CRYPTO_SHA_H
++#define GENERIC_HOST_CRYPTO_SHA_H
++
++#define HAVE_SHA_ACCEL  false
++#define ATTR_SHA_ACCEL
++
++void sha256h_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha256h2_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha256su0_accel(void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha256su1_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha1c_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha1p_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++void sha1m_accel(void *, const void *, const void *)
++    QEMU_ERROR("unsupported accel");
++
++#endif /* GENERIC_HOST_CRYPTO_SHA_H */
+diff --git a/host/include/x86_64/host/cpuinfo.h b/host/include/x86_64/host/cpuinfo.h
+index f2e1a4e..6d18d11 100644
+--- a/host/include/x86_64/host/cpuinfo.h
++++ b/host/include/x86_64/host/cpuinfo.h
+@@ -29,6 +29,7 @@
+ #define CPUINFO_PCLMUL          (1u << 19)
+ #define CPUINFO_GFNI            (1u << 20)
+ #define CPUINFO_FMA             (1u << 21)
++#define CPUINFO_SHA             (1u << 22)
+ 
+ /* Initialized with a constructor. */
+ extern unsigned cpuinfo;
+diff --git a/host/include/x86_64/host/crypto/sha.h b/host/include/x86_64/host/crypto/sha.h
+new file mode 100644
+index 0000000..368a861
+--- /dev/null
++++ b/host/include/x86_64/host/crypto/sha.h
+@@ -0,0 +1,120 @@
++/*
++ * x86 specific SHA acceleration, for Arm's SHA-1 and SHA-256 instructions.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef X86_HOST_CRYPTO_SHA_H
++#define X86_HOST_CRYPTO_SHA_H
++
++#include "host/cpuinfo.h"
++#include <immintrin.h>
++
++#if defined(__SHA__) && defined(__SSE4_1__)
++# define HAVE_SHA_ACCEL  true
++# define ATTR_SHA_ACCEL
++#else
++# define HAVE_SHA_ACCEL  likely(cpuinfo & CPUINFO_SHA)
++# define ATTR_SHA_ACCEL  __attribute__((target("sha,sse4.1")))
++#endif
++
++/*
++ * Each operand is a vector register of the guest: four 32-bit words, word 0
++ * first in memory, as a little-endian host keeps them.  Intel's instructions
++ * take a state's words the other way round, its first word in the top lane.
++ */
++
++/*
++ * Four rounds of SHA-256 from the state {a, b, c, d} and {e, f, g, h}, with
++ * @wk the message words with the round constants added: the new state.
++ */
++static inline void ATTR_SHA_ACCEL
++sha256_rounds4_accel(__m128i *abcd, __m128i *efgh, __m128i wk)
++{
++    __m128i x = _mm_shuffle_epi32(*abcd, 0x1b);       /* d c b a */
++    __m128i y = _mm_shuffle_epi32(*efgh, 0x1b);       /* h g f e */
++    __m128i abef = _mm_unpackhi_epi64(y, x);          /* f e b a */
++    __m128i cdgh = _mm_unpacklo_epi64(y, x);          /* h g d c */
++    __m128i s2 = _mm_sha256rnds2_epu32(cdgh, abef, wk);
++    __m128i s4 = _mm_sha256rnds2_epu32(abef, s2, _mm_unpackhi_epi64(wk, wk));
++    __m128i r2 = _mm_shuffle_epi32(s2, 0x1b);         /* a2 b2 e2 f2 */
++    __m128i r4 = _mm_shuffle_epi32(s4, 0x1b);         /* a4 b4 e4 f4 */
++
++    /* After four rounds c and d are a and b of two rounds before, g and h e and f. */
++    *abcd = _mm_unpacklo_epi64(r4, r2);
++    *efgh = _mm_unpackhi_epi64(r4, r2);
++}
++
++/* SHA256H: @d holds {a, b, c, d}, @n {e, f, g, h}; @d gets the new {a, b, c, d}. */
++static inline void ATTR_SHA_ACCEL
++sha256h_accel(void *d, const void *n, const void *m)
++{
++    __m128i abcd = _mm_loadu_si128(d);
++    __m128i efgh = _mm_loadu_si128(n);
++
++    sha256_rounds4_accel(&abcd, &efgh, _mm_loadu_si128(m));
++    _mm_storeu_si128(d, abcd);
++}
++
++/* SHA256H2: @d holds {e, f, g, h}, @n {a, b, c, d}; @d gets the new {e, f, g, h}. */
++static inline void ATTR_SHA_ACCEL
++sha256h2_accel(void *d, const void *n, const void *m)
++{
++    __m128i abcd = _mm_loadu_si128(n);
++    __m128i efgh = _mm_loadu_si128(d);
++
++    sha256_rounds4_accel(&abcd, &efgh, _mm_loadu_si128(m));
++    _mm_storeu_si128(d, efgh);
++}
++
++/* SHA256SU0: Arm's and Intel's first step of the message schedule are the same. */
++static inline void ATTR_SHA_ACCEL
++sha256su0_accel(void *d, const void *m)
++{
++    _mm_storeu_si128(d, _mm_sha256msg1_epu32(_mm_loadu_si128(d),
++                                             _mm_loadu_si128(m)));
++}
++
++/*
++ * SHA256SU1: Arm's second step adds the words seven back, {n1, n2, n3, m0},
++ * which Intel's leaves to the program.
++ */
++static inline void ATTR_SHA_ACCEL
++sha256su1_accel(void *d, const void *n, const void *m)
++{
++    __m128i vm = _mm_loadu_si128(m);
++    __m128i w7 = _mm_alignr_epi8(vm, _mm_loadu_si128(n), 4);
++    __m128i t = _mm_add_epi32(_mm_loadu_si128(d), w7);
++
++    _mm_storeu_si128(d, _mm_sha256msg2_epu32(t, vm));
++}
++
++/*
++ * Four rounds of SHA-1 with the function of @fn, Intel's: 0 choose, 1 parity,
++ * 2 majority.  @d holds {a, b, c, d}, word 0 of @n e, and @m the message words
++ * with Arm's round constants added.  Intel's instruction adds the constant of
++ * its function itself, so it is taken off first: the sums are modulo 2^32.
++ */
++#define SHA1_ROUNDS4_ACCEL(NAME, FN, K)                                     \
++static inline void ATTR_SHA_ACCEL                                           \
++NAME(void *d, const void *n, const void *m)                                 \
++{                                                                           \
++    __m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128(d), 0x1b);             \
++    __m128i w = _mm_sub_epi32(_mm_loadu_si128(m), _mm_set1_epi32(K));       \
++    __m128i e = _mm_cvtsi32_si128(*(const uint32_t *)n);                    \
++                                                                            \
++    /* Word 0 of the message, with e, in the top lane. */                   \
++    w = _mm_add_epi32(_mm_shuffle_epi32(w, 0x1b), _mm_slli_si128(e, 12));   \
++    abcd = _mm_sha1rnds4_epu32(abcd, w, FN);                                \
++    _mm_storeu_si128(d, _mm_shuffle_epi32(abcd, 0x1b));                     \
++}
++
++SHA1_ROUNDS4_ACCEL(sha1c_accel, 0, 0x5a827999)
++SHA1_ROUNDS4_ACCEL(sha1p_accel, 1, 0x6ed9eba1)
++SHA1_ROUNDS4_ACCEL(sha1m_accel, 2, (int)0x8f1bbcdc)
++
++#undef SHA1_ROUNDS4_ACCEL
++
++#endif /* X86_HOST_CRYPTO_SHA_H */
+diff --git a/host/include/x86_64/host/fpu/vec-accel.h b/host/include/x86_64/host/fpu/vec-accel.h
+index 2a353b0..9cdfaba 100644
+--- a/host/include/x86_64/host/fpu/vec-accel.h
++++ b/host/include/x86_64/host/fpu/vec-accel.h
+@@ -62,7 +62,7 @@ float32x4_accel(VecFPOp op, float32 *d, const float32 *a,
+ {
+     const __m128 abs = _mm_castsi128_ps(_mm_set1_epi32(INT32_MAX));
+     const __m128 min = _mm_set1_ps(FLT_MIN);
+-    __m128 x, y, r, odd;
++    __m128 x, y, r, odd, special = _mm_setzero_ps();
+     uint32_t csr;
+ 
+     if (!vec_fp_accel_start(s)) {
+@@ -89,11 +89,27 @@ float32x4_accel(VecFPOp op, float32 *d, const float32 *a,
+         r = _mm_loadu_ps((const float *)c);
+         VEC_FP_INSN("vfnmadd231ps", "+x");
+         break;
++    case VEC_FP_MAX:
++        VEC_FP_INSN("vmaxps", "=x");
++        break;
++    case VEC_FP_MIN:
++        VEC_FP_INSN("vminps", "=x");
++        break;
+     default:
+         g_assert_not_reached();
+     }
++    if (op == VEC_FP_MAX || op == VEC_FP_MIN) {
++        /*
++         * The host answers its second operand for a NaN, and for two zeros,
++         * whose signs the guest weighs: softfloat's.
++         */
++        special = _mm_or_ps(_mm_cmpunord_ps(x, y),
++                            _mm_and_ps(_mm_cmpeq_ps(x, _mm_setzero_ps()),
++                                       _mm_cmpeq_ps(y, _mm_setzero_ps())));
++    }
+     odd = _mm_and_ps(r, abs);
+     odd = _mm_or_ps(_mm_cmpunord_ps(r, r), _mm_cmpeq_ps(odd, min));
++    odd = _mm_or_ps(odd, special);
+     if (!vec_fp_accel_end(s, csr, _mm_movemask_ps(odd))) {
+         return false;
+     }
+@@ -108,7 +124,7 @@ float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
+ {
+     const __m128d abs = _mm_castsi128_pd(_mm_set1_epi64x(INT64_MAX));
+     const __m128d min = _mm_set1_pd(DBL_MIN);
+-    __m128d x, y, r, odd;
++    __m128d x, y, r, odd, special = _mm_setzero_pd();
+     uint32_t csr;
+ 
+     if (!vec_fp_accel_start(s)) {
+@@ -135,11 +151,24 @@ float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
+         r = _mm_loadu_pd((const double *)c);
+         VEC_FP_INSN("vfnmadd231pd", "+x");
+         break;
++    case VEC_FP_MAX:
++        VEC_FP_INSN("vmaxpd", "=x");
++        break;
++    case VEC_FP_MIN:
++        VEC_FP_INSN("vminpd", "=x");
++        break;
+     default:
+         g_assert_not_reached();
+     }
++    if (op == VEC_FP_MAX || op == VEC_FP_MIN) {
++        /* As float32x4_accel()'s. */
++        special = _mm_or_pd(_mm_cmpunord_pd(x, y),
++                            _mm_and_pd(_mm_cmpeq_pd(x, _mm_setzero_pd()),
++                                       _mm_cmpeq_pd(y, _mm_setzero_pd())));
++    }
+     odd = _mm_and_pd(r, abs);
+     odd = _mm_or_pd(_mm_cmpunord_pd(r, r), _mm_cmpeq_pd(odd, min));
++    odd = _mm_or_pd(odd, special);
+     if (!vec_fp_accel_end(s, csr, _mm_movemask_pd(odd))) {
+         return false;
+     }
+diff --git a/include/fpu/vec-accel.h b/include/fpu/vec-accel.h
+index 857381b..3f01f41 100644
+--- a/include/fpu/vec-accel.h
++++ b/include/fpu/vec-accel.h
+@@ -17,6 +17,8 @@ typedef enum {
+     VEC_FP_MUL,         /* a * b */
+     VEC_FP_MULADD,      /* c + a * b, rounded once */
+     VEC_FP_MULSUB,      /* c - a * b, rounded once */
++    VEC_FP_MAX,         /* the larger of a and b, neither a NaN nor both zeros */
++    VEC_FP_MIN,         /* the smaller of a and b, the same */
+ } VecFPOp;
+ 
+ /*
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index e8da78f..0411cbc 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -356,6 +356,13 @@ typedef enum CPUTLBStat {
+     TLB_STAT_CODE_PAGE,     /* it forgot a page */
+     TLB_STAT_CODE_LOOKUP,   /* lookups in the hash table of all TBs */
+     TLB_STAT_FILL,          /* page table walks */
++    TLB_STAT_JMP_SLOW,      /* indirect jumps that generated code left to QEMU */
++    TLB_STAT_JMP_OTHER_PC,  /* whose entry was another PC's, or none */
++    TLB_STAT_JMP_NO_STATE,  /* whose entry had no number for its state */
++    TLB_STAT_JMP_OLD,       /* whose entry was of an older generation */
++    TLB_STAT_JMP_CURRENT,   /* whose entry was current, for another state */
++    TLB_STAT_JMP_AGAIN,     /* whose entry QEMU found still right */
++    TLB_STAT_JMP_UNNUMBERED, /* translated without the inline lookup */
+     TLB_STAT_MAX,
+ } CPUTLBStat;
+ 
+diff --git a/include/qemu/cpuid.h b/include/qemu/cpuid.h
+index a5be39e..179bdde 100644
+--- a/include/qemu/cpuid.h
++++ b/include/qemu/cpuid.h
+@@ -51,6 +51,9 @@
+ #ifndef bit_AVX2
+ #define bit_AVX2        (1 << 5)
+ #endif
++#ifndef bit_SHA
++#define bit_SHA         (1 << 29)
++#endif
+ #ifndef bit_BMI2
+ #define bit_BMI2        (1 << 8)
+ #endif
+diff --git a/target/arm/cpregs.h b/target/arm/cpregs.h
+index 31bfe3c..b87a0ed 100644
+--- a/target/arm/cpregs.h
++++ b/target/arm/cpregs.h
+@@ -159,6 +159,11 @@ enum {
+      * BQL but with icount.
+      */
+     ARM_CP_LOCKLESS_READ         = 1 << 24,
++    /*
++     * Flag: writing this I/O register needs no BQL but with icount: its
++     * writefn takes the BQL itself where it needs it (the generic timers').
++     */
++    ARM_CP_LOCKLESS_WRITE        = 1 << 25,
+ };
+ 
+ /*
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 2a25202..9d49f47 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -344,6 +344,13 @@ static void arm_cpu_reset_hold(Object *obj, ResetType type)
+ 
+     memset(env, 0, offsetof(CPUARMState, end_reset_fields));
+ 
++#ifndef CONFIG_USER_ONLY
++    /* A reset of the interrupt controller may have forgotten them. */
++    for (int i = 0; i < NUM_GTIMERS; i++) {
++        cpu->gt_level[i] = -1;
++    }
++#endif
++
+     g_hash_table_foreach(cpu->cp_regs, cp_reg_reset, cpu);
+     g_hash_table_foreach(cpu->cp_regs, cp_reg_check_reset, cpu);
+ 
+@@ -1985,6 +1992,10 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+         int scale = SCALE_NS;
+ 
+         gt_set_fraction(cpu);
++        qemu_mutex_init(&cpu->gt_lock);
++        for (int i = 0; i < NUM_GTIMERS; i++) {
++            cpu->gt_level[i] = -1;
++        }
+         cpu->gt_timer[GTIMER_PHYS] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+                                                arm_gt_ptimer_cb, cpu);
+         cpu->gt_timer[GTIMER_VIRT] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 730aa23..b6f0988 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -1005,6 +1005,13 @@ struct ArchCPU {
+ 
+     /* GPIO outputs for generic timer */
+     qemu_irq gt_timer_outputs[NUM_GTIMERS];
++    /*
++     * The generic timers' state against their QEMUTimers' callbacks, for the
++     * vCPU's writes of their registers without the BQL (ARM_CP_LOCKLESS_WRITE),
++     * and the level each output was last set to, or -1 where it is not known.
++     */
++    QemuMutex gt_lock;
++    int gt_level[NUM_GTIMERS];
+     /* GPIO output for GICv3 maintenance interrupt signal */
+     qemu_irq gicv3_maintenance_interrupt;
+     /* GPIO output for the PMU interrupt */
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 7db9ec1..d10fd92 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -1538,7 +1538,8 @@ static void gt_update_gicv5_ppi(CPUARMState *env, int timeridx, bool level)
+     gicv5_update_ppi_state(env, timeridx_to_ppi[timeridx], level);
+ }
+ 
+-static void gt_update_irq(ARMCPU *cpu, int timeridx)
++/* The level the timer's output has to have. */
++static int gt_irq_state(ARMCPU *cpu, int timeridx)
+ {
+     CPUARMState *env = &cpu->env;
+     uint64_t cnthctl = env->cp15.cnthctl_el2;
+@@ -1555,6 +1556,14 @@ static void gt_update_irq(ARMCPU *cpu, int timeridx)
+          (timeridx == GTIMER_PHYS && (cnthctl & R_CNTHCTL_CNTPMASK_MASK)))) {
+         irqstate = 0;
+     }
++    return irqstate;
++}
++
++/* Called with the BQL held. */
++static void gt_update_irq(ARMCPU *cpu, int timeridx)
++{
++    CPUARMState *env = &cpu->env;
++    int irqstate = gt_irq_state(cpu, timeridx);
+ 
+     /*
+      * We update both the GICv5 PPI and the external-GIC irq line
+@@ -1562,6 +1571,7 @@ static void gt_update_irq(ARMCPU *cpu, int timeridx)
+      */
+     gt_update_gicv5_ppi(env, timeridx, irqstate);
+     qemu_set_irq(cpu->gt_timer_outputs[timeridx], irqstate);
++    qatomic_set(&cpu->gt_level[timeridx], irqstate);
+     trace_arm_gt_update_irq(timeridx, irqstate);
+ }
+ 
+@@ -1663,7 +1673,8 @@ uint64_t gt_direct_access_timer_offset(CPUARMState *env, int timeridx)
+     }
+ }
+ 
+-static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
++/* ISTATUS, and when the QEMUTimer goes off: all of the timer but its output. */
++static void gt_recalc_timer_state(ARMCPU *cpu, int timeridx)
+ {
+     ARMGenericTimer *gt = &cpu->env.cp15.c14_timer[timeridx];
+ 
+@@ -1719,9 +1730,52 @@ static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
+         timer_del(cpu->gt_timer[timeridx]);
+         trace_arm_gt_recalc_disabled(timeridx);
+     }
++}
++
++/* Called with the BQL held. */
++static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
++{
++    gt_recalc_timer_state(cpu, timeridx);
+     gt_update_irq(cpu, timeridx);
+ }
+ 
++/*
++ * A vCPU writes its timers' registers without the BQL (ARM_CP_LOCKLESS_WRITE),
++ * and changes their state under gt_lock, which keeps the QEMUTimers' callbacks
++ * out (they hold the BQL, and take gt_lock).  Writes from elsewhere hold the
++ * BQL, as the callbacks do, and need no gt_lock.
++ */
++static bool gt_write_begin(ARMCPU *cpu)
++{
++    if (bql_locked()) {
++        return false;
++    }
++    qemu_mutex_lock(&cpu->gt_lock);
++    return true;
++}
++
++/*
++ * Ends gt_write_begin() where it took gt_lock: brings the output in line with
++ * the timer's state.  Mostly the output keeps its level, and the BQL, which
++ * qemu_set_irq() needs, is not taken.
++ */
++static void gt_write_end(ARMCPU *cpu, int timeridx)
++{
++    bool same = gt_irq_state(cpu, timeridx) ==
++                qatomic_read(&cpu->gt_level[timeridx]);
++
++    qemu_mutex_unlock(&cpu->gt_lock);
++    if (!same) {
++        /*
++         * A callback may have run since, and set the output: this sets it
++         * from the state as it is now, which nothing else changes meanwhile.
++         */
++        tlb_bql_lock(CPU(cpu));
++        gt_update_irq(cpu, timeridx);
++        bql_unlock();
++    }
++}
++
+ static void gt_timer_reset(CPUARMState *env, const ARMCPRegInfo *ri,
+                            int timeridx)
+ {
+@@ -1746,9 +1800,17 @@ static void gt_cval_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                           int timeridx,
+                           uint64_t value)
+ {
++    ARMCPU *cpu = env_archcpu(env);
++
+     trace_arm_gt_cval_write(timeridx, value);
++    if (gt_write_begin(cpu)) {
++        env->cp15.c14_timer[timeridx].cval = value;
++        gt_recalc_timer_state(cpu, timeridx);
++        gt_write_end(cpu, timeridx);
++        return;
++    }
+     env->cp15.c14_timer[timeridx].cval = value;
+-    gt_recalc_timer(env_archcpu(env), timeridx);
++    gt_recalc_timer(cpu, timeridx);
+ }
+ 
+ static uint64_t do_tval_read(CPUARMState *env, int timeridx, uint64_t offset)
+@@ -1768,10 +1830,18 @@ static uint64_t gt_tval_read(CPUARMState *env, const ARMCPRegInfo *ri,
+ static void do_tval_write(CPUARMState *env, int timeridx, uint64_t value,
+                           uint64_t offset)
+ {
++    ARMCPU *cpu = env_archcpu(env);
++    bool lockless = gt_write_begin(cpu);
++
+     trace_arm_gt_tval_write(timeridx, value);
+     env->cp15.c14_timer[timeridx].cval = gt_get_countervalue(env) - offset +
+                                          sextract64(value, 0, 32);
+-    gt_recalc_timer(env_archcpu(env), timeridx);
++    if (lockless) {
++        gt_recalc_timer_state(cpu, timeridx);
++        gt_write_end(cpu, timeridx);
++    } else {
++        gt_recalc_timer(cpu, timeridx);
++    }
+ }
+ 
+ static void gt_tval_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -1788,10 +1858,20 @@ static void gt_ctl_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                          uint64_t value)
+ {
+     ARMCPU *cpu = env_archcpu(env);
++    bool lockless = gt_write_begin(cpu);
+     uint32_t oldval = env->cp15.c14_timer[timeridx].ctl;
+ 
+     trace_arm_gt_ctl_write(timeridx, value);
+     env->cp15.c14_timer[timeridx].ctl = deposit64(oldval, 0, 2, value);
++    if (lockless) {
++        if ((oldval ^ value) & 1) {
++            gt_recalc_timer_state(cpu, timeridx);
++        } else if ((oldval ^ value) & 2) {
++            trace_arm_gt_imask_toggle(timeridx);
++        }
++        gt_write_end(cpu, timeridx);
++        return;
++    }
+     if ((oldval ^ value) & 1) {
+         /* Enable toggled */
+         gt_recalc_timer(cpu, timeridx);
+@@ -2178,49 +2258,63 @@ void arm_gt_ptimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_PHYS);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_vtimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_VIRT);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_htimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_HYP);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_stimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_SEC);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_sel2timer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_S_EL2_PHYS);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_sel2vtimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_S_EL2_VIRT);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ void arm_gt_hvtimer_cb(void *opaque)
+ {
+     ARMCPU *cpu = opaque;
+ 
++    qemu_mutex_lock(&cpu->gt_lock);
+     gt_recalc_timer(cpu, GTIMER_HYPVIRT);
++    qemu_mutex_unlock(&cpu->gt_lock);
+ }
+ 
+ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+@@ -2270,7 +2364,8 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTP_CTL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 2, .opc2 = 1,
+-      .type = ARM_CP_IO, .access = PL0_RW,
++      .type = ARM_CP_IO | ARM_CP_LOCKLESS_READ | ARM_CP_LOCKLESS_WRITE,
++      .access = PL0_RW,
+       .accessfn = gt_ptimer_access,
+       .nv2_redirect_offset = 0x180 | NV2_REDIR_NV1,
+       .fieldoffset = offsetof(CPUARMState, cp15.c14_timer[GTIMER_PHYS].ctl),
+@@ -2288,7 +2383,8 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTV_CTL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 3, .opc2 = 1,
+-      .type = ARM_CP_IO, .access = PL0_RW,
++      .type = ARM_CP_IO | ARM_CP_LOCKLESS_READ | ARM_CP_LOCKLESS_WRITE,
++      .access = PL0_RW,
+       .accessfn = gt_vtimer_access,
+       .nv2_redirect_offset = 0x170 | NV2_REDIR_NV1,
+       .fieldoffset = offsetof(CPUARMState, cp15.c14_timer[GTIMER_VIRT].ctl),
+@@ -2312,7 +2408,9 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTP_TVAL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 2, .opc2 = 0,
+-      .type = ARM_CP_NO_RAW | ARM_CP_IO, .access = PL0_RW,
++      .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ |
++              ARM_CP_LOCKLESS_WRITE,
++      .access = PL0_RW,
+       .accessfn = gt_ptimer_access, .resetfn = gt_phys_timer_reset,
+       .readfn = gt_phys_redir_tval_read, .writefn = gt_phys_redir_tval_write,
+     },
+@@ -2323,7 +2421,9 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTV_TVAL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 3, .opc2 = 0,
+-      .type = ARM_CP_NO_RAW | ARM_CP_IO, .access = PL0_RW,
++      .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ |
++              ARM_CP_LOCKLESS_WRITE,
++      .access = PL0_RW,
+       .accessfn = gt_vtimer_access, .resetfn = gt_virt_timer_reset,
+       .readfn = gt_virt_redir_tval_read, .writefn = gt_virt_redir_tval_write,
+     },
+@@ -2369,7 +2469,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     { .name = "CNTP_CVAL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 2, .opc2 = 2,
+       .access = PL0_RW,
+-      .type = ARM_CP_IO,
++      .type = ARM_CP_IO | ARM_CP_LOCKLESS_READ | ARM_CP_LOCKLESS_WRITE,
+       .nv2_redirect_offset = 0x178 | NV2_REDIR_NV1,
+       .fieldoffset = offsetof(CPUARMState, cp15.c14_timer[GTIMER_PHYS].cval),
+       .resetvalue = 0, .accessfn = gt_ptimer_access,
+@@ -2387,7 +2487,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     { .name = "CNTV_CVAL_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 3, .opc2 = 2,
+       .access = PL0_RW,
+-      .type = ARM_CP_IO,
++      .type = ARM_CP_IO | ARM_CP_LOCKLESS_READ | ARM_CP_LOCKLESS_WRITE,
+       .nv2_redirect_offset = 0x168 | NV2_REDIR_NV1,
+       .fieldoffset = offsetof(CPUARMState, cp15.c14_timer[GTIMER_VIRT].cval),
+       .resetvalue = 0, .accessfn = gt_vtimer_access,
+diff --git a/target/arm/machine.c b/target/arm/machine.c
+index c3aef3f..1df37ca 100644
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -1160,6 +1160,11 @@ static int cpu_post_load(void *opaque, int version_id)
+     CPUARMState *env = &cpu->env;
+     bool fail = false;
+     bool ignore_s_regs;
++
++    /* The interrupt controller's state came with the CPU's: set the outputs again. */
++    for (int i = 0; i < NUM_GTIMERS; i++) {
++        cpu->gt_level[i] = -1;
++    }
+     int i, v;
+ 
+     trace_cpu_post_load(cpu->cpreg_vmstate_array_len,
+diff --git a/target/arm/tcg/crypto_helper.c b/target/arm/tcg/crypto_helper.c
+index 07d008c..befc59a 100644
+--- a/target/arm/tcg/crypto_helper.c
++++ b/target/arm/tcg/crypto_helper.c
+@@ -15,6 +15,7 @@
+ #include "tcg/tcg-gvec-desc.h"
+ #include "crypto/aes-round.h"
+ #include "crypto/sm4.h"
++#include "host/crypto/sha.h"
+ #include "helper.h"
+ #include "vec_internal.h"
+ 
+@@ -321,6 +322,11 @@ static uint32_t do_sha1c(union CRYPTO_STATE *d)
+ 
+ void HELPER(crypto_sha1c)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha1c_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
+     crypto_sha1_3reg(vd, vn, vm, desc, do_sha1c);
+ }
+ 
+@@ -331,6 +337,11 @@ static uint32_t do_sha1p(union CRYPTO_STATE *d)
+ 
+ void HELPER(crypto_sha1p)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha1p_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
+     crypto_sha1_3reg(vd, vn, vm, desc, do_sha1p);
+ }
+ 
+@@ -341,6 +352,11 @@ static uint32_t do_sha1m(union CRYPTO_STATE *d)
+ 
+ void HELPER(crypto_sha1m)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha1m_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
+     crypto_sha1_3reg(vd, vn, vm, desc, do_sha1m);
+ }
+ 
+@@ -404,6 +420,12 @@ static uint32_t s1(uint32_t x)
+ 
+ void HELPER(crypto_sha256h)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha256h_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
+@@ -439,6 +461,12 @@ void HELPER(crypto_sha256h)(void *vd, void *vn, void *vm, uint32_t desc)
+ 
+ void HELPER(crypto_sha256h2)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha256h2_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
+@@ -466,6 +494,12 @@ void HELPER(crypto_sha256h2)(void *vd, void *vn, void *vm, uint32_t desc)
+ 
+ void HELPER(crypto_sha256su0)(void *vd, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha256su0_accel(vd, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++
+     uint64_t *rd = vd;
+     uint64_t *rm = vm;
+     union CRYPTO_STATE d = { .l = { rd[0], rd[1] } };
+@@ -484,6 +518,12 @@ void HELPER(crypto_sha256su0)(void *vd, void *vm, uint32_t desc)
+ 
+ void HELPER(crypto_sha256su1)(void *vd, void *vn, void *vm, uint32_t desc)
+ {
++    if (HAVE_SHA_ACCEL) {
++        sha256su1_accel(vd, vn, vm);
++        clear_tail_16(vd, desc);
++        return;
++    }
++
+     uint64_t *rd = vd;
+     uint64_t *rn = vn;
+     uint64_t *rm = vm;
+diff --git a/target/arm/tcg/helper-defs.h b/target/arm/tcg/helper-defs.h
+index 4f9736e..26d0004 100644
+--- a/target/arm/tcg/helper-defs.h
++++ b/target/arm/tcg/helper-defs.h
+@@ -83,7 +83,7 @@ DEF_HELPER_2(v8m_stackcheck, void, env, i32)
+ 
+ DEF_HELPER_FLAGS_2(check_bxj_trap, TCG_CALL_NO_WG, void, env, i32)
+ 
+-DEF_HELPER_4(access_check_cp_reg, cptr, env, i32, i32, i32)
++DEF_HELPER_4(access_check_cp_reg, cptr, env, cptr, i32, i32)
+ DEF_HELPER_FLAGS_2(lookup_cp_reg, TCG_CALL_NO_RWG_SE, cptr, env, i32)
+ DEF_HELPER_FLAGS_2(tidcp_el0, TCG_CALL_NO_WG, void, env, i32)
+ DEF_HELPER_FLAGS_2(tidcp_el1, TCG_CALL_NO_WG, void, env, i32)
+diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
+index 0402e06..a8ad68e 100644
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -1014,11 +1014,16 @@ uint32_t HELPER(mrs_banked)(CPUARMState *env, uint32_t tgtmode, uint32_t regno)
+     }
+ }
+ 
+-const void *HELPER(access_check_cp_reg)(CPUARMState *env, uint32_t key,
++/*
++ * @rip is the register's ARMCPRegInfo, as the translator found it: generated
++ * code names it, rather than its key, which a hash table would have to look up
++ * at each access.
++ */
++const void *HELPER(access_check_cp_reg)(CPUARMState *env, const void *rip,
+                                         uint32_t syndrome, uint32_t isread)
+ {
+     ARMCPU *cpu = env_archcpu(env);
+-    const ARMCPRegInfo *ri = get_arm_cp_reginfo(cpu->cp_regs, key);
++    const ARMCPRegInfo *ri = rip;
+     CPAccessResult res = CP_ACCESS_OK;
+     int target_el;
+     uint32_t excp;
+@@ -1243,7 +1248,8 @@ void HELPER(set_cp_reg)(CPUARMState *env, const void *rip, uint32_t value)
+ {
+     const ARMCPRegInfo *ri = rip;
+ 
+-    if (ri->type & ARM_CP_IO) {
++    if ((ri->type & ARM_CP_IO) &&
++        (!(ri->type & ARM_CP_LOCKLESS_WRITE) || icount_enabled())) {
+         tlb_bql_lock(env_cpu(env));
+         ri->writefn(env, ri, value);
+         bql_unlock();
+@@ -1272,7 +1278,8 @@ void HELPER(set_cp_reg64)(CPUARMState *env, const void *rip, uint64_t value)
+ {
+     const ARMCPRegInfo *ri = rip;
+ 
+-    if (ri->type & ARM_CP_IO) {
++    if ((ri->type & ARM_CP_IO) &&
++        (!(ri->type & ARM_CP_LOCKLESS_WRITE) || icount_enabled())) {
+         tlb_bql_lock(env_cpu(env));
+         ri->writefn(env, ri, value);
+         bql_unlock();
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index aa5aeaa..ec5a478 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -557,6 +557,11 @@ static inline bool use_goto_tb(DisasContext *s, uint64_t dest)
+ static void gen_lookup_and_goto_ptr(DisasContext *s)
+ {
+     if (s->hflags_changed || s->btype != 0) {
++        if (current_cpu) {
++            size_t *n = &current_cpu->neg.tlb.c.stat[TLB_STAT_JMP_UNNUMBERED];
++
++            qatomic_set(n, *n + 1);
++        }
+         tcg_gen_lookup_and_goto_ptr();
+     } else {
+         translator_lookup_and_goto_ptr(&s->base, cpu_pc,
+@@ -3377,7 +3382,7 @@ static void handle_sys(DisasContext *s, bool isread,
+         gen_a64_update_pc(s, 0);
+         tcg_ri = tcg_temp_new_ptr();
+         gen_helper_access_check_cp_reg(tcg_ri, tcg_env,
+-                                       tcg_constant_i32(key),
++                                       tcg_constant_ptr(ri),
+                                        tcg_constant_i32(syndrome),
+                                        tcg_constant_i32(isread));
+     } else if (ri->type & ARM_CP_RAISES_EXC) {
+diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
+index c1970f9..c559ce2 100644
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -1861,9 +1861,9 @@ static void do_coproc_insn(DisasContext *s, int cpnum, int is64,
+          */
+         gen_set_condexec(s);
+         gen_update_pc(s, 0);
+-        tcg_ri = tcg_temp_new_ptr();
+-        gen_helper_access_check_cp_reg(tcg_ri, tcg_env,
+-                                       tcg_constant_i32(key),
++        /* AArch32 code takes each vCPU's own register info, at run time. */
++        tcg_ri = gen_lookup_cp_reg(key);
++        gen_helper_access_check_cp_reg(tcg_ri, tcg_env, tcg_ri,
+                                        tcg_constant_i32(syndrome),
+                                        tcg_constant_i32(isread));
+     } else if (ri->type & ARM_CP_RAISES_EXC) {
+diff --git a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+index 66ebd0f..b383514 100644
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -1523,20 +1523,20 @@ DO_3OP(gvec_facgt_s, float32_acgt, float32)
+ DO_3OP(gvec_facgt_d, float64_acgt, float64)
+ 
+ DO_3OP(gvec_fmax_h, float16_max, float16)
+-DO_3OP(gvec_fmax_s, float32_max, float32)
+-DO_3OP(gvec_fmax_d, float64_max, float64)
++DO_3OP_ACCEL(gvec_fmax_s, float32_max, float32, 4, VEC_FP_MAX)
++DO_3OP_ACCEL(gvec_fmax_d, float64_max, float64, 2, VEC_FP_MAX)
+ 
+ DO_3OP(gvec_fmin_h, float16_min, float16)
+-DO_3OP(gvec_fmin_s, float32_min, float32)
+-DO_3OP(gvec_fmin_d, float64_min, float64)
++DO_3OP_ACCEL(gvec_fmin_s, float32_min, float32, 4, VEC_FP_MIN)
++DO_3OP_ACCEL(gvec_fmin_d, float64_min, float64, 2, VEC_FP_MIN)
+ 
+ DO_3OP(gvec_fmaxnum_h, float16_maxnum, float16)
+-DO_3OP(gvec_fmaxnum_s, float32_maxnum, float32)
+-DO_3OP(gvec_fmaxnum_d, float64_maxnum, float64)
++DO_3OP_ACCEL(gvec_fmaxnum_s, float32_maxnum, float32, 4, VEC_FP_MAX)
++DO_3OP_ACCEL(gvec_fmaxnum_d, float64_maxnum, float64, 2, VEC_FP_MAX)
+ 
+ DO_3OP(gvec_fminnum_h, float16_minnum, float16)
+-DO_3OP(gvec_fminnum_s, float32_minnum, float32)
+-DO_3OP(gvec_fminnum_d, float64_minnum, float64)
++DO_3OP_ACCEL(gvec_fminnum_s, float32_minnum, float32, 4, VEC_FP_MIN)
++DO_3OP_ACCEL(gvec_fminnum_d, float64_minnum, float64, 2, VEC_FP_MIN)
+ 
+ DO_3OP(gvec_recps_nf_h, float16_recps_nf, float16)
+ DO_3OP(gvec_recps_nf_s, float32_recps_nf, float32)
+diff --git a/util/cpuinfo-i386.c b/util/cpuinfo-i386.c
+index 41a12c3..9897fd7 100644
+--- a/util/cpuinfo-i386.c
++++ b/util/cpuinfo-i386.c
+@@ -42,6 +42,8 @@ unsigned __attribute__((constructor)) cpuinfo_init(void)
+ 
+         /* Our AES support requires PSHUFB as well. */
+         info |= ((c & bit_AES) && (c & bit_SSSE3) ? CPUINFO_AES : 0);
++        /* Our SHA support requires SSE4.1's blends and shuffles as well. */
++        info |= ((b7 & bit_SHA) && (c & bit_SSE4_1) ? CPUINFO_SHA : 0);
+ 
+         /* For AVX features, we must check available and usable. */
+         if ((c & bit_AVX) && (c & bit_OSXSAVE)) {

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Source control bindings of the project: Visual Studio's project system and Solution Explorer read this rule for every project. -->
+<Rule Name="SourceControl" DisplayName="Source control" PageTemplate="generic" Description="Source control"
+      xmlns="http://schemas.microsoft.com/build/2009/properties">
+  <Rule.DataSource>
+    <DataSource Persistence="ProjectFile" Label="Globals" HasConfigurationCondition="False" />
+  </Rule.DataSource>
+  <StringProperty Name="SccProjectName" />
+  <StringProperty Name="SccProvider" />
+  <StringProperty Name="SccAuxPath" />
+  <StringProperty Name="SccLocalPath" />
+</Rule>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Project" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>Swift Package (Library)</Name>
+    <Description>A Swift package with a library and its tests (Swift Testing), which Swift Package Manager builds.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <SortOrder>70</SortOrder>
+    <TemplateID>vMac-M.swift-package</TemplateID>
+    <CreateNewFolder>true</CreateNewFolder>
+    <CreateInPlace>true</CreateInPlace>
+    <DefaultName>MyLibrary</DefaultName>
+    <ProvideDefaultName>true</ProvideDefaultName>
+    <LocationField>Enabled</LocationField>
+    <EnableLocationBrowseButton>true</EnableLocationBrowseButton>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Swift</LanguageTag>
+    <PlatformTag>macOS</PlatformTag>
+    <PlatformTag>iOS</PlatformTag>
+    <ProjectTypeTag>Library</ProjectTypeTag>
+  </TemplateData>
+  <TemplateContent>
+    <Project File="Project.macproj" TargetFileName="$projectname$.macproj" ReplaceParameters="true" />
+  </TemplateContent>
+  <WizardExtension>
+    <Assembly>VMacM.VisualStudio, Version=1.0.0.0, Culture=neutral, PublicKeyToken=17a4e3d556506842</Assembly>
+    <FullClassName>VMacM.VisualStudio.MacProjectWizard</FullClassName>
+  </WizardExtension>
+  <WizardData>
+    <Template>swift-package</Template>
+  </WizardData>
+</VSTemplate>

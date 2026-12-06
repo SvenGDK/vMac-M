@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.vmac-m.shares</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/vMac-M/vMac-M Shared Folders</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>20</integer>
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/vMac-M-shares.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/vMac-M-shares.log</string>
+</dict>
+</plist>

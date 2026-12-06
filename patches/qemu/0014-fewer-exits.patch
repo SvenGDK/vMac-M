@@ -1,0 +1,707 @@
+Fewer exits from the guest's code.
+
+- An instruction that accesses a device in the middle of its TB was stopped there, at every access,
+  and run again as a TB of its own. QEMU now remembers such an instruction by its address in RAM
+  and makes its TB again with it last; every TB made later ends after it too. A boot of macOS to
+  its desktop ran 889,082 accesses again alone, now 1,238; builds and benchmarks after the boot ran
+  337,507 again, and the GPU's benchmarks 41,489, now none.
+- Without icount, TBs no longer store can_do_io before their first and last instruction: an access
+  to a device finds out from its return address whether its instruction ends its TB.
+- An access to a device that does its own locking (memory_region_enable_lockless_io(), as the
+  registers and doorbells of Reims' graphics card) no longer takes the BQL under TCG.
+- A PSCI call that only gets an answer is answered in the helper of its HVC instruction: the vCPU
+  neither leaves the guest's code nor takes the BQL. macOS makes such a call at each switch of a
+  process, about 10,000 a second in builds, unless the firmware takes them out, as vMac-M's
+  Ambrosia does. CPU_ON, CPU_OFF, CPU_SUSPEND, AFFINITY_INFO, SYSTEM_OFF and SYSTEM_RESET still go
+  through the main loop with the BQL.
+- Each vCPU's jump cache holds 131,072 TBs instead of 32,768 (2 MiB): the indirect jumps that find
+  another TB in it fell from 1.59 to 0.63 million a second.
+- The graphics card's interrupts are raised by a BH of the device, which takes the vectors raised
+  since it last ran as bits: nothing is allocated for an interrupt, and raises of a vector before
+  the BH runs are one interrupt.
+- At QEMU's quit, the graphics card's pool pieces go before the card's release: the drain of RCU
+  callbacks runs again, up to four times, while a holder's end queues the next one (virtio's queue
+  caches hold the flat view they were made in, and their end drops it in an RCU callback).
+- A QEMU built to record a profile for the compiler (-fprofile-generate with -DQEMU_PROFILE_RECORD)
+  writes the profile also where the graphics card ends QEMU with _exit, which it does once apps
+  have used the GPU: _exit runs no atexit handler, and the profile was lost.
+- "info jit" counts the accesses to devices, those run again alone, the PSCI calls and those that
+  took the BQL.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 70906d7..501e4c2 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2162,7 +2162,9 @@ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
+     section = full->section;
+     mr_offset = full->xlat_offset + addr;
+     cpu->mem_io_pc = retaddr;
+-    if (!cpu->neg.can_do_io) {
++    tlb_stat(cpu, TLB_STAT_IO);
++    if (!cpu->neg.can_do_io || !cpu_io_at_tb_end(cpu, retaddr)) {
++        tlb_stat(cpu, TLB_STAT_IO_ALONE);
+         cpu_io_recompile(cpu, retaddr);
+     }
+ 
+@@ -2855,14 +2857,25 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+     MemoryRegion *mr;
+     hwaddr mr_offset;
+ 
++    uint64_t ret;
++    bool unlock;
++
+     tcg_debug_assert(size > 0 && size <= 8);
+ 
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
+-    BQL_LOCK_GUARD();
+-    return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
+-                           type, ra, mr, mr_offset);
++    /*
++     * The BQL unless the device takes care of its own locking
++     * (memory_region_enable_lockless_io()), as for any other access to it.
++     */
++    unlock = prepare_mmio_access(mr);
++    ret = int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
++                          type, ra, mr, mr_offset);
++    if (unlock) {
++        bql_unlock();
++    }
++    return ret;
+ }
+ 
+ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2873,17 +2886,22 @@ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+     MemoryRegion *mr;
+     hwaddr mr_offset;
+     uint64_t a, b;
++    bool unlock;
+ 
+     tcg_debug_assert(size > 8 && size <= 16);
+ 
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
+-    BQL_LOCK_GUARD();
++    /* As do_ld_mmio_beN(). */
++    unlock = prepare_mmio_access(mr);
+     a = int_ld_mmio_beN(cpu, full, ret_be, addr, size - 8, mmu_idx,
+                         MMU_DATA_LOAD, ra, mr, mr_offset);
+     b = int_ld_mmio_beN(cpu, full, ret_be, addr + size - 8, 8, mmu_idx,
+                         MMU_DATA_LOAD, ra, mr, mr_offset + size - 8);
++    if (unlock) {
++        bql_unlock();
++    }
+     return int128_make128(b, a);
+ }
+ 
+@@ -3368,15 +3386,22 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+     MemoryRegionSection *section;
+     hwaddr mr_offset;
+     MemoryRegion *mr;
++    uint64_t ret;
++    bool unlock;
+ 
+     tcg_debug_assert(size > 0 && size <= 8);
+ 
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
+-    BQL_LOCK_GUARD();
+-    return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
+-                           ra, mr, mr_offset);
++    /* As do_ld_mmio_beN(). */
++    unlock = prepare_mmio_access(mr);
++    ret = int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
++                          ra, mr, mr_offset);
++    if (unlock) {
++        bql_unlock();
++    }
++    return ret;
+ }
+ 
+ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -3387,16 +3412,24 @@ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+     MemoryRegion *mr;
+     hwaddr mr_offset;
+ 
++    uint64_t ret;
++    bool unlock;
++
+     tcg_debug_assert(size > 8 && size <= 16);
+ 
+     section = io_prepare(&mr_offset, cpu, full, addr, ra);
+     mr = section->mr;
+ 
+-    BQL_LOCK_GUARD();
++    /* As do_ld_mmio_beN(). */
++    unlock = prepare_mmio_access(mr);
+     int_st_mmio_leN(cpu, full, int128_getlo(val_le), addr, 8,
+                     mmu_idx, ra, mr, mr_offset);
+-    return int_st_mmio_leN(cpu, full, int128_gethi(val_le), addr + 8,
+-                           size - 8, mmu_idx, ra, mr, mr_offset + 8);
++    ret = int_st_mmio_leN(cpu, full, int128_gethi(val_le), addr + 8,
++                          size - 8, mmu_idx, ra, mr, mr_offset + 8);
++    if (unlock) {
++        bql_unlock();
++    }
++    return ret;
+ }
+ 
+ /*
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index abd08d8..40bf965 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -150,6 +150,9 @@ void page_table_config_init(void);
+ 
+ #ifndef CONFIG_USER_ONLY
+ G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
++bool cpu_io_at_tb_end(CPUState *cpu, uintptr_t retaddr);
++/* Whether the instruction at @addr in RAM accessed a device mid-TB before. */
++bool tb_io_insn(tb_page_addr_t addr);
+ #endif /* CONFIG_USER_ONLY */
+ 
+ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index b8f0f1a..45f9bee 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,7 +12,7 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
+-#define TB_JMP_CACHE_BITS 15
++#define TB_JMP_CACHE_BITS 17
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index ed5409c..3654e75 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -183,6 +183,10 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_JMP_CURRENT] = "  current",
+             [TLB_STAT_JMP_AGAIN] = "  found again",
+             [TLB_STAT_JMP_UNNUMBERED] = "  untranslated",
++            [TLB_STAT_IO] = "device accesses",
++            [TLB_STAT_IO_ALONE] = "  done again alone",
++            [TLB_STAT_PSCI] = "firmware calls",
++            [TLB_STAT_PSCI_BQL] = "  with the BQL",
+         };
+         size_t n = 0;
+ 
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 8cd1147..9aff274 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -215,6 +215,29 @@ bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc)
+     return false;
+ }
+ 
++#ifndef CONFIG_USER_ONLY
++/*
++ * Whether an access to a device made at @retaddr may go ahead: it must be the
++ * last instruction of its TB.  Without icount, generated code doesn't keep
++ * can_do_io (see translator_loop()), and this finds the instruction instead.
++ * Accesses from outside generated code, or from a helper that gives no return
++ * address, may always go ahead.
++ */
++bool cpu_io_at_tb_end(CPUState *cpu, uintptr_t retaddr)
++{
++    uint64_t data[INSN_START_WORDS];
++    TranslationBlock *tb;
++
++    if (icount_enabled() || retaddr == 0 ||
++        !in_code_gen_buffer((const void *)(retaddr - tcg_splitwx_diff))) {
++        return true;
++    }
++    tb = tcg_tb_lookup(retaddr);
++    /* The number of instructions left in the TB, this one with them. */
++    return tb == NULL || cpu_unwind_data_from_tb(tb, retaddr, data) <= 1;
++}
++#endif
++
+ bool cpu_unwind_state_data(CPUState *cpu, uintptr_t host_pc, uint64_t *data)
+ {
+     if (in_code_gen_buffer((const void *)(host_pc - tcg_splitwx_diff))) {
+@@ -636,6 +659,65 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
+ }
+ 
+ #ifndef CONFIG_USER_ONLY
++/*
++ * The instructions that accessed a device in the middle of their TB, by the
++ * address of their code in RAM.  From then on a TB ends after each of them, so
++ * that it accesses the device at once (cpu_io_at_tb_end()) rather than being
++ * stopped and run again as a TB of its own: a driver accesses its device
++ * from the same instructions again and again.  An open-addressed set that is
++ * never emptied, and takes no more once it is half full.  An entry is the
++ * address with bit 0 set, so that 0 is a free one.
++ */
++#define TB_IO_INSNS_BITS 13
++#define TB_IO_INSNS_SIZE (1u << TB_IO_INSNS_BITS)
++static uint64_t tb_io_insns[TB_IO_INSNS_SIZE];
++static unsigned tb_io_insns_used;
++
++static unsigned tb_io_insn_hash(uint64_t key)
++{
++    return (key * 0x9e3779b97f4a7c15ull) >> (64 - TB_IO_INSNS_BITS);
++}
++
++bool tb_io_insn(tb_page_addr_t addr)
++{
++    uint64_t key = addr | 1;
++
++    if (likely(qatomic_read(&tb_io_insns_used) == 0)) {
++        return false;
++    }
++    for (unsigned i = tb_io_insn_hash(key);; i = (i + 1) % TB_IO_INSNS_SIZE) {
++        uint64_t entry = qatomic_read(&tb_io_insns[i]);
++
++        if (entry == key) {
++            return true;
++        }
++        if (entry == 0) {
++            return false;
++        }
++    }
++}
++
++/* Adds @addr to the set; false if it was there already or the set is full. */
++static bool tb_io_insn_add(tb_page_addr_t addr)
++{
++    uint64_t key = addr | 1;
++
++    if (qatomic_read(&tb_io_insns_used) >= TB_IO_INSNS_SIZE / 2) {
++        return false;
++    }
++    for (unsigned i = tb_io_insn_hash(key);; i = (i + 1) % TB_IO_INSNS_SIZE) {
++        uint64_t entry = qatomic_cmpxchg(&tb_io_insns[i], 0, key);
++
++        if (entry == 0) {
++            qatomic_inc(&tb_io_insns_used);
++            return true;
++        }
++        if (entry == key) {
++            return false;
++        }
++    }
++}
++
+ /*
+  * In deterministic execution mode, instructions doing device I/Os
+  * must be at the end of the TB.
+@@ -655,6 +737,20 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
+     }
+     cpu_restore_state_from_tb(cpu, tb, retaddr);
+ 
++    /*
++     * Without icount, remember the instruction, and have this TB made again
++     * with it last: see tb_io_insn().  It is the instruction the PC is at now,
++     * whose page the code TLB has, as the TB ran from it.
++     */
++    if (!icount_enabled() && !(tb_cflags(tb) & CF_NOIRQ)) {
++        tb_page_addr_t phys = get_page_addr_code(cpu_env(cpu),
++                                                 cpu->cc->get_pc(cpu));
++
++        if (phys != -1 && tb_io_insn_add(phys)) {
++            tb_phys_invalidate(tb, -1);
++        }
++    }
++
+     /*
+      * Some guests must re-execute the branch when re-executing a delay
+      * slot instruction.  When this is the case, adjust icount and N
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index 53cf548..bb96409 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -220,6 +220,28 @@ bool translator_use_goto_tb(DisasContextBase *db, vaddr dest)
+     return use_cross_page_goto_tb() || translator_is_same_page(db, dest);
+ }
+ 
++#ifndef CONFIG_USER_ONLY
++/*
++ * Whether the instruction at @pc, which the TB has just read, is one that
++ * accessed a device in the middle of a TB before (tb_io_insn()).  It is in the
++ * TB's first page or, once the TB has read from it, its second.
++ */
++static bool translator_insn_ram(DisasContextBase *db, vaddr pc)
++{
++    TranslationBlock *tb = db->tb;
++
++    if (tb_page_addr0(tb) == -1) {
++        return false;
++    }
++    if (translator_is_same_page(db, pc)) {
++        return tb_io_insn(tb_page_addr0(tb) + (pc - db->pc_first));
++    }
++    return db->pc_second_page != -1 && tb_page_addr1(tb) != -1 &&
++           (pc & TARGET_PAGE_MASK) == db->pc_second_page &&
++           tb_io_insn(tb_page_addr1(tb) + (pc - db->pc_second_page));
++}
++#endif
++
+ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+                      vaddr pc, void *host_pc, const TranslatorOps *ops,
+                      DisasContextBase *db, TCGType addr_type)
+@@ -261,6 +283,10 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     db->plugin_enabled = plugin_enabled;
+ 
+     while (true) {
++#ifndef CONFIG_USER_ONLY
++        vaddr insn_pc = db->pc_next;
++#endif
++
+         *max_insns = ++db->num_insns;
+         ops->insn_start(db, cpu);
+         db->insn_start = tcg_last_op();
+@@ -301,6 +327,17 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+             break;
+         }
+ 
++#ifndef CONFIG_USER_ONLY
++        /*
++         * An instruction that accessed a device in the middle of a TB before
++         * is the last of this one, where it may access it at once.
++         */
++        if (!(cflags & CF_USE_ICOUNT) && translator_insn_ram(db, insn_pc)) {
++            db->is_jmp = DISAS_TOO_MANY;
++            break;
++        }
++#endif
++
+         /* Stop translation if the output buffer is full,
+            or we have executed all of the allowed instructions.  */
+         if (tcg_op_buf_full() || db->num_insns >= db->max_insns) {
+@@ -321,17 +358,23 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+      * Nothing reads can_do_io in user-only builds.  There is no MMIO
+      * there, and every reader (cputlb.c, watchpoint.c, icount) is in
+      * system_ss, so skip the two stores per TB entirely.
++     *
++     * Without icount only an access to a device reads it, and that finds out
++     * from its return address instead (cpu_io_at_tb_end()), so the TBs the
++     * guest runs need neither store.
+      */
+-    if (db->num_insns == 1) {
+-        tcg_debug_assert(first_insn_start == db->insn_start);
+-    } else {
+-        tcg_debug_assert(first_insn_start != db->insn_start);
+-        tcg_ctx->emit_before_op = first_insn_start;
+-        set_can_do_io(db, false);
++    if (cflags & CF_USE_ICOUNT) {
++        if (db->num_insns == 1) {
++            tcg_debug_assert(first_insn_start == db->insn_start);
++        } else {
++            tcg_debug_assert(first_insn_start != db->insn_start);
++            tcg_ctx->emit_before_op = first_insn_start;
++            set_can_do_io(db, false);
++        }
++        tcg_ctx->emit_before_op = db->insn_start;
++        set_can_do_io(db, true);
++        tcg_ctx->emit_before_op = NULL;
+     }
+-    tcg_ctx->emit_before_op = db->insn_start;
+-    set_can_do_io(db, true);
+-    tcg_ctx->emit_before_op = NULL;
+ #endif
+ 
+     /* May be used by disas_log or plugin callbacks. */
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index adff962..f4af4a5 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -255,6 +255,9 @@ struct ReimsGraphicsPCIState {
+     bool routes_closed; /* BQL protected: the teardown dropped them */
+     EventNotifier irqfd; /* the vector's, where the accelerator has irqfds */
+     bool irqfd_made;     /* the notifier is initialised */
++    /* Otherwise the vectors raised, as bits, and the BH that notifies them. */
++    uint32_t irq_pending; /* atomic */
++    QEMUBH *irq_bh;
+     RvgGraphicsDevice *device;
+     VMChangeStateEntry *vm_state; /* the teardown at QEMU's quit */
+     /* The displays, display i head i: the first `displays` of them. */
+@@ -337,6 +340,24 @@ static void reims_graphics_pci_raise_interrupt(void *opaque)
+     g_free(job);
+ }
+ 
++/*
++ * The device's own BH for the vectors raised since it last ran, one bit each
++ * in irq_pending: raises before it runs are one interrupt, as the guest's
++ * interrupt controller makes them while it hasn't taken the first, and none
++ * allocates.
++ */
++static void reims_graphics_pci_irq_bh(void *opaque)
++{
++    ReimsGraphicsPCIState *s = opaque;
++    uint32_t pending = qatomic_xchg(&s->irq_pending, 0);
++
++    for (; pending; pending &= pending - 1) {
++        if (msix_enabled(&s->parent_obj)) {
++            msix_notify(&s->parent_obj, ctz32(pending));
++        }
++    }
++}
++
+ /*
+  * On the library's threads, or on the vCPU inside a register write
+  * (rvg_graphics_device_mmio_write_taking, which holds no lock of ours), after
+@@ -372,6 +393,11 @@ static void reims_graphics_pci_raise_interrupt_cb(void *ctx, uint32_t vector)
+             return;
+         }
+     }
++    if (vector < 32 && s->irq_bh) {
++        qatomic_or(&s->irq_pending, 1u << vector);
++        qemu_bh_schedule(s->irq_bh);
++        return;
++    }
+     job = g_new0(ReimsGraphicsInterruptJob, 1);
+     job->device = ctx;
+     job->vector = vector;
+@@ -1814,7 +1840,13 @@ static void reims_graphics_pool_close(ReimsGraphicsPCIState *s)
+             reims_graphics_prefault_resume(s->prefault);
+         }
+     }
+-    if (s->pool_alive > 0) {
++    /*
++     * A holder's end may itself come in an RCU callback that queues the next
++     * one behind the drain: a virtio queue's caches hold the flat view they
++     * were made in, and their end, an RCU callback, drops the view, whose own
++     * end is another. A few drains reach the last.
++     */
++    for (int i = 0; i < 4 && s->pool_alive > 0; i++) {
+         drain_call_rcu();
+     }
+     if (s->pool_alive > 0) {
+@@ -2556,9 +2588,19 @@ static bool reims_graphics_pci_quiesce(const char *where)
+  * of the C library's streams; the library wrote its counts in its quiesce,
+  * where one ran. Then _exit, with status. Not run: the simple trace
+  * backend's flush, record and replay's finish and the plugins' exit
+- * callbacks, which QEMU as reims-ctl runs it does not use. where names the
+- * caller for the trace.
++ * callbacks, which QEMU as reims-ctl runs it does not use. A QEMU built to
++ * record a profile for the compiler writes the profile before the _exit, as
++ * its runtime's atexit handler would. where names the caller for the trace.
++ */
++#ifdef QEMU_PROFILE_RECORD
++/*
++ * The compiler's profile runtime, which a QEMU built to record a profile for
++ * the compiler links (-fprofile-generate, with -DQEMU_PROFILE_RECORD): its
++ * write of the counts, which it otherwise leaves to an atexit handler.
+  */
++int __llvm_profile_write_file(void);
++#endif
++
+ static G_NORETURN void reims_graphics_pci_end(const char *where, int status)
+ {
+     trace_reims_graphics_end(where, status);
+@@ -2567,6 +2609,10 @@ static G_NORETURN void reims_graphics_pci_end(const char *where, int status)
+     qemu_chr_stdio_term_exit();
+ #endif
+     fflush(NULL);
++#ifdef QEMU_PROFILE_RECORD
++    /* _exit runs no atexit handler: the profile is written here. */
++    __llvm_profile_write_file();
++#endif
+     _exit(status);
+ }
+ 
+@@ -2866,6 +2912,8 @@ static void reims_graphics_pci_realize(PCIDevice *dev, Error **errp)
+     s->move_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+                                  reims_graphics_move_send, s);
+     s->pool_bh = qemu_bh_new(reims_graphics_pool_bh, s);
++    s->irq_bh = qemu_bh_new_guarded(reims_graphics_pci_irq_bh, s,
++                                    &DEVICE(dev)->mem_reentrancy_guard);
+     status = rvg_graphics_device_create(&config, &s->device);
+     if (status != RVG_OK) {
+         error_setg(errp, "%s: rvg_graphics_device_create: %s",
+@@ -3007,6 +3055,10 @@ static void reims_graphics_pci_finalize(Object *obj)
+     if (s->pool_bh) {
+         qemu_bh_delete(s->pool_bh);
+     }
++    /* As event_bh, for raises past the teardown. */
++    if (s->irq_bh) {
++        qemu_bh_delete(s->irq_bh);
++    }
+     g_ptr_array_free(s->pool_pieces, true);
+     qemu_mutex_destroy(&s->pool_lock);
+ }
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 0411cbc..cdb464c 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -363,6 +363,10 @@ typedef enum CPUTLBStat {
+     TLB_STAT_JMP_CURRENT,   /* whose entry was current, for another state */
+     TLB_STAT_JMP_AGAIN,     /* whose entry QEMU found still right */
+     TLB_STAT_JMP_UNNUMBERED, /* translated without the inline lookup */
++    TLB_STAT_IO,            /* accesses to devices from generated code */
++    TLB_STAT_IO_ALONE,      /* those done again as a TB of their own */
++    TLB_STAT_PSCI,          /* calls of the firmware (PSCI), in all */
++    TLB_STAT_PSCI_BQL,      /* those answered with the BQL held */
+     TLB_STAT_MAX,
+ } CPUTLBStat;
+ 
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index d10fd92..d20f253 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -9988,6 +9988,20 @@ bool arm_cpu_do_exception(CPUState *cs)
+     CPUARMState *env = &cpu->env;
+     uint64_t last_pc;
+ 
++    /*
++     * A call of the firmware that only gets an answer, as the PAC calls macOS
++     * makes at each switch of a process: its vCPU answers it, without the BQL
++     * the other vCPUs and the devices wait for.
++     */
++    if ((cs->exception_index == EXCP_HVC || cs->exception_index == EXCP_SMC) &&
++        arm_is_psci_call(cpu, cs->exception_index) &&
++        !arm_psci_call_needs_bql(cpu) && !qemu_loglevel_mask(CPU_LOG_INT)) {
++        last_pc = cs->cc->get_pc(cs);
++        arm_handle_psci_call(cpu);
++        qemu_plugin_vcpu_hostcall_cb(cs, last_pc);
++        return true;
++    }
++
+     switch (cs->exception_index) {
+     case EXCP_UDEF:
+     case EXCP_SWI:
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index 97af35c..2f18504 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -713,6 +713,11 @@ static inline bool arm_is_psci_call(ARMCPU *cpu, int excp_type)
+ #else
+ /* Return true if the r0/x0 value indicates that this SMC/HVC is a PSCI call. */
+ bool arm_is_psci_call(ARMCPU *cpu, int excp_type);
++/*
++ * Whether the PSCI call the CPU makes needs the BQL: those that start, stop or
++ * look at a CPU or the machine.  The vCPU answers the others on its own.
++ */
++bool arm_psci_call_needs_bql(ARMCPU *cpu);
+ #endif
+ /* Actually handle a PSCI call */
+ void arm_handle_psci_call(ARMCPU *cpu);
+diff --git a/target/arm/tcg/helper-a64-defs.h b/target/arm/tcg/helper-a64-defs.h
+index 45af57b..65f5a95 100644
+--- a/target/arm/tcg/helper-a64-defs.h
++++ b/target/arm/tcg/helper-a64-defs.h
+@@ -159,4 +159,5 @@ DEF_HELPER_FLAGS_5(gvec_fscale_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, fpst, i3
+ #ifndef CONFIG_USER_ONLY
+ DEF_HELPER_2(exception_return, void, env, i64)
+ DEF_HELPER_2(svc, void, env, i32)
++DEF_HELPER_2(hvc, void, env, i32)
+ #endif
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+index 94ff467..58baabc 100644
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -38,6 +38,7 @@
+ #include "exec/tlb-flags.h"
+ #include "qemu/int128.h"
+ #include "qemu/atomic128.h"
++#include "qemu/plugin.h"
+ #include "fpu/softfloat.h"
+ #include <zlib.h> /* for crc32 */
+ #ifdef CONFIG_USER_ONLY
+@@ -643,6 +644,27 @@ void HELPER(svc)(CPUARMState *env, uint32_t syndrome)
+     cs->exception_index = -1;
+ }
+ 
++/*
++ * An HVC at EL1 of a CPU without EL2 or EL3, with the PC at it.  A call of the
++ * firmware (PSCI) that only gets an answer is answered here, and the guest goes
++ * on with the next instruction without leaving for the main loop: macOS makes
++ * such a call at each switch of a process.  Everything else is as before.
++ */
++void HELPER(hvc)(CPUARMState *env, uint32_t syndrome)
++{
++    ARMCPU *cpu = env_archcpu(env);
++
++    if (arm_is_psci_call(cpu, EXCP_HVC) && !arm_psci_call_needs_bql(cpu) &&
++        !qemu_loglevel_mask(CPU_LOG_INT)) {
++        arm_handle_psci_call(cpu);
++        qemu_plugin_vcpu_hostcall_cb(env_cpu(env), env->pc + 4);
++        return;
++    }
++    HELPER(pre_hvc)(env);
++    env->pc += 4;
++    raise_exception(env, EXCP_HVC, syndrome, 2);
++}
++
+ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+ {
+     ARMCPU *cpu = env_archcpu(env);
+diff --git a/target/arm/tcg/psci.c b/target/arm/tcg/psci.c
+index d8e01df..20c064f 100644
+--- a/target/arm/tcg/psci.c
++++ b/target/arm/tcg/psci.c
+@@ -55,6 +55,30 @@ bool arm_is_psci_call(ARMCPU *cpu, int excp_type)
+     return true;
+ }
+ 
++bool arm_psci_call_needs_bql(ARMCPU *cpu)
++{
++    CPUARMState *env = &cpu->env;
++
++    /* The functions for which arm_handle_psci_call() does more than answer. */
++    switch (is_a64(env) ? env->xregs[0] : env->regs[0]) {
++    case QEMU_PSCI_0_2_FN_AFFINITY_INFO:
++    case QEMU_PSCI_0_2_FN64_AFFINITY_INFO:
++    case QEMU_PSCI_0_2_FN_SYSTEM_RESET:
++    case QEMU_PSCI_0_2_FN_SYSTEM_OFF:
++    case QEMU_PSCI_0_1_FN_CPU_ON:
++    case QEMU_PSCI_0_2_FN_CPU_ON:
++    case QEMU_PSCI_0_2_FN64_CPU_ON:
++    case QEMU_PSCI_0_1_FN_CPU_OFF:
++    case QEMU_PSCI_0_2_FN_CPU_OFF:
++    case QEMU_PSCI_0_1_FN_CPU_SUSPEND:
++    case QEMU_PSCI_0_2_FN_CPU_SUSPEND:
++    case QEMU_PSCI_0_2_FN64_CPU_SUSPEND:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ void arm_handle_psci_call(ARMCPU *cpu)
+ {
+     /*
+@@ -80,6 +104,14 @@ void arm_handle_psci_call(ARMCPU *cpu)
+          */
+         param[i] = is_a64(env) ? env->xregs[i] : env->regs[i];
+     }
++    {
++        size_t *stat = CPU(cpu)->neg.tlb.c.stat;
++
++        qatomic_set(&stat[TLB_STAT_PSCI], stat[TLB_STAT_PSCI] + 1);
++        if (bql_locked()) {
++            qatomic_set(&stat[TLB_STAT_PSCI_BQL], stat[TLB_STAT_PSCI_BQL] + 1);
++        }
++    }
+     trace_arm_psci_call(param[0], param[1], param[2], param[3],
+                         arm_cpu_mp_affinity(cpu));
+ 
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index ec5a478..b6969fe 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -3704,6 +3704,15 @@ static bool trans_HVC(DisasContext *s, arg_i *a)
+         unallocated_encoding(s);
+         return true;
+     }
++#ifndef CONFIG_USER_ONLY
++    /* A call of the firmware is answered without leaving: see HELPER(hvc). */
++    if (s->current_el == 1 && has_el0_el1_alone(s) && !s->ss_active &&
++        !(tb_cflags(s->base.tb) & (CF_SINGLE_STEP | CF_USE_ICOUNT))) {
++        gen_a64_update_pc(s, 0);
++        gen_helper_hvc(tcg_env, tcg_constant_i32(syn_aa64_hvc(a->imm)));
++        return true;
++    }
++#endif
+     /*
+      * The pre HVC helper handles cases when HVC gets trapped
+      * as an undefined insn by runtime configuration.

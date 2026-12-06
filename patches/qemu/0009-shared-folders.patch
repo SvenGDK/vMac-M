@@ -1,0 +1,4019 @@
+Folders of Windows in macOS.
+
+- virtio-fs-local-pci shares a folder of Windows with macOS, which mounts it with its own virtio-fs
+  driver: mount_virtiofs TAG FOLDER. QEMU answers macOS's file requests itself, with no other
+  program. Memory-mapped files work, as macOS keeps them in its own page cache.
+- Files are known by their ID on NTFS and ReFS, and by their path elsewhere. Links are never
+  followed on Windows' side, so nothing outside the folder can be reached through one.
+- Permissions, owners and groups are kept as WSL keeps them ($LXMOD, $LXUID, $LXGID), extended
+  attributes in alternate data streams, named as macOS names them over SMB. Names that Windows does
+  not allow keep their characters in Unicode's private use area, as WSL keeps them.
+- virtio_pci_ascending_capabilities links a device's PCI capabilities in the order macOS 27 needs.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/virtio/Kconfig b/hw/virtio/Kconfig
+index 91cf833..1a8a2d5 100644
+--- a/hw/virtio/Kconfig
++++ b/hw/virtio/Kconfig
+@@ -107,6 +107,11 @@ config VHOST_USER_RNG
+     default y
+     depends on VIRTIO && VHOST_USER
+ 
++config VIRTIO_FS_LOCAL
++    bool
++    default y
++    depends on VIRTIO
++
+ config VHOST_USER_FS
+     bool
+     default y
+diff --git a/hw/virtio/meson.build b/hw/virtio/meson.build
+index b59f455..78ab09b 100644
+--- a/hw/virtio/meson.build
++++ b/hw/virtio/meson.build
+@@ -58,6 +58,9 @@ system_virtio_ss.add(when: 'CONFIG_VIRTIO_RTC', if_true: files('virtio-rtc.c'))
+ 
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_BALLOON', if_true: files('virtio-balloon.c'))
+ system_virtio_ss.add(when: 'CONFIG_VHOST_USER_FS', if_true: files('vhost-user-fs.c'))
++if host_os == 'windows'
++  system_virtio_ss.add(when: 'CONFIG_VIRTIO_FS_LOCAL', if_true: files('virtio-fs-local.c'))
++endif
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_PMEM', if_true: files('virtio-pmem.c'))
+ system_virtio_ss.add(when: 'CONFIG_VHOST_VSOCK', if_true: files('vhost-vsock.c'))
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_MEM', if_true: files('virtio-mem.c'))
+@@ -72,6 +75,9 @@ virtio_pci_ss.add(when: 'CONFIG_VHOST_USER_BLK', if_true: files('vhost-user-blk-
+ virtio_pci_ss.add(when: 'CONFIG_VHOST_USER_SCSI', if_true: files('vhost-user-scsi-pci.c'))
+ virtio_pci_ss.add(when: 'CONFIG_VHOST_SCSI', if_true: files('vhost-scsi-pci.c'))
+ virtio_pci_ss.add(when: 'CONFIG_VHOST_USER_FS', if_true: files('vhost-user-fs-pci.c'))
++if host_os == 'windows'
++  virtio_pci_ss.add(when: 'CONFIG_VIRTIO_FS_LOCAL', if_true: files('virtio-fs-local-pci.c'))
++endif
+ virtio_pci_ss.add(when: 'CONFIG_VHOST_USER_SCMI', if_true: files('vhost-user-scmi-pci.c'))
+ 
+ virtio_pci_ss.add(when: 'CONFIG_VIRTIO_CRYPTO', if_true: files('virtio-crypto-pci.c'))
+diff --git a/hw/virtio/virtio-fs-local-pci.c b/hw/virtio/virtio-fs-local-pci.c
+new file mode 100644
+index 0000000..1d053f7
+--- /dev/null
++++ b/hw/virtio/virtio-fs-local-pci.c
+@@ -0,0 +1,96 @@
++/*
++ * virtio-fs device that serves a folder of this host itself, on PCI
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/pci/pci.h"
++#include "hw/virtio/virtio-fs-local.h"
++#include "hw/virtio/virtio-pci.h"
++#include "qapi/error.h"
++#include "qemu/module.h"
++#include "qom/object.h"
++
++typedef struct VirtIOFSLocalPCI VirtIOFSLocalPCI;
++
++#define TYPE_VIRTIO_FS_LOCAL_PCI "virtio-fs-local-pci-base"
++DECLARE_INSTANCE_CHECKER(VirtIOFSLocalPCI, VIRTIO_FS_LOCAL_PCI,
++                         TYPE_VIRTIO_FS_LOCAL_PCI)
++
++struct VirtIOFSLocalPCI {
++    VirtIOPCIProxy parent_obj;
++    VirtIOFSLocal vdev;
++    bool ascending_capabilities;
++};
++
++static const Property virtio_fs_local_pci_properties[] = {
++    DEFINE_PROP_BIT("ioeventfd", VirtIOPCIProxy, flags,
++                    VIRTIO_PCI_FLAG_USE_IOEVENTFD_BIT, true),
++    DEFINE_PROP_UINT32("vectors", VirtIOPCIProxy, nvectors,
++                       DEV_NVECTORS_UNSPECIFIED),
++    DEFINE_PROP_BOOL("x-ascending-capabilities", VirtIOFSLocalPCI,
++                     ascending_capabilities, false),
++};
++
++static void virtio_fs_local_pci_realize(VirtIOPCIProxy *vpci_dev,
++                                        Error **errp)
++{
++    VirtIOFSLocalPCI *dev = VIRTIO_FS_LOCAL_PCI(vpci_dev);
++    DeviceState *vdev = DEVICE(&dev->vdev);
++
++    if (vpci_dev->nvectors == DEV_NVECTORS_UNSPECIFIED) {
++        /* the configuration, the high-priority queue and the request queue */
++        vpci_dev->nvectors = 3;
++    }
++    virtio_pci_force_virtio_1(vpci_dev);
++    if (!qdev_realize(vdev, BUS(&vpci_dev->bus), errp)) {
++        return;
++    }
++
++    if (dev->ascending_capabilities) {
++        virtio_pci_ascending_capabilities(vpci_dev);
++    }
++}
++
++static void virtio_fs_local_pci_class_init(ObjectClass *klass,
++                                           const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    VirtioPCIClass *k = VIRTIO_PCI_CLASS(klass);
++    PCIDeviceClass *pcidev_k = PCI_DEVICE_CLASS(klass);
++
++    k->realize = virtio_fs_local_pci_realize;
++    set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
++    device_class_set_props(dc, virtio_fs_local_pci_properties);
++    pcidev_k->vendor_id = PCI_VENDOR_ID_REDHAT_QUMRANET;
++    pcidev_k->device_id = 0; /* virtio 1: 0x1040 + the device's ID */
++    pcidev_k->revision = 0x00;
++    pcidev_k->class_id = PCI_CLASS_STORAGE_OTHER;
++}
++
++static void virtio_fs_local_pci_instance_init(Object *obj)
++{
++    VirtIOFSLocalPCI *dev = VIRTIO_FS_LOCAL_PCI(obj);
++
++    virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev),
++                                TYPE_VIRTIO_FS_LOCAL);
++}
++
++static const VirtioPCIDeviceTypeInfo virtio_fs_local_pci_info = {
++    .base_name     = TYPE_VIRTIO_FS_LOCAL_PCI,
++    .generic_name  = "virtio-fs-local-pci",
++    .instance_size = sizeof(VirtIOFSLocalPCI),
++    .instance_init = virtio_fs_local_pci_instance_init,
++    .class_init    = virtio_fs_local_pci_class_init,
++};
++
++static void virtio_fs_local_pci_register(void)
++{
++    virtio_pci_types_register(&virtio_fs_local_pci_info);
++}
++
++type_init(virtio_fs_local_pci_register);
+diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
+new file mode 100644
+index 0000000..4dc6ff0
+--- /dev/null
++++ b/hw/virtio/virtio-fs-local.c
+@@ -0,0 +1,3738 @@
++/*
++ * virtio-fs device that serves a folder of this host itself
++ *
++ * The guest's virtio-fs driver sends FUSE requests on the device's queues.
++ * QEMU's thread pool answers them from a folder of this Windows host, so the
++ * guest mounts the folder as it mounts one Virtualization.framework shares:
++ * memory-mapped files work, as the guest's own page cache holds them.
++ *
++ * Each inode the guest knows is a file of the folder, known by its file ID
++ * where the volume opens files by ID (NTFS, ReFS), else by its path from the
++ * folder.  Names are looked up in their folder's handle, one name at a time,
++ * and reparse points are never followed: a link shows as a link, and nothing
++ * outside the folder can be reached through one.
++ *
++ * Names that Windows does not allow (\ : * ? " < > | and control characters,
++ * a dot or space at the end) are kept in the private use area as WSL keeps
++ * them.  Permissions, owner and group are kept in the extended attributes
++ * $LXMOD, $LXUID and $LXGID, as WSL keeps them; a file without them shows as
++ * the requesting user's, 0644, or 0755 for a folder.  Extended attributes of
++ * the guest are alternate data streams, named as macOS names them over SMB:
++ * the resource fork is AFP_Resource, the Finder's information AFP_AfpInfo.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qemu/error-report.h"
++#include "qemu/bitops.h"
++#include "qemu/iov.h"
++#include "qemu/main-loop.h"
++#include "qemu/module.h"
++#include "qemu/timer.h"
++#include "qemu/aio.h"
++#include "qemu/aio-wait.h"
++#include "block/thread-pool.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/virtio/virtio.h"
++#include "hw/virtio/virtio-fs-local.h"
++#include "standard-headers/linux/fuse.h"
++#include "standard-headers/linux/virtio_fs.h"
++#include "standard-headers/linux/virtio_ids.h"
++
++#include <winioctl.h>
++#include <winternl.h>
++
++/* ------------------------------------------------------------------------ */
++/* Windows definitions the toolchain's headers may lack                      */
++
++#ifndef FILE_SUPPORTS_OPEN_BY_FILE_ID
++#define FILE_SUPPORTS_OPEN_BY_FILE_ID 0x01000000
++#endif
++#ifndef FILE_SUPPORTS_EXTENDED_ATTRIBUTES
++#define FILE_SUPPORTS_EXTENDED_ATTRIBUTES 0x00800000
++#endif
++#ifndef FILE_SUPPORTS_HARD_LINKS
++#define FILE_SUPPORTS_HARD_LINKS 0x00400000
++#endif
++#ifndef IO_REPARSE_TAG_LX_SYMLINK
++#define IO_REPARSE_TAG_LX_SYMLINK 0xA000001DL
++#endif
++#ifndef IO_REPARSE_TAG_SYMLINK
++#define IO_REPARSE_TAG_SYMLINK 0xA000000CL
++#endif
++#ifndef IO_REPARSE_TAG_MOUNT_POINT
++#define IO_REPARSE_TAG_MOUNT_POINT 0xA0000003L
++#endif
++#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
++#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
++#endif
++
++#define FS_FILE_OPEN                0x00000001
++#define FS_FILE_CREATE              0x00000002
++#define FS_FILE_OPEN_IF             0x00000003
++#define FS_FILE_OVERWRITE_IF        0x00000005
++#define FS_FILE_DIRECTORY_FILE      0x00000001
++#define FS_FILE_SYNCHRONOUS_IO      0x00000020
++#define FS_FILE_NON_DIRECTORY_FILE  0x00000040
++#define FS_FILE_OPEN_FOR_BACKUP     0x00004000
++#define FS_FILE_OPEN_REPARSE_POINT  0x00200000
++#define FS_FILE_CREATED             2
++#define FS_OBJ_CASE_INSENSITIVE     0x00000040
++#define FS_OBJ_DONT_REPARSE         0x00001000
++
++#define FS_STATUS_NO_EAS_ON_FILE        ((NTSTATUS)0xC0000052L)
++#define FS_STATUS_NO_MORE_EAS           ((NTSTATUS)0x80000012L)
++#define FS_STATUS_FILE_IS_A_DIRECTORY   ((NTSTATUS)0xC00000BAL)
++#define FS_STATUS_NOT_A_DIRECTORY       ((NTSTATUS)0xC0000103L)
++#define FS_STATUS_INVALID_PARAMETER     ((NTSTATUS)0xC000000DL)
++#define FS_STATUS_REPARSE_ENCOUNTERED   ((NTSTATUS)0xC000050BL)
++#define FS_STATUS_EAS_NOT_SUPPORTED     ((NTSTATUS)0xC000004FL)
++#define FS_STATUS_ACCESS_DENIED         ((NTSTATUS)0xC0000022L)
++#define FS_STATUS_INVALID_INFO_CLASS    ((NTSTATUS)0xC0000003L)
++#define FS_STATUS_NOT_SUPPORTED         ((NTSTATUS)0xC00000BBL)
++
++/* FILE_INFORMATION_CLASS values for NtSetInformationFile */
++#define FS_FileRenameInformation 10
++#define FS_FileLinkInformation 11
++#define FS_FileRenameInformationEx 65
++
++typedef struct FsFileLinkInformation {
++    BOOLEAN ReplaceIfExists;
++    HANDLE RootDirectory;
++    ULONG FileNameLength;
++    WCHAR FileName[1];
++} FsFileLinkInformation;
++
++/* FILE_INFO_BY_HANDLE_CLASS values of Windows 10 1709 and later */
++#define FS_FileDispositionInfoEx 21
++#define FS_FILE_DISPOSITION_DELETE          0x00000001
++#define FS_FILE_DISPOSITION_POSIX_SEMANTICS 0x00000002
++#define FS_FILE_DISPOSITION_IGNORE_READONLY 0x00000010
++#define FS_FILE_RENAME_REPLACE_IF_EXISTS    0x00000001
++#define FS_FILE_RENAME_POSIX_SEMANTICS      0x00000002
++#define FS_FILE_RENAME_IGNORE_READONLY      0x00000040
++
++typedef struct FsDispositionInfoEx {
++    ULONG Flags;
++} FsDispositionInfoEx;
++
++typedef struct FsRenameInfoEx {
++    ULONG Flags;
++    HANDLE RootDirectory;
++    ULONG FileNameLength;
++    WCHAR FileName[1];
++} FsRenameInfoEx;
++
++typedef struct FsFullEaInformation {
++    ULONG NextEntryOffset;
++    UCHAR Flags;
++    UCHAR EaNameLength;
++    USHORT EaValueLength;
++    CHAR EaName[1];
++} FsFullEaInformation;
++
++typedef struct FsGetEaInformation {
++    ULONG NextEntryOffset;
++    UCHAR EaNameLength;
++    CHAR EaName[1];
++} FsGetEaInformation;
++
++/* REPARSE_DATA_BUFFER, which only the DDK declares */
++typedef struct FsReparseData {
++    ULONG ReparseTag;
++    USHORT ReparseDataLength;
++    USHORT Reserved;
++    union {
++        struct {
++            USHORT SubstituteNameOffset;
++            USHORT SubstituteNameLength;
++            USHORT PrintNameOffset;
++            USHORT PrintNameLength;
++            ULONG Flags;
++            WCHAR PathBuffer[1];
++        } Symlink;
++        struct {
++            USHORT SubstituteNameOffset;
++            USHORT SubstituteNameLength;
++            USHORT PrintNameOffset;
++            USHORT PrintNameLength;
++            WCHAR PathBuffer[1];
++        } MountPoint;
++        struct {
++            ULONG Version;
++            CHAR Target[1];
++        } Lx;
++        UCHAR Generic[1];
++    };
++} FsReparseData;
++#define FS_SYMLINK_FLAG_RELATIVE 1
++#define FS_REPARSE_MAX (16 * 1024)
++
++typedef NTSTATUS (NTAPI *FsNtCreateFile)(PHANDLE, ACCESS_MASK,
++                                          POBJECT_ATTRIBUTES,
++                                          PIO_STATUS_BLOCK, PLARGE_INTEGER,
++                                          ULONG, ULONG, ULONG, ULONG, PVOID,
++                                          ULONG);
++typedef NTSTATUS (NTAPI *FsNtQueryEaFile)(HANDLE, PIO_STATUS_BLOCK, PVOID,
++                                           ULONG, BOOLEAN, PVOID, ULONG,
++                                           PULONG, BOOLEAN);
++typedef NTSTATUS (NTAPI *FsNtSetEaFile)(HANDLE, PIO_STATUS_BLOCK, PVOID,
++                                         ULONG);
++typedef NTSTATUS (NTAPI *FsNtSetInformationFile)(HANDLE, PIO_STATUS_BLOCK,
++                                                  PVOID, ULONG, ULONG);
++typedef ULONG (NTAPI *FsRtlNtStatusToDosError)(NTSTATUS);
++typedef int (WINAPI *FsNormalizeString)(int, LPCWSTR, int, LPWSTR, int);
++
++static FsNtCreateFile pNtCreateFile;
++static FsNtQueryEaFile pNtQueryEaFile;
++static FsNtSetEaFile pNtSetEaFile;
++static FsNtSetInformationFile pNtSetInformationFile;
++static FsRtlNtStatusToDosError pRtlNtStatusToDosError;
++static FsNormalizeString pNormalizeString;
++
++/* ------------------------------------------------------------------------ */
++/* Errors, as the guest numbers them                                         */
++
++typedef enum FsErr {
++    FE_PERM = 1, FE_NOENT, FE_IO, FE_NXIO, FE_BADF, FE_NOMEM, FE_ACCES,
++    FE_BUSY, FE_EXIST, FE_XDEV, FE_NOTDIR, FE_ISDIR, FE_INVAL, FE_FBIG,
++    FE_NOSPC, FE_ROFS, FE_MLINK, FE_RANGE, FE_NAMETOOLONG, FE_NOSYS,
++    FE_NOTEMPTY, FE_LOOP, FE_NODATA, FE_NOTSUP, FE_STALE, FE_AGAIN,
++    FE_COUNT
++} FsErr;
++
++/* FUSE carries Linux's numbers; macOS's driver turns them into its own. */
++static const int16_t fs_errno_linux[FE_COUNT] = {
++    [FE_PERM] = 1, [FE_NOENT] = 2, [FE_IO] = 5, [FE_NXIO] = 6,
++    [FE_BADF] = 9, [FE_NOMEM] = 12, [FE_ACCES] = 13, [FE_BUSY] = 16,
++    [FE_EXIST] = 17, [FE_XDEV] = 18, [FE_NOTDIR] = 20, [FE_ISDIR] = 21,
++    [FE_INVAL] = 22, [FE_FBIG] = 27, [FE_NOSPC] = 28, [FE_ROFS] = 30,
++    [FE_MLINK] = 31, [FE_RANGE] = 34, [FE_NAMETOOLONG] = 36,
++    [FE_NOSYS] = 38, [FE_NOTEMPTY] = 39, [FE_LOOP] = 40, [FE_NODATA] = 61,
++    [FE_NOTSUP] = 95, [FE_STALE] = 116, [FE_AGAIN] = 11,
++};
++
++static int fs_win_error(DWORD e)
++{
++    switch (e) {
++    case ERROR_SUCCESS:
++        return 0;
++    case ERROR_FILE_NOT_FOUND:
++    case ERROR_PATH_NOT_FOUND:
++    case ERROR_BAD_PATHNAME:
++    case ERROR_DELETE_PENDING:
++    case ERROR_INVALID_DRIVE:
++    case ERROR_BAD_NETPATH:
++    case ERROR_BAD_NET_NAME:
++        return -FE_NOENT;
++    case ERROR_ACCESS_DENIED:
++    case ERROR_NETWORK_ACCESS_DENIED:
++    case ERROR_CANT_ACCESS_FILE:
++        return -FE_ACCES;
++    case ERROR_SHARING_VIOLATION:
++    case ERROR_LOCK_VIOLATION:
++    case ERROR_USER_MAPPED_FILE:
++    case ERROR_BUSY:
++        return -FE_BUSY;
++    case ERROR_FILE_EXISTS:
++    case ERROR_ALREADY_EXISTS:
++        return -FE_EXIST;
++    case ERROR_DIR_NOT_EMPTY:
++        return -FE_NOTEMPTY;
++    case ERROR_DISK_FULL:
++    case ERROR_HANDLE_DISK_FULL:
++    case ERROR_DISK_QUOTA_EXCEEDED:
++        return -FE_NOSPC;
++    case ERROR_WRITE_PROTECT:
++        return -FE_ROFS;
++    case ERROR_NOT_SAME_DEVICE:
++        return -FE_XDEV;
++    case ERROR_INVALID_HANDLE:
++        return -FE_BADF;
++    case ERROR_NOT_ENOUGH_MEMORY:
++    case ERROR_OUTOFMEMORY:
++    case ERROR_NO_SYSTEM_RESOURCES:
++        return -FE_NOMEM;
++    case ERROR_FILENAME_EXCED_RANGE:
++    case ERROR_BUFFER_OVERFLOW:
++        return -FE_NAMETOOLONG;
++    case ERROR_DIRECTORY:
++        return -FE_NOTDIR;
++    case ERROR_INVALID_NAME:
++    case ERROR_INVALID_PARAMETER:
++    case ERROR_NEGATIVE_SEEK:
++        return -FE_INVAL;
++    case ERROR_NOT_SUPPORTED:
++    case ERROR_INVALID_FUNCTION:
++    case ERROR_EAS_NOT_SUPPORTED:
++        return -FE_NOTSUP;
++    case ERROR_PRIVILEGE_NOT_HELD:
++        return -FE_PERM;
++    case ERROR_CANT_RESOLVE_FILENAME:
++    case ERROR_STOPPED_ON_SYMLINK:
++        return -FE_LOOP;
++    case ERROR_FILE_TOO_LARGE:
++        return -FE_FBIG;
++    case ERROR_TOO_MANY_LINKS:
++        return -FE_MLINK;
++    default: {
++        /* Each such error once in the log: it has no closer meaning yet. */
++        static unsigned long logged[4096 / (8 * sizeof(unsigned long))];
++        if (e >= 4096 || !test_and_set_bit(e, logged)) {
++            warn_report("virtio-fs-local: Windows error %lu became EIO",
++                        (unsigned long)e);
++        }
++        return -FE_IO;
++    }
++    }
++}
++
++static int fs_nt_error(NTSTATUS st)
++{
++    if (st == FS_STATUS_FILE_IS_A_DIRECTORY) {
++        return -FE_ISDIR;
++    }
++    if (st == FS_STATUS_NOT_A_DIRECTORY) {
++        return -FE_NOTDIR;
++    }
++    if (st == FS_STATUS_REPARSE_ENCOUNTERED) {
++        return -FE_LOOP;
++    }
++    return fs_win_error(pRtlNtStatusToDosError(st));
++}
++
++static int fs_last_error(void)
++{
++    return fs_win_error(GetLastError());
++}
++
++/* ------------------------------------------------------------------------ */
++/* The folder's state                                                        */
++
++#define FS_ROOT_ID 1
++#define FS_MAX_WRITE (1024 * 1024)
++#define FS_MAX_REQUEST (FS_MAX_WRITE + 64 * 1024)
++#define FS_NAME_MAX 255
++#define FS_PATH_MAX 32000
++
++/* POSIX's file types and dirent types, as both guests number them */
++#define FS_S_IFMT   0170000
++#define FS_S_IFDIR  0040000
++#define FS_S_IFREG  0100000
++#define FS_S_IFLNK  0120000
++#define FS_DT_DIR   4
++#define FS_DT_REG   8
++#define FS_DT_LNK   10
++
++typedef struct FsInode {
++    uint64_t nodeid;
++    uint64_t nlookup;
++    FILE_ID_128 id;             /* by ID */
++    WCHAR *path;                /* by path: from the folder, L"" for it */
++    bool is_dir;
++    bool gone;                  /* by path: deleted or replaced */
++} FsInode;
++
++/* What a request needs of an inode, copied out of the table */
++typedef struct FsNode {
++    uint64_t nodeid;
++    FILE_ID_128 id;
++    WCHAR *path;
++    bool is_dir;
++} FsNode;
++
++typedef struct FsDirEntry {
++    WCHAR *name;
++    uint32_t name_len;
++    uint64_t ino;
++    uint32_t type;
++} FsDirEntry;
++
++typedef struct FsHandle {
++    uint64_t fh;
++    unsigned refs;
++    HANDLE h;
++    bool is_dir;
++    bool writable;
++    bool readable;
++    uint64_t nodeid;
++    uint64_t ino;
++    /* A folder's names, read at its first READDIR, then from there */
++    QemuMutex dir_lock;
++    GArray *entries;
++} FsHandle;
++
++struct FsLocalHost {
++    QemuMutex lock;
++    HANDLE root;
++    WCHAR *root_path;           /* \\?\ path of the folder */
++    bool by_id;
++    bool has_ea;
++    bool has_streams;
++    bool has_hardlinks;
++    bool drive_root;
++    uint32_t cluster;
++    GHashTable *inodes;         /* nodeid -> FsInode */
++    GHashTable *ids;            /* FILE_ID_128 -> FsInode, by ID */
++    GHashTable *paths;          /* upper-case path -> FsInode, by path */
++    GHashTable *handles;        /* fh -> FsHandle */
++    uint64_t next_nodeid;
++    uint64_t next_fh;
++    uint64_t root_ino;
++    bool initialized;
++    uint32_t minor;
++};
++
++typedef struct FsRequest {
++    VirtQueueElement elem;      /* first: virtqueue_pop makes the request */
++    VirtIOFSLocal *s;
++    VirtQueue *vq;
++    size_t reply_len;
++    int64_t popped;             /* when it came, for the trace's times */
++    int64_t answered;           /* when the thread had the reply */
++} FsRequest;
++
++/* One request as the handlers see it */
++typedef struct FsCall {
++    VirtIOFSLocal *s;
++    FsLocalHost *h;
++    const struct fuse_in_header *in;
++    const uint8_t *arg;
++    size_t arg_len;
++    uint8_t *out;               /* the reply after its header */
++    size_t out_len;
++    size_t out_cap;
++    bool no_reply;
++} FsCall;
++
++static guint fs_id_hash(gconstpointer key)
++{
++    const uint64_t *v = key;
++    return g_int64_hash(&v[0]) ^ g_int64_hash(&v[1]);
++}
++
++static gboolean fs_id_equal(gconstpointer a, gconstpointer b)
++{
++    return memcmp(a, b, sizeof(FILE_ID_128)) == 0;
++}
++
++static guint fs_path_hash(gconstpointer key)
++{
++    const WCHAR *p = key;
++    guint hash = 5381;
++    for (; *p; p++) {
++        hash = hash * 33 + *p;
++    }
++    return hash;
++}
++
++static gboolean fs_path_equal(gconstpointer a, gconstpointer b)
++{
++    return wcscmp(a, b) == 0;
++}
++
++static WCHAR *fs_path_key(const WCHAR *path)
++{
++    WCHAR *key = wcsdup(path);
++    CharUpperW(key);
++    return key;
++}
++
++static uint64_t fs_ino_of(const FILE_ID_128 *id)
++{
++    uint64_t v[2];
++    memcpy(v, id, sizeof(v));
++    v[0] ^= v[1];
++    return v[0] ? v[0] : 2;
++}
++
++static uint64_t fs_ino_of_path(const WCHAR *path)
++{
++    /* FNV-1a of the upper-case path */
++    uint64_t hash = 0xcbf29ce484222325ULL;
++    for (; *path; path++) {
++        hash ^= (uint64_t)towupper(*path);
++        hash *= 0x100000001b3ULL;
++    }
++    return hash > 2 ? hash : hash + 3;
++}
++
++static void fs_inode_free(gpointer data)
++{
++    FsInode *inode = data;
++    free(inode->path);
++    g_free(inode);
++}
++
++static void fs_node_clear(FsNode *node)
++{
++    free(node->path);
++    node->path = NULL;
++}
++
++/* Copies what a request needs of inode @nodeid. */
++static int fs_node_get(FsLocalHost *h, uint64_t nodeid, FsNode *node)
++{
++    FsInode *inode;
++    int ret = 0;
++
++    memset(node, 0, sizeof(*node));
++    qemu_mutex_lock(&h->lock);
++    inode = g_hash_table_lookup(h->inodes, &nodeid);
++    if (!inode) {
++        ret = -FE_STALE;
++    } else if (inode->gone) {
++        ret = -FE_NOENT;
++    } else {
++        node->nodeid = nodeid;
++        node->id = inode->id;
++        node->is_dir = inode->is_dir;
++        node->path = inode->path ? wcsdup(inode->path) : NULL;
++        if (inode->path && !node->path) {
++            ret = -FE_NOMEM;
++        }
++    }
++    qemu_mutex_unlock(&h->lock);
++    return ret;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Names                                                                     */
++
++/* Whether Windows allows @c in a name; else it is kept at 0xF000 + c. */
++static bool fs_char_allowed(WCHAR c)
++{
++    return c >= 0x20 && !wcschr(L"\\:*?\"<>|", c);
++}
++
++/*
++ * The host's name for the guest's @name of @len bytes, into @out of
++ * FS_NAME_MAX + 1 characters: its length, or a negative error.
++ */
++static int fs_name_to_host(const char *name, size_t len, WCHAR *out,
++                           bool normalize)
++{
++    WCHAR wide[FS_NAME_MAX + 1];
++    int n, i;
++
++    if (len == 0 || memchr(name, '/', len) || memchr(name, '\0', len) ||
++        (len == 1 && name[0] == '.') ||
++        (len == 2 && name[0] == '.' && name[1] == '.')) {
++        return -FE_INVAL;
++    }
++    if (len > FS_NAME_MAX * 3) {
++        return -FE_NAMETOOLONG;
++    }
++    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, len,
++                            wide, FS_NAME_MAX);
++    if (n <= 0) {
++        return GetLastError() == ERROR_INSUFFICIENT_BUFFER ?
++               -FE_NAMETOOLONG : -FE_INVAL;
++    }
++    if (normalize && pNormalizeString) {
++        WCHAR norm[FS_NAME_MAX + 1];
++        int m = pNormalizeString(1 /* NormalizationC */, wide, n, norm,
++                                 FS_NAME_MAX);
++        if (m > 0 && m <= FS_NAME_MAX) {
++            memcpy(wide, norm, m * sizeof(WCHAR));
++            n = m;
++        }
++    }
++    for (i = 0; i < n; i++) {
++        WCHAR c = wide[i];
++        bool last = i == n - 1;
++        if (!fs_char_allowed(c) || (last && (c == L'.' || c == L' '))) {
++            c = 0xF000 + c;
++        }
++        out[i] = c;
++    }
++    out[n] = 0;
++    return n;
++}
++
++/* The guest's name for the host's @name of @len characters, into @out. */
++static int fs_name_to_guest(const WCHAR *name, size_t len, char *out,
++                            size_t cap)
++{
++    WCHAR buf[FS_NAME_MAX + 1];
++    size_t i;
++    int n;
++
++    if (len > FS_NAME_MAX) {
++        return -FE_NAMETOOLONG;
++    }
++    for (i = 0; i < len; i++) {
++        WCHAR c = name[i];
++        buf[i] = c >= 0xF000 && c < 0xF080 &&
++                 (c - 0xF000 < 0x20 || !fs_char_allowed(c - 0xF000) ||
++                  ((c == 0xF02E || c == 0xF020) && i == len - 1)) ?
++                 c - 0xF000 : c;
++    }
++    n = WideCharToMultiByte(CP_UTF8, 0, buf, len, out, cap, NULL, NULL);
++    return n > 0 ? n : -FE_NAMETOOLONG;
++}
++
++/* The NUL-terminated name at @arg of @len bytes, or NULL. */
++static const char *fs_arg_name(const uint8_t *arg, size_t len, size_t *used)
++{
++    const uint8_t *end = memchr(arg, '\0', len);
++    if (!end || end == arg) {
++        return NULL;
++    }
++    *used = end - arg + 1;
++    return (const char *)arg;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Opening files                                                             */
++
++static NTSTATUS fs_nt_open(HANDLE dir, const WCHAR *name, size_t name_len,
++                           ACCESS_MASK access, ULONG attributes,
++                           ULONG disposition, ULONG options, ULONG obj_flags,
++                           HANDLE *out, ULONG_PTR *information)
++{
++    UNICODE_STRING us;
++    OBJECT_ATTRIBUTES oa;
++    IO_STATUS_BLOCK iosb;
++    NTSTATUS st;
++
++    us.Buffer = (PWSTR)name;
++    us.Length = us.MaximumLength = name_len * sizeof(WCHAR);
++    memset(&oa, 0, sizeof(oa));
++    oa.Length = sizeof(oa);
++    oa.RootDirectory = dir;
++    oa.ObjectName = &us;
++    oa.Attributes = FS_OBJ_CASE_INSENSITIVE | obj_flags;
++    memset(&iosb, 0, sizeof(iosb));
++    st = pNtCreateFile(out, access | SYNCHRONIZE, &oa, &iosb, NULL,
++                       attributes, FILE_SHARE_READ | FILE_SHARE_WRITE |
++                       FILE_SHARE_DELETE, disposition,
++                       options | FS_FILE_SYNCHRONOUS_IO |
++                       FS_FILE_OPEN_FOR_BACKUP, NULL, 0);
++    if (st == FS_STATUS_INVALID_PARAMETER && (obj_flags & FS_OBJ_DONT_REPARSE)) {
++        /* Windows before 10 1709 does not know the flag. */
++        oa.Attributes &= ~FS_OBJ_DONT_REPARSE;
++        st = pNtCreateFile(out, access | SYNCHRONIZE, &oa, &iosb, NULL,
++                           attributes, FILE_SHARE_READ | FILE_SHARE_WRITE |
++                           FILE_SHARE_DELETE, disposition,
++                           options | FS_FILE_SYNCHRONOUS_IO |
++                           FS_FILE_OPEN_FOR_BACKUP, NULL, 0);
++    }
++    if (information) {
++        *information = iosb.Information;
++    }
++    if (!NT_SUCCESS(st)) {
++        *out = INVALID_HANDLE_VALUE;
++    }
++    return st;
++}
++
++/* Opens @node itself, without following it if it is a link. */
++static int fs_open_node(FsLocalHost *h, const FsNode *node,
++                        ACCESS_MASK access, ULONG options, HANDLE *out)
++{
++    if (h->by_id) {
++        FILE_ID_DESCRIPTOR desc = { .dwSize = sizeof(desc) };
++        desc.Type = ExtendedFileIdType;
++        desc.ExtendedFileId = node->id;
++        *out = OpenFileById(h->root, &desc, access | SYNCHRONIZE,
++                            FILE_SHARE_READ | FILE_SHARE_WRITE |
++                            FILE_SHARE_DELETE, NULL,
++                            FILE_FLAG_BACKUP_SEMANTICS |
++                            FILE_FLAG_OPEN_REPARSE_POINT);
++        if (*out == INVALID_HANDLE_VALUE) {
++            DWORD e = GetLastError();
++            /* A file that has gone since the guest looked it up */
++            return e == ERROR_INVALID_PARAMETER ? -FE_NOENT : fs_win_error(e);
++        }
++        if ((options & FS_FILE_NON_DIRECTORY_FILE) && node->is_dir) {
++            CloseHandle(*out);
++            *out = INVALID_HANDLE_VALUE;
++            return -FE_ISDIR;
++        }
++        if ((options & FS_FILE_DIRECTORY_FILE) && !node->is_dir) {
++            CloseHandle(*out);
++            *out = INVALID_HANDLE_VALUE;
++            return -FE_NOTDIR;
++        }
++        return 0;
++    } else {
++        NTSTATUS st = fs_nt_open(h->root, node->path, wcslen(node->path),
++                                 access, 0, FS_FILE_OPEN,
++                                 options | FS_FILE_OPEN_REPARSE_POINT,
++                                 FS_OBJ_DONT_REPARSE, out, NULL);
++        return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++    }
++}
++
++/* ------------------------------------------------------------------------ */
++/* Attributes                                                                */
++
++static void fs_time_to_unix(LARGE_INTEGER t, uint64_t *sec, uint32_t *nsec)
++{
++    int64_t v = t.QuadPart - 116444736000000000LL;
++    int64_t s = v / 10000000;
++    int64_t r = v % 10000000;
++    if (r < 0) {
++        r += 10000000;
++        s--;
++    }
++    *sec = (uint64_t)s;
++    *nsec = (uint32_t)(r * 100);
++}
++
++static LARGE_INTEGER fs_time_from_unix(uint64_t sec, uint32_t nsec)
++{
++    LARGE_INTEGER t;
++    t.QuadPart = (int64_t)sec * 10000000 + nsec / 100 + 116444736000000000LL;
++    return t;
++}
++
++typedef struct FsMeta {
++    bool has_mode, has_uid, has_gid;
++    uint32_t mode, uid, gid;
++} FsMeta;
++
++/* Reads $LXMOD, $LXUID and $LXGID of a file open with FILE_READ_EA. */
++static void fs_read_meta(FsLocalHost *h, HANDLE fh, FsMeta *meta)
++{
++    union {
++        FsFullEaInformation ea;
++        uint8_t bytes[4096];
++    } buf;
++    IO_STATUS_BLOCK iosb;
++    NTSTATUS st;
++    size_t off = 0;
++
++    memset(meta, 0, sizeof(*meta));
++    if (!h->has_ea) {
++        return;
++    }
++    st = pNtQueryEaFile(fh, &iosb, &buf, sizeof(buf), FALSE, NULL, 0, NULL,
++                        TRUE);
++    if (!NT_SUCCESS(st)) {
++        return;
++    }
++    for (;;) {
++        FsFullEaInformation *ea = (FsFullEaInformation *)(buf.bytes + off);
++        if (off + sizeof(*ea) > sizeof(buf)) {
++            break;
++        }
++        if (ea->EaValueLength == 4 && ea->EaNameLength == 6) {
++            uint32_t v;
++            memcpy(&v, ea->EaName + 7, 4);
++            if (!memcmp(ea->EaName, "$LXMOD", 6)) {
++                meta->has_mode = true;
++                meta->mode = v;
++            } else if (!memcmp(ea->EaName, "$LXUID", 6)) {
++                meta->has_uid = true;
++                meta->uid = v;
++            } else if (!memcmp(ea->EaName, "$LXGID", 6)) {
++                meta->has_gid = true;
++                meta->gid = v;
++            }
++        }
++        if (!ea->NextEntryOffset) {
++            break;
++        }
++        off += ea->NextEntryOffset;
++    }
++}
++
++/* Writes the values of @meta that are set, on a file open with FILE_WRITE_EA. */
++static int fs_write_meta(FsLocalHost *h, HANDLE fh, const FsMeta *meta)
++{
++    uint8_t buf[3 * 24];
++    size_t off = 0, last = 0;
++    IO_STATUS_BLOCK iosb;
++    NTSTATUS st;
++    static const char *names[3] = { "$LXMOD", "$LXUID", "$LXGID" };
++    bool has[3] = { meta->has_mode, meta->has_uid, meta->has_gid };
++    uint32_t values[3] = { meta->mode, meta->uid, meta->gid };
++    int i;
++
++    if (!h->has_ea) {
++        return -FE_NOTSUP;
++    }
++    memset(buf, 0, sizeof(buf));
++    for (i = 0; i < 3; i++) {
++        FsFullEaInformation *ea;
++        if (!has[i]) {
++            continue;
++        }
++        ea = (FsFullEaInformation *)(buf + off);
++        if (off) {
++            ((FsFullEaInformation *)(buf + last))->NextEntryOffset = off - last;
++        }
++        ea->EaNameLength = 6;
++        ea->EaValueLength = 4;
++        memcpy(ea->EaName, names[i], 7);
++        memcpy(ea->EaName + 7, &values[i], 4);
++        last = off;
++        off += ROUND_UP(offsetof(FsFullEaInformation, EaName) + 7 + 4, 4);
++    }
++    if (!off) {
++        return 0;
++    }
++    st = pNtSetEaFile(fh, &iosb, buf, off);
++    return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++}
++
++/* The target of the link open as @fh, in the guest's form, or an error. */
++static int fs_read_link(FsLocalHost *h, HANDLE fh, char *out, size_t cap,
++                        size_t *len);
++
++/* The attributes of the file open as @fh, for request @in. */
++static int fs_stat(FsLocalHost *h, HANDLE fh, const struct fuse_in_header *in,
++                   struct fuse_attr *attr, FILE_ID_128 *id_out,
++                   bool *is_dir_out)
++{
++    FILE_BASIC_INFO basic;
++    FILE_STANDARD_INFO standard;
++    FILE_ID_INFO idinfo;
++    FILE_ATTRIBUTE_TAG_INFO tag;
++    FsMeta meta;
++    uint32_t perm;
++    bool is_dir, is_link = false;
++
++    if (!GetFileInformationByHandleEx(fh, FileBasicInfo, &basic,
++                                      sizeof(basic)) ||
++        !GetFileInformationByHandleEx(fh, FileStandardInfo, &standard,
++                                      sizeof(standard))) {
++        return fs_last_error();
++    }
++    memset(&idinfo, 0, sizeof(idinfo));
++    if (h->by_id &&
++        !GetFileInformationByHandleEx(fh, FileIdInfo, &idinfo,
++                                      sizeof(idinfo))) {
++        return fs_last_error();
++    }
++    is_dir = standard.Directory;
++    if (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT &&
++        GetFileInformationByHandleEx(fh, FileAttributeTagInfo, &tag,
++                                     sizeof(tag))) {
++        is_link = tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
++                  tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT ||
++                  tag.ReparseTag == IO_REPARSE_TAG_LX_SYMLINK;
++    }
++
++    memset(attr, 0, sizeof(*attr));
++    attr->ino = h->by_id ? fs_ino_of(&idinfo.FileId) : 0;
++    attr->size = standard.EndOfFile.QuadPart;
++    attr->blocks = (standard.AllocationSize.QuadPart + 511) / 512;
++    fs_time_to_unix(basic.LastAccessTime, &attr->atime, &attr->atimensec);
++    fs_time_to_unix(basic.LastWriteTime, &attr->mtime, &attr->mtimensec);
++    fs_time_to_unix(basic.ChangeTime, &attr->ctime, &attr->ctimensec);
++    attr->nlink = is_dir ? 1 : MAX(standard.NumberOfLinks, 1);
++    attr->blksize = 65536;
++
++    fs_read_meta(h, fh, &meta);
++    attr->uid = meta.has_uid ? meta.uid : in->uid;
++    attr->gid = meta.has_gid ? meta.gid : in->gid;
++    if (is_link) {
++        char target[FS_PATH_MAX];
++        size_t len = 0;
++        attr->mode = FS_S_IFLNK | 0777;
++        if (fs_read_link(h, fh, target, sizeof(target), &len) == 0) {
++            attr->size = len;
++        }
++        is_dir = false;
++    } else {
++        perm = is_dir ? 0755 : 0644;
++        if (meta.has_mode) {
++            perm = meta.mode & 07777;
++        }
++        if (basic.FileAttributes & FILE_ATTRIBUTE_READONLY && !is_dir) {
++            perm &= ~0222;
++        }
++        attr->mode = (is_dir ? FS_S_IFDIR : FS_S_IFREG) | perm;
++    }
++    if (id_out) {
++        *id_out = idinfo.FileId;
++    }
++    if (is_dir_out) {
++        *is_dir_out = is_dir;
++    }
++    return 0;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Links                                                                     */
++
++/* Writes @wide of @n characters as UTF-8 into @out, / for \. */
++static int fs_link_to_guest(const WCHAR *wide, size_t n, char *out, size_t cap,
++                            size_t *len)
++{
++    WCHAR *copy = g_new(WCHAR, n + 1);
++    size_t i;
++    int m;
++
++    for (i = 0; i < n; i++) {
++        copy[i] = wide[i] == L'\\' ? L'/' : wide[i];
++    }
++    m = n ? WideCharToMultiByte(CP_UTF8, 0, copy, n, out, cap, NULL, NULL) : 0;
++    g_free(copy);
++    if (n && m <= 0) {
++        return -FE_NAMETOOLONG;
++    }
++    *len = m;
++    return 0;
++}
++
++static int fs_read_link(FsLocalHost *h, HANDLE fh, char *out, size_t cap,
++                        size_t *len)
++{
++    FsReparseData *rd = g_malloc(FS_REPARSE_MAX);
++    DWORD got;
++    int ret;
++
++    if (!DeviceIoControl(fh, FSCTL_GET_REPARSE_POINT, NULL, 0, rd,
++                         FS_REPARSE_MAX, &got, NULL)) {
++        ret = fs_last_error();
++        goto out;
++    }
++    if (rd->ReparseTag == IO_REPARSE_TAG_LX_SYMLINK) {
++        size_t n = rd->ReparseDataLength >= 4 ? rd->ReparseDataLength - 4 : 0;
++        if (n > cap) {
++            ret = -FE_NAMETOOLONG;
++            goto out;
++        }
++        memcpy(out, rd->Lx.Target, n);
++        *len = n;
++        ret = 0;
++    } else if (rd->ReparseTag == IO_REPARSE_TAG_SYMLINK ||
++               rd->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
++        bool symlink = rd->ReparseTag == IO_REPARSE_TAG_SYMLINK;
++        WCHAR *buffer = symlink ? rd->Symlink.PathBuffer :
++                                  rd->MountPoint.PathBuffer;
++        USHORT off = symlink ? rd->Symlink.SubstituteNameOffset :
++                               rd->MountPoint.SubstituteNameOffset;
++        USHORT n = symlink ? rd->Symlink.SubstituteNameLength :
++                             rd->MountPoint.SubstituteNameLength;
++        WCHAR *target = buffer + off / sizeof(WCHAR);
++        size_t chars = n / sizeof(WCHAR);
++        bool relative = symlink && (rd->Symlink.Flags & FS_SYMLINK_FLAG_RELATIVE);
++
++        if ((const uint8_t *)(target + chars) > (const uint8_t *)rd + got) {
++            ret = -FE_IO;
++            goto out;
++        }
++        if (!relative) {
++            /* \??\C:\... : an absolute path of this host */
++            size_t root_len = wcslen(h->root_path) - 4; /* without \\?\ */
++            const WCHAR *root = h->root_path + 4;
++            if (chars >= 4 && !wcsncmp(target, L"\\??\\", 4)) {
++                target += 4;
++                chars -= 4;
++            }
++            if (chars > root_len && !_wcsnicmp(target, root, root_len) &&
++                target[root_len] == L'\\') {
++                /* Inside the folder: from the folder's top, as the guest's
++                 * mount point sees it, with no host path in it. */
++                WCHAR path[FS_PATH_MAX];
++                WCHAR link_path[FS_PATH_MAX];
++                DWORD link_len = GetFinalPathNameByHandleW(
++                    fh, link_path, FS_PATH_MAX, FILE_NAME_NORMALIZED);
++                size_t depth = 0, i, k = 0;
++                if (link_len && link_len < FS_PATH_MAX &&
++                    !_wcsnicmp(link_path, h->root_path, wcslen(h->root_path))) {
++                    for (i = wcslen(h->root_path); i < link_len; i++) {
++                        if (link_path[i] == L'\\') {
++                            depth++;
++                        }
++                    }
++                    /* The link's own name is the last part: its folder is
++                     * depth - 1 levels below the top. */
++                    for (i = 1; i < depth && k + 3 < FS_PATH_MAX; i++) {
++                        wcscpy(path + k, L"..\\");
++                        k += 3;
++                    }
++                    if (k + chars - root_len < FS_PATH_MAX) {
++                        memcpy(path + k, target + root_len + 1,
++                               (chars - root_len - 1) * sizeof(WCHAR));
++                        k += chars - root_len - 1;
++                        ret = fs_link_to_guest(path, k, out, cap, len);
++                        goto out;
++                    }
++                }
++            }
++        }
++        ret = fs_link_to_guest(target, chars, out, cap, len);
++    } else {
++        ret = -FE_INVAL;
++    }
++out:
++    g_free(rd);
++    return ret;
++}
++
++/* ------------------------------------------------------------------------ */
++/* The inode table                                                           */
++
++/*
++ * The inode of the file just found as @name in @parent, with @attr: one more
++ * lookup of it.  @attr->ino is set where the volume gives no ID.
++ */
++static uint64_t fs_inode_found(FsLocalHost *h, const FsNode *parent,
++                               const WCHAR *name, const FILE_ID_128 *id,
++                               bool is_dir, struct fuse_attr *attr)
++{
++    FsInode *inode;
++    WCHAR *path = NULL, *key = NULL;
++
++    if (!h->by_id) {
++        size_t plen = wcslen(parent->path), nlen = wcslen(name);
++        path = malloc((plen + nlen + 2) * sizeof(WCHAR));
++        if (!path) {
++            return 0;
++        }
++        if (plen) {
++            memcpy(path, parent->path, plen * sizeof(WCHAR));
++            path[plen++] = L'\\';
++        }
++        memcpy(path + plen, name, (nlen + 1) * sizeof(WCHAR));
++        key = fs_path_key(path);
++        attr->ino = fs_ino_of_path(path);
++    }
++
++    qemu_mutex_lock(&h->lock);
++    inode = h->by_id ? g_hash_table_lookup(h->ids, id) :
++                       g_hash_table_lookup(h->paths, key);
++    if (inode) {
++        inode->nlookup++;
++        inode->is_dir = is_dir;
++        free(path);
++        free(key);
++    } else {
++        inode = g_new0(FsInode, 1);
++        inode->nodeid = h->next_nodeid++;
++        inode->nlookup = 1;
++        inode->is_dir = is_dir;
++        if (h->by_id) {
++            inode->id = *id;
++            g_hash_table_insert(h->ids, &inode->id, inode);
++        } else {
++            inode->path = path;
++            g_hash_table_insert(h->paths, key, inode);
++        }
++        g_hash_table_insert(h->inodes, &inode->nodeid, inode);
++    }
++    qemu_mutex_unlock(&h->lock);
++    return inode->nodeid;
++}
++
++static void fs_forget(FsLocalHost *h, uint64_t nodeid, uint64_t n)
++{
++    FsInode *inode;
++
++    if (nodeid == FS_ROOT_ID) {
++        return;
++    }
++    qemu_mutex_lock(&h->lock);
++    inode = g_hash_table_lookup(h->inodes, &nodeid);
++    if (inode) {
++        inode->nlookup = inode->nlookup > n ? inode->nlookup - n : 0;
++        if (!inode->nlookup) {
++            if (h->by_id) {
++                if (g_hash_table_lookup(h->ids, &inode->id) == inode) {
++                    g_hash_table_remove(h->ids, &inode->id);
++                }
++            } else if (!inode->gone) {
++                WCHAR *key = fs_path_key(inode->path);
++                if (key && g_hash_table_lookup(h->paths, key) == inode) {
++                    g_hash_table_remove(h->paths, key);
++                }
++                free(key);
++            }
++            g_hash_table_remove(h->inodes, &inode->nodeid);
++        }
++    }
++    qemu_mutex_unlock(&h->lock);
++}
++
++/* By path: the file at @path is gone, and an inode of it with it. */
++static void fs_path_gone(FsLocalHost *h, const WCHAR *path)
++{
++    WCHAR *key;
++    FsInode *inode;
++
++    if (h->by_id) {
++        return;
++    }
++    key = fs_path_key(path);
++    if (!key) {
++        return;
++    }
++    qemu_mutex_lock(&h->lock);
++    inode = g_hash_table_lookup(h->paths, key);
++    if (inode) {
++        inode->gone = true;
++        g_hash_table_remove(h->paths, key);
++    }
++    qemu_mutex_unlock(&h->lock);
++    free(key);
++}
++
++/* By path: what was at @from is at @to now, and what was below it too. */
++static void fs_path_moved(FsLocalHost *h, const WCHAR *from, const WCHAR *to)
++{
++    GHashTableIter iter;
++    gpointer value;
++    GPtrArray *moved;
++    size_t from_len = wcslen(from), to_len = wcslen(to);
++    guint i;
++
++    if (h->by_id) {
++        return;
++    }
++    fs_path_gone(h, to);
++    moved = g_ptr_array_new();
++    qemu_mutex_lock(&h->lock);
++    g_hash_table_iter_init(&iter, h->inodes);
++    while (g_hash_table_iter_next(&iter, NULL, &value)) {
++        FsInode *inode = value;
++        size_t len;
++        if (inode->gone || !inode->path) {
++            continue;
++        }
++        len = wcslen(inode->path);
++        if (len >= from_len && !_wcsnicmp(inode->path, from, from_len) &&
++            (len == from_len || inode->path[from_len] == L'\\')) {
++            g_ptr_array_add(moved, inode);
++        }
++    }
++    for (i = 0; i < moved->len; i++) {
++        FsInode *inode = g_ptr_array_index(moved, i);
++        WCHAR *key = fs_path_key(inode->path);
++        size_t len = wcslen(inode->path);
++        WCHAR *path = malloc((to_len + len - from_len + 1) * sizeof(WCHAR));
++        if (key) {
++            g_hash_table_remove(h->paths, key);
++            free(key);
++        }
++        if (!path) {
++            inode->gone = true;
++            continue;
++        }
++        memcpy(path, to, to_len * sizeof(WCHAR));
++        memcpy(path + to_len, inode->path + from_len,
++               (len - from_len + 1) * sizeof(WCHAR));
++        free(inode->path);
++        inode->path = path;
++        key = fs_path_key(path);
++        if (key) {
++            g_hash_table_insert(h->paths, key, inode);
++        }
++    }
++    qemu_mutex_unlock(&h->lock);
++    g_ptr_array_free(moved, true);
++}
++
++/* ------------------------------------------------------------------------ */
++/* Open files                                                                */
++
++static void fs_handle_unref(FsLocalHost *h, FsHandle *fh)
++{
++    bool last;
++
++    qemu_mutex_lock(&h->lock);
++    last = --fh->refs == 0;
++    qemu_mutex_unlock(&h->lock);
++    if (last) {
++        if (fh->h != INVALID_HANDLE_VALUE) {
++            CloseHandle(fh->h);
++        }
++        if (fh->entries) {
++            guint i;
++            for (i = 0; i < fh->entries->len; i++) {
++                g_free(g_array_index(fh->entries, FsDirEntry, i).name);
++            }
++            g_array_free(fh->entries, true);
++        }
++        qemu_mutex_destroy(&fh->dir_lock);
++        g_free(fh);
++    }
++}
++
++static uint64_t fs_handle_add(FsLocalHost *h, HANDLE handle, bool is_dir,
++                              bool writable, bool readable, uint64_t nodeid,
++                              uint64_t ino)
++{
++    FsHandle *fh = g_new0(FsHandle, 1);
++
++    fh->h = handle;
++    fh->is_dir = is_dir;
++    fh->writable = writable;
++    fh->readable = readable;
++    fh->nodeid = nodeid;
++    fh->ino = ino;
++    fh->refs = 1;
++    qemu_mutex_init(&fh->dir_lock);
++    qemu_mutex_lock(&h->lock);
++    fh->fh = h->next_fh++;
++    g_hash_table_insert(h->handles, &fh->fh, fh);
++    qemu_mutex_unlock(&h->lock);
++    return fh->fh;
++}
++
++/* The open file @fh of the guest, with one more reference, or NULL. */
++static FsHandle *fs_handle_get(FsLocalHost *h, uint64_t fh, bool is_dir)
++{
++    FsHandle *handle;
++
++    qemu_mutex_lock(&h->lock);
++    handle = g_hash_table_lookup(h->handles, &fh);
++    if (handle && handle->is_dir == is_dir) {
++        handle->refs++;
++    } else {
++        handle = NULL;
++    }
++    qemu_mutex_unlock(&h->lock);
++    return handle;
++}
++
++static void fs_handle_release(FsLocalHost *h, uint64_t fh, bool is_dir)
++{
++    FsHandle *handle;
++
++    qemu_mutex_lock(&h->lock);
++    handle = g_hash_table_lookup(h->handles, &fh);
++    if (handle && handle->is_dir == is_dir) {
++        g_hash_table_steal(h->handles, &fh);
++    } else {
++        handle = NULL;
++    }
++    qemu_mutex_unlock(&h->lock);
++    if (handle) {
++        fs_handle_unref(h, handle);
++    }
++}
++
++/* ------------------------------------------------------------------------ */
++/* Replies                                                                   */
++
++static void *fs_reply(FsCall *c, size_t len)
++{
++    void *p;
++
++    if (c->out_len + len > c->out_cap) {
++        size_t cap = MAX(c->out_cap * 2, c->out_len + len);
++        c->out = g_realloc(c->out, cap);
++        c->out_cap = cap;
++    }
++    p = c->out + c->out_len;
++    memset(p, 0, len);
++    c->out_len += len;
++    return p;
++}
++
++static void fs_entry_timeouts(FsCall *c, struct fuse_entry_out *e)
++{
++    uint32_t ms = c->s->timeout_ms;
++    e->entry_valid = ms / 1000;
++    e->entry_valid_nsec = (ms % 1000) * 1000000;
++    e->attr_valid = ms / 1000;
++    e->attr_valid_nsec = (ms % 1000) * 1000000;
++}
++
++/* Replies with the entry of the file open as @fh, found as @name in @parent. */
++static int fs_reply_entry(FsCall *c, const FsNode *parent, const WCHAR *name,
++                          HANDLE fh, uint64_t *nodeid_out)
++{
++    struct fuse_entry_out e;
++    FILE_ID_128 id;
++    bool is_dir;
++    int ret;
++
++    memset(&e, 0, sizeof(e));
++    ret = fs_stat(c->h, fh, c->in, &e.attr, &id, &is_dir);
++    if (ret < 0) {
++        return ret;
++    }
++    e.nodeid = fs_inode_found(c->h, parent, name, &id, is_dir, &e.attr);
++    if (!e.nodeid) {
++        return -FE_NOMEM;
++    }
++    fs_entry_timeouts(c, &e);
++    memcpy(fs_reply(c, c->h->minor < 9 ? FUSE_COMPAT_ENTRY_OUT_SIZE :
++                       sizeof(e)), &e,
++           c->h->minor < 9 ? FUSE_COMPAT_ENTRY_OUT_SIZE : sizeof(e));
++    if (nodeid_out) {
++        *nodeid_out = e.nodeid;
++    }
++    return 0;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Requests                                                                  */
++
++#define FS_NEED(c, type) \
++    do { \
++        if ((c)->arg_len < sizeof(type)) { \
++            return -FE_INVAL; \
++        } \
++    } while (0)
++
++static int fs_op_init(FsCall *c)
++{
++    const struct fuse_init_in *in = (const void *)c->arg;
++    struct fuse_init_out out;
++    uint64_t want, flags;
++    size_t size;
++
++    if (c->arg_len < 16) {
++        return -FE_INVAL;
++    }
++    if (in->major < 7) {
++        return -FE_INVAL;
++    }
++    memset(&out, 0, sizeof(out));
++    out.major = FUSE_KERNEL_VERSION;
++    if (in->major > 7) {
++        /* The guest offers a newer major version: it takes 7 after this. */
++        size = FUSE_COMPAT_INIT_OUT_SIZE;
++        memcpy(fs_reply(c, size), &out, size);
++        return 0;
++    }
++    out.minor = MIN(in->minor, FUSE_KERNEL_MINOR_VERSION);
++    /* macOS asks for 16 KiB and reads and writes larger with more. */
++    out.max_readahead = c->s->readahead ? c->s->readahead : in->max_readahead;
++    want = in->flags;
++    if (c->arg_len >= offsetof(struct fuse_init_in, unused) &&
++        (in->flags & FUSE_INIT_EXT)) {
++        want |= (uint64_t)in->flags2 << 32;
++    }
++    flags = FUSE_ASYNC_READ | FUSE_BIG_WRITES | FUSE_AUTO_INVAL_DATA |
++            FUSE_PARALLEL_DIROPS | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS |
++            FUSE_DONT_MASK | FUSE_INIT_EXT;
++    flags &= want;
++    out.flags = (uint32_t)flags;
++    out.flags2 = (uint32_t)(flags >> 32);
++    out.max_background = 64;
++    out.congestion_threshold = 48;
++    out.max_write = FS_MAX_WRITE;
++    out.time_gran = 100;
++    out.max_pages = FS_MAX_WRITE / 4096;
++
++    qemu_mutex_lock(&c->h->lock);
++    c->h->minor = out.minor;
++    c->h->initialized = true;
++    qemu_mutex_unlock(&c->h->lock);
++    if (c->s->trace) {
++        info_report("virtio-fs-local %s: FUSE %u.%u, flags 0x%" PRIx64
++                    " offered, 0x%" PRIx64 " agreed, readahead %u",
++                    c->s->tag, in->major, in->minor, want, flags,
++                    in->max_readahead);
++    }
++    size = out.minor < 5 ? FUSE_COMPAT_INIT_OUT_SIZE :
++           out.minor < 23 ? FUSE_COMPAT_22_INIT_OUT_SIZE : sizeof(out);
++    memcpy(fs_reply(c, size), &out, size);
++    return 0;
++}
++
++static int fs_op_lookup(FsCall *c)
++{
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir = INVALID_HANDLE_VALUE, child = INVALID_HANDLE_VALUE;
++    size_t used;
++    const char *name = fs_arg_name(c->arg, c->arg_len, &used);
++    NTSTATUS st;
++    int n, ret;
++
++    if (!name) {
++        return -FE_INVAL;
++    }
++    n = fs_name_to_host(name, used - 1, wname, false);
++    if (n < 0) {
++        return n == -FE_INVAL ? -FE_NOENT : n;
++    }
++    ret = fs_node_get(c->h, c->in->nodeid, &parent);
++    if (ret < 0) {
++        return ret;
++    }
++    if (!parent.is_dir) {
++        ret = -FE_NOTDIR;
++        goto out;
++    }
++    if (c->h->drive_root && parent.nodeid == FS_ROOT_ID &&
++        (!_wcsicmp(wname, L"$RECYCLE.BIN") ||
++         !_wcsicmp(wname, L"System Volume Information"))) {
++        ret = -FE_NOENT;
++        goto out;
++    }
++    ret = fs_open_node(c->h, &parent, FILE_LIST_DIRECTORY | FILE_TRAVERSE,
++                       FS_FILE_DIRECTORY_FILE, &dir);
++    if (ret < 0) {
++        goto out;
++    }
++    st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA, 0,
++                    FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0, &child, NULL);
++    if (st == FS_STATUS_ACCESS_DENIED) {
++        st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES, 0, FS_FILE_OPEN,
++                        FS_FILE_OPEN_REPARSE_POINT, 0, &child, NULL);
++    }
++    if (!NT_SUCCESS(st) && pNormalizeString) {
++        /* The host may hold the name composed, as Windows' programs write it */
++        WCHAR composed[FS_NAME_MAX + 1];
++        int m = fs_name_to_host(name, used - 1, composed, true);
++        if (m > 0 && (m != n || memcmp(composed, wname, n * sizeof(WCHAR)))) {
++            st = fs_nt_open(dir, composed, m, FILE_READ_ATTRIBUTES |
++                            FILE_READ_EA, 0, FS_FILE_OPEN,
++                            FS_FILE_OPEN_REPARSE_POINT, 0, &child, NULL);
++            if (NT_SUCCESS(st)) {
++                memcpy(wname, composed, (m + 1) * sizeof(WCHAR));
++                n = m;
++            }
++        }
++    }
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    ret = fs_reply_entry(c, &parent, wname, child, NULL);
++out:
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    if (dir != INVALID_HANDLE_VALUE) {
++        CloseHandle(dir);
++    }
++    fs_node_clear(&parent);
++    return ret;
++}
++
++static int fs_op_forget(FsCall *c)
++{
++    c->no_reply = true;
++    if (c->arg_len >= sizeof(struct fuse_forget_in)) {
++        const struct fuse_forget_in *in = (const void *)c->arg;
++        fs_forget(c->h, c->in->nodeid, in->nlookup);
++    }
++    return 0;
++}
++
++static int fs_op_batch_forget(FsCall *c)
++{
++    const struct fuse_batch_forget_in *in = (const void *)c->arg;
++    const struct fuse_forget_one *one;
++    uint32_t i;
++
++    c->no_reply = true;
++    if (c->arg_len < sizeof(*in)) {
++        return 0;
++    }
++    one = (const void *)(in + 1);
++    for (i = 0; i < in->count &&
++         sizeof(*in) + (i + 1) * sizeof(*one) <= c->arg_len; i++) {
++        fs_forget(c->h, one[i].nodeid, one[i].nlookup);
++    }
++    return 0;
++}
++
++static int fs_reply_attr(FsCall *c, HANDLE fh, const FsNode *node)
++{
++    struct fuse_attr_out out;
++    size_t size = c->h->minor < 9 ? FUSE_COMPAT_ATTR_OUT_SIZE : sizeof(out);
++    int ret;
++
++    memset(&out, 0, sizeof(out));
++    ret = fs_stat(c->h, fh, c->in, &out.attr, NULL, NULL);
++    if (ret < 0) {
++        return ret;
++    }
++    if (!c->h->by_id) {
++        out.attr.ino = node->nodeid == FS_ROOT_ID ? c->h->root_ino :
++                       fs_ino_of_path(node->path);
++    }
++    out.attr_valid = c->s->timeout_ms / 1000;
++    out.attr_valid_nsec = (c->s->timeout_ms % 1000) * 1000000;
++    memcpy(fs_reply(c, size), &out, size);
++    return 0;
++}
++
++static int fs_op_getattr(FsCall *c)
++{
++    FsNode node;
++    HANDLE fh = INVALID_HANDLE_VALUE;
++    int ret = fs_node_get(c->h, c->in->nodeid, &node);
++
++    if (ret < 0) {
++        return ret;
++    }
++    if (c->arg_len >= sizeof(struct fuse_getattr_in)) {
++        const struct fuse_getattr_in *in = (const void *)c->arg;
++        if (in->getattr_flags & FUSE_GETATTR_FH) {
++            FsHandle *handle = fs_handle_get(c->h, in->fh, false);
++            if (handle) {
++                ret = fs_reply_attr(c, handle->h, &node);
++                fs_handle_unref(c->h, handle);
++                goto out;
++            }
++        }
++    }
++    ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES | FILE_READ_EA, 0,
++                       &fh);
++    if (ret == -FE_ACCES) {
++        ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, &fh);
++    }
++    if (ret == 0) {
++        ret = fs_reply_attr(c, fh, &node);
++        CloseHandle(fh);
++    }
++out:
++    fs_node_clear(&node);
++    return ret;
++}
++
++static int fs_set_times(HANDLE fh, const struct fuse_setattr_in *in)
++{
++    FILE_BASIC_INFO basic;
++    FILETIME now;
++
++    memset(&basic, 0, sizeof(basic));
++    GetSystemTimeAsFileTime(&now);
++    if (in->valid & FATTR_ATIME_NOW) {
++        basic.LastAccessTime.LowPart = now.dwLowDateTime;
++        basic.LastAccessTime.HighPart = now.dwHighDateTime;
++    } else if (in->valid & FATTR_ATIME) {
++        basic.LastAccessTime = fs_time_from_unix(in->atime, in->atimensec);
++    }
++    if (in->valid & FATTR_MTIME_NOW) {
++        basic.LastWriteTime.LowPart = now.dwLowDateTime;
++        basic.LastWriteTime.HighPart = now.dwHighDateTime;
++    } else if (in->valid & FATTR_MTIME) {
++        basic.LastWriteTime = fs_time_from_unix(in->mtime, in->mtimensec);
++    }
++    if (in->valid & FATTR_CTIME) {
++        basic.ChangeTime = fs_time_from_unix(in->ctime, in->ctimensec);
++    }
++    if (!SetFileInformationByHandle(fh, FileBasicInfo, &basic,
++                                    sizeof(basic))) {
++        return fs_last_error();
++    }
++    return 0;
++}
++
++static int fs_set_mode(FsLocalHost *h, HANDLE fh, uint32_t mode, bool is_dir,
++                       const struct fuse_setattr_in *in)
++{
++    FILE_BASIC_INFO basic;
++    FsMeta meta;
++    DWORD attrs;
++    int ret = 0;
++
++    memset(&meta, 0, sizeof(meta));
++    if (in->valid & FATTR_MODE) {
++        meta.has_mode = true;
++        meta.mode = (is_dir ? FS_S_IFDIR : FS_S_IFREG) | (mode & 07777);
++    }
++    if (in->valid & FATTR_UID) {
++        meta.has_uid = true;
++        meta.uid = in->uid;
++    }
++    if (in->valid & FATTR_GID) {
++        meta.has_gid = true;
++        meta.gid = in->gid;
++    }
++    ret = fs_write_meta(h, fh, &meta);
++    if (ret < 0 && !(in->valid & FATTR_MODE)) {
++        /* A volume with no extended attributes keeps no owner. */
++        return ret == -FE_NOTSUP ? 0 : ret;
++    }
++    if ((in->valid & FATTR_MODE) && !is_dir) {
++        if (!GetFileInformationByHandleEx(fh, FileBasicInfo, &basic,
++                                          sizeof(basic))) {
++            return fs_last_error();
++        }
++        attrs = basic.FileAttributes;
++        if (mode & 0200) {
++            attrs &= ~FILE_ATTRIBUTE_READONLY;
++        } else {
++            attrs |= FILE_ATTRIBUTE_READONLY;
++        }
++        if (attrs != basic.FileAttributes) {
++            memset(&basic, 0, sizeof(basic));
++            basic.FileAttributes = attrs ? attrs : FILE_ATTRIBUTE_NORMAL;
++            if (!SetFileInformationByHandle(fh, FileBasicInfo, &basic,
++                                            sizeof(basic))) {
++                return fs_last_error();
++            }
++        }
++        ret = 0;
++    }
++    return ret == -FE_NOTSUP ? 0 : ret;
++}
++
++static int fs_op_setattr(FsCall *c)
++{
++    const struct fuse_setattr_in *in = (const void *)c->arg;
++    FsNode node;
++    FsHandle *handle = NULL;
++    HANDLE fh = INVALID_HANDLE_VALUE;
++    ACCESS_MASK access = FILE_READ_ATTRIBUTES | FILE_READ_EA;
++    int ret;
++
++    FS_NEED(c, struct fuse_setattr_in);
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    if (in->valid & (FATTR_MODE | FATTR_UID | FATTR_GID)) {
++        access |= FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
++    }
++    if (in->valid & (FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW |
++                     FATTR_MTIME_NOW | FATTR_CTIME)) {
++        access |= FILE_WRITE_ATTRIBUTES;
++    }
++    if (in->valid & FATTR_SIZE) {
++        access |= FILE_WRITE_DATA;
++    }
++    if (in->valid & FATTR_FH) {
++        /*
++         * macOS sets the size through its open file before each write that
++         * grows it: that file can do all of it, with no open of its own.
++         */
++        handle = fs_handle_get(c->h, in->fh, false);
++        if (handle && handle->writable && handle->readable) {
++            fh = handle->h;
++            ret = 0;
++            goto opened;
++        }
++    }
++    ret = fs_open_node(c->h, &node, access, 0, &fh);
++    if (ret == -FE_ACCES && (in->valid & FATTR_SIZE) && handle &&
++        handle->writable) {
++        /* The file may be read-only now, but open for writing by the guest */
++        ret = fs_open_node(c->h, &node, access & ~FILE_WRITE_DATA, 0, &fh);
++    }
++opened:
++    if (ret < 0) {
++        goto out;
++    }
++    if (in->valid & FATTR_SIZE) {
++        FILE_END_OF_FILE_INFO eof;
++        HANDLE target = handle && handle->writable ? handle->h : fh;
++        if (node.is_dir) {
++            ret = -FE_ISDIR;
++            goto out;
++        }
++        eof.EndOfFile.QuadPart = in->size;
++        if (!SetFileInformationByHandle(target, FileEndOfFileInfo, &eof,
++                                        sizeof(eof))) {
++            ret = fs_last_error();
++            goto out;
++        }
++    }
++    if (in->valid & (FATTR_MODE | FATTR_UID | FATTR_GID)) {
++        ret = fs_set_mode(c->h, fh, in->mode, node.is_dir, in);
++        if (ret < 0) {
++            goto out;
++        }
++    }
++    if (in->valid & (FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW |
++                     FATTR_MTIME_NOW | FATTR_CTIME)) {
++        ret = fs_set_times(fh, in);
++        if (ret < 0) {
++            goto out;
++        }
++    }
++    ret = fs_reply_attr(c, fh, &node);
++out:
++    if (fh != INVALID_HANDLE_VALUE && !(handle && fh == handle->h)) {
++        CloseHandle(fh);
++    }
++    if (handle) {
++        fs_handle_unref(c->h, handle);
++    }
++    fs_node_clear(&node);
++    return ret;
++}
++
++static int fs_op_readlink(FsCall *c)
++{
++    FsNode node;
++    HANDLE fh;
++    char *target;
++    size_t len = 0;
++    int ret = fs_node_get(c->h, c->in->nodeid, &node);
++
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, &fh);
++    if (ret == 0) {
++        target = g_malloc(FS_PATH_MAX);
++        ret = fs_read_link(c->h, fh, target, FS_PATH_MAX, &len);
++        if (ret == 0) {
++            memcpy(fs_reply(c, len), target, len);
++        }
++        g_free(target);
++        CloseHandle(fh);
++    }
++    fs_node_clear(&node);
++    return ret;
++}
++
++/* Opens @parent as a folder to make or change names in. */
++static int fs_open_parent(FsCall *c, FsNode *parent, ACCESS_MASK access,
++                          HANDLE *dir)
++{
++    int ret = fs_node_get(c->h, c->in->nodeid, parent);
++
++    if (ret < 0) {
++        return ret;
++    }
++    if (!parent->is_dir) {
++        fs_node_clear(parent);
++        return -FE_NOTDIR;
++    }
++    ret = fs_open_node(c->h, parent, FILE_LIST_DIRECTORY | FILE_TRAVERSE |
++                       access, FS_FILE_DIRECTORY_FILE, dir);
++    if (ret < 0) {
++        fs_node_clear(parent);
++    }
++    return ret;
++}
++
++/* Sets the mode and owner of a file just made, where they are not the usual. */
++static void fs_new_meta(FsCall *c, HANDLE fh, uint32_t mode, bool is_dir)
++{
++    FsMeta meta;
++    uint32_t usual = is_dir ? 0755 : 0644;
++
++    memset(&meta, 0, sizeof(meta));
++    if ((mode & 07777) != usual) {
++        meta.has_mode = true;
++        meta.mode = (is_dir ? FS_S_IFDIR : FS_S_IFREG) | (mode & 07777);
++        fs_write_meta(c->h, fh, &meta);
++    }
++}
++
++static int fs_op_mkdir(FsCall *c)
++{
++    const struct fuse_mkdir_in *in = (const void *)c->arg;
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir, child = INVALID_HANDLE_VALUE;
++    size_t used;
++    const char *name;
++    NTSTATUS st;
++    int n, ret;
++
++    FS_NEED(c, struct fuse_mkdir_in);
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    name = fs_arg_name(c->arg + sizeof(*in), c->arg_len - sizeof(*in), &used);
++    if (!name) {
++        return -FE_INVAL;
++    }
++    n = fs_name_to_host(name, used - 1, wname, true);
++    if (n < 0) {
++        return n;
++    }
++    ret = fs_open_parent(c, &parent, FILE_ADD_SUBDIRECTORY, &dir);
++    if (ret < 0) {
++        return ret;
++    }
++    st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA |
++                    FILE_WRITE_EA | FILE_LIST_DIRECTORY,
++                    FILE_ATTRIBUTE_DIRECTORY, FS_FILE_CREATE,
++                    FS_FILE_DIRECTORY_FILE, 0, &child, NULL);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    fs_new_meta(c, child, in->mode & ~in->umask, true);
++    ret = fs_reply_entry(c, &parent, wname, child, NULL);
++out:
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    return ret;
++}
++
++static int fs_op_mknod(FsCall *c)
++{
++    const struct fuse_mknod_in *in = (const void *)c->arg;
++    size_t in_size = c->h->minor < 12 ? FUSE_COMPAT_MKNOD_IN_SIZE :
++                     sizeof(*in);
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir, child = INVALID_HANDLE_VALUE;
++    size_t used;
++    const char *name;
++    NTSTATUS st;
++    int n, ret;
++
++    if (c->arg_len < in_size) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    if ((in->mode & FS_S_IFMT) != FS_S_IFREG && (in->mode & FS_S_IFMT)) {
++        /* Windows has no device files, pipes or sockets in a folder. */
++        return -FE_PERM;
++    }
++    name = fs_arg_name(c->arg + in_size, c->arg_len - in_size, &used);
++    if (!name) {
++        return -FE_INVAL;
++    }
++    n = fs_name_to_host(name, used - 1, wname, true);
++    if (n < 0) {
++        return n;
++    }
++    ret = fs_open_parent(c, &parent, FILE_ADD_FILE, &dir);
++    if (ret < 0) {
++        return ret;
++    }
++    st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA |
++                    FILE_WRITE_EA, FILE_ATTRIBUTE_NORMAL, FS_FILE_CREATE,
++                    FS_FILE_NON_DIRECTORY_FILE, 0, &child, NULL);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    fs_new_meta(c, child, c->h->minor < 12 ? in->mode : in->mode & ~in->umask,
++                false);
++    ret = fs_reply_entry(c, &parent, wname, child, NULL);
++out:
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    return ret;
++}
++
++/* Deletes the file open as @fh, POSIX's way where the volume knows it. */
++static int fs_delete(HANDLE fh)
++{
++    FsDispositionInfoEx ex = {
++        .Flags = FS_FILE_DISPOSITION_DELETE |
++                 FS_FILE_DISPOSITION_POSIX_SEMANTICS |
++                 FS_FILE_DISPOSITION_IGNORE_READONLY,
++    };
++    FILE_DISPOSITION_INFO legacy = { .DeleteFile = TRUE };
++
++    if (SetFileInformationByHandle(fh, FS_FileDispositionInfoEx, &ex,
++                                   sizeof(ex))) {
++        return 0;
++    }
++    if (GetLastError() != ERROR_INVALID_PARAMETER &&
++        GetLastError() != ERROR_NOT_SUPPORTED &&
++        GetLastError() != ERROR_INVALID_FUNCTION) {
++        return fs_last_error();
++    }
++    if (!SetFileInformationByHandle(fh, FileDispositionInfo, &legacy,
++                                    sizeof(legacy))) {
++        return fs_last_error();
++    }
++    return 0;
++}
++
++static int fs_unlink_common(FsCall *c, bool is_dir)
++{
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir, child;
++    size_t used;
++    const char *name = fs_arg_name(c->arg, c->arg_len, &used);
++    NTSTATUS st;
++    int n, ret;
++
++    if (!name) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    n = fs_name_to_host(name, used - 1, wname, false);
++    if (n < 0) {
++        return n == -FE_INVAL ? -FE_NOENT : n;
++    }
++    ret = fs_open_parent(c, &parent, FILE_DELETE_CHILD, &dir);
++    if (ret == -FE_ACCES) {
++        ret = fs_open_parent(c, &parent, 0, &dir);
++    }
++    if (ret < 0) {
++        return ret;
++    }
++    st = fs_nt_open(dir, wname, n, DELETE | FILE_READ_ATTRIBUTES, 0,
++                    FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT |
++                    (is_dir ? FS_FILE_DIRECTORY_FILE :
++                              FS_FILE_NON_DIRECTORY_FILE), 0, &child, NULL);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    ret = fs_delete(child);
++    CloseHandle(child);
++    if (ret == 0 && !c->h->by_id) {
++        WCHAR *path = g_new(WCHAR, wcslen(parent.path) + n + 2);
++        swprintf(path, wcslen(parent.path) + n + 2, L"%ls%ls%ls", parent.path,
++                 *parent.path ? L"\\" : L"", wname);
++        fs_path_gone(c->h, path);
++        g_free(path);
++    }
++out:
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    return ret;
++}
++
++static int fs_op_unlink(FsCall *c)
++{
++    return fs_unlink_common(c, false);
++}
++
++static int fs_op_rmdir(FsCall *c)
++{
++    return fs_unlink_common(c, true);
++}
++
++static int fs_rename_common(FsCall *c, uint64_t newdir, uint32_t flags,
++                            const uint8_t *names, size_t len)
++{
++    FsNode parent, target_parent;
++    WCHAR old_name[FS_NAME_MAX + 1], new_name[FS_NAME_MAX + 1];
++    HANDLE dir = INVALID_HANDLE_VALUE, newdir_h = INVALID_HANDLE_VALUE;
++    HANDLE child = INVALID_HANDLE_VALUE;
++    size_t used1, used2;
++    const char *oldn = fs_arg_name(names, len, &used1);
++    const char *newn = oldn ? fs_arg_name(names + used1, len - used1, &used2) :
++                              NULL;
++    FsRenameInfoEx *info = NULL;
++    size_t info_size;
++    IO_STATUS_BLOCK iosb;
++    NTSTATUS st;
++    int n1, n2, ret;
++
++    if (!oldn || !newn) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    if (flags & ~1u) {
++        /* RENAME_EXCHANGE and RENAME_WHITEOUT: Windows swaps no names. */
++        return -FE_INVAL;
++    }
++    n1 = fs_name_to_host(oldn, used1 - 1, old_name, false);
++    n2 = fs_name_to_host(newn, used2 - 1, new_name, true);
++    if (n1 < 0) {
++        return n1 == -FE_INVAL ? -FE_NOENT : n1;
++    }
++    if (n2 < 0) {
++        return n2;
++    }
++    memset(&target_parent, 0, sizeof(target_parent));
++    ret = fs_open_parent(c, &parent, FILE_DELETE_CHILD, &dir);
++    if (ret == -FE_ACCES) {
++        ret = fs_open_parent(c, &parent, 0, &dir);
++    }
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_node_get(c->h, newdir, &target_parent);
++    if (ret < 0) {
++        goto out;
++    }
++    if (!target_parent.is_dir) {
++        ret = -FE_NOTDIR;
++        goto out;
++    }
++    ret = fs_open_node(c->h, &target_parent, FILE_LIST_DIRECTORY |
++                       FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
++                       FS_FILE_DIRECTORY_FILE, &newdir_h);
++    if (ret < 0) {
++        goto out;
++    }
++    st = fs_nt_open(dir, old_name, n1, DELETE | FILE_READ_ATTRIBUTES, 0,
++                    FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0, &child, NULL);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    /*
++     * NtSetInformationFile, as SetFileInformationByHandle refuses a new name
++     * relative to a folder's handle.
++     */
++    info_size = offsetof(FsRenameInfoEx, FileName) + n2 * sizeof(WCHAR);
++    info = g_malloc0(info_size + sizeof(WCHAR));
++    info->Flags = FS_FILE_RENAME_POSIX_SEMANTICS |
++                  FS_FILE_RENAME_IGNORE_READONLY |
++                  (flags & 1 ? 0 : FS_FILE_RENAME_REPLACE_IF_EXISTS);
++    info->RootDirectory = newdir_h;
++    info->FileNameLength = n2 * sizeof(WCHAR);
++    memcpy(info->FileName, new_name, n2 * sizeof(WCHAR));
++    st = pNtSetInformationFile(child, &iosb, info, info_size,
++                               FS_FileRenameInformationEx);
++    if (st == FS_STATUS_INVALID_INFO_CLASS || st == FS_STATUS_NOT_SUPPORTED ||
++        st == FS_STATUS_INVALID_PARAMETER) {
++        /* FAT, and Windows before 10 1709: a boolean for the replacement */
++        info->Flags = flags & 1 ? 0 : 1;
++        st = pNtSetInformationFile(child, &iosb, info, info_size,
++                                   FS_FileRenameInformation);
++    }
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    ret = 0;
++    if (!c->h->by_id) {
++        size_t lp = wcslen(parent.path), lt = wcslen(target_parent.path);
++        WCHAR *from = g_new(WCHAR, lp + n1 + 2);
++        WCHAR *to = g_new(WCHAR, lt + n2 + 2);
++        swprintf(from, lp + n1 + 2, L"%ls%ls%ls", parent.path,
++                 lp ? L"\\" : L"", old_name);
++        swprintf(to, lt + n2 + 2, L"%ls%ls%ls", target_parent.path,
++                 lt ? L"\\" : L"", new_name);
++        fs_path_moved(c->h, from, to);
++        g_free(from);
++        g_free(to);
++    }
++out:
++    g_free(info);
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    if (newdir_h != INVALID_HANDLE_VALUE) {
++        CloseHandle(newdir_h);
++    }
++    if (dir != INVALID_HANDLE_VALUE) {
++        CloseHandle(dir);
++    }
++    fs_node_clear(&parent);
++    fs_node_clear(&target_parent);
++    return ret;
++}
++
++static int fs_op_rename(FsCall *c)
++{
++    const struct fuse_rename_in *in = (const void *)c->arg;
++    FS_NEED(c, struct fuse_rename_in);
++    /*
++     * macOS sends RENAME with the larger fuse_rename2_in of RENAME2: where
++     * no name follows the new folder's ID, as no name is empty, the flags do.
++     */
++    if (c->arg_len >= sizeof(struct fuse_rename2_in) + 2 &&
++        c->arg[sizeof(*in)] == '\0') {
++        const struct fuse_rename2_in *in2 = (const void *)c->arg;
++        return fs_rename_common(c, in2->newdir, in2->flags,
++                                c->arg + sizeof(*in2),
++                                c->arg_len - sizeof(*in2));
++    }
++    return fs_rename_common(c, in->newdir, 0, c->arg + sizeof(*in),
++                            c->arg_len - sizeof(*in));
++}
++
++static int fs_op_rename2(FsCall *c)
++{
++    const struct fuse_rename2_in *in = (const void *)c->arg;
++    FS_NEED(c, struct fuse_rename2_in);
++    return fs_rename_common(c, in->newdir, in->flags, c->arg + sizeof(*in),
++                            c->arg_len - sizeof(*in));
++}
++
++static int fs_op_link(FsCall *c)
++{
++    const struct fuse_link_in *in = (const void *)c->arg;
++    FsNode parent, source;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir = INVALID_HANDLE_VALUE, src = INVALID_HANDLE_VALUE;
++    size_t used;
++    const char *name;
++    FsFileLinkInformation *info;
++    size_t info_size;
++    IO_STATUS_BLOCK iosb;
++    NTSTATUS st;
++    int n, ret;
++
++    FS_NEED(c, struct fuse_link_in);
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    if (!c->h->has_hardlinks) {
++        return -FE_PERM;
++    }
++    name = fs_arg_name(c->arg + sizeof(*in), c->arg_len - sizeof(*in), &used);
++    if (!name) {
++        return -FE_INVAL;
++    }
++    n = fs_name_to_host(name, used - 1, wname, true);
++    if (n < 0) {
++        return n;
++    }
++    memset(&source, 0, sizeof(source));
++    ret = fs_open_parent(c, &parent, FILE_ADD_FILE, &dir);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_node_get(c->h, in->oldnodeid, &source);
++    if (ret < 0) {
++        goto out;
++    }
++    if (source.is_dir) {
++        ret = -FE_PERM;
++        goto out;
++    }
++    ret = fs_open_node(c->h, &source, FILE_READ_ATTRIBUTES | FILE_READ_EA |
++                       FILE_WRITE_ATTRIBUTES, 0, &src);
++    if (ret < 0) {
++        goto out;
++    }
++    info_size = offsetof(FsFileLinkInformation, FileName) + n * sizeof(WCHAR);
++    info = g_malloc0(info_size + sizeof(WCHAR));
++    info->ReplaceIfExists = FALSE;
++    info->RootDirectory = dir;
++    info->FileNameLength = n * sizeof(WCHAR);
++    memcpy(info->FileName, wname, n * sizeof(WCHAR));
++    st = pNtSetInformationFile(src, &iosb, info, info_size,
++                               FS_FileLinkInformation);
++    g_free(info);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    ret = fs_reply_entry(c, &parent, wname, src, NULL);
++out:
++    if (src != INVALID_HANDLE_VALUE) {
++        CloseHandle(src);
++    }
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    fs_node_clear(&source);
++    return ret;
++}
++
++/* Makes @target a link of Windows', or of WSL's where Windows allows none. */
++static int fs_make_link(FsCall *c, HANDLE dir, const WCHAR *name, int n,
++                        const char *target, size_t target_len, HANDLE *out)
++{
++    WCHAR dir_path[FS_PATH_MAX], *full, *wtarget;
++    DWORD dir_len;
++    int wn, i;
++    NTSTATUS st;
++    FsReparseData *rd;
++    DWORD got;
++
++    *out = INVALID_HANDLE_VALUE;
++    wtarget = g_new(WCHAR, target_len + 1);
++    wn = target_len ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
++                                          target, target_len, wtarget,
++                                          target_len) : 0;
++    if (wn <= 0) {
++        g_free(wtarget);
++        return -FE_INVAL;
++    }
++    wtarget[wn] = 0;
++    dir_len = GetFinalPathNameByHandleW(dir, dir_path, FS_PATH_MAX,
++                                        FILE_NAME_NORMALIZED);
++    if (dir_len && dir_len + n + 2 < FS_PATH_MAX && target[0] != '/') {
++        /* A relative target: a link Windows' programs follow too, where
++         * Windows lets this user make one (Developer Mode, or an admin). */
++        WCHAR *wslash = g_new(WCHAR, wn + 1);
++        DWORD attrs;
++        WCHAR *resolved;
++        for (i = 0; i <= wn; i++) {
++            wslash[i] = wtarget[i] == L'/' ? L'\\' : wtarget[i];
++        }
++        full = g_new(WCHAR, dir_len + n + 2);
++        swprintf(full, dir_len + n + 2, L"%ls\\%ls", dir_path, name);
++        resolved = g_new(WCHAR, dir_len + wn + 2);
++        swprintf(resolved, dir_len + wn + 2, L"%ls\\%ls", dir_path, wslash);
++        attrs = GetFileAttributesW(resolved);
++        g_free(resolved);
++        if (CreateSymbolicLinkW(full, wslash,
++                                SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE |
++                                (attrs != INVALID_FILE_ATTRIBUTES &&
++                                 (attrs & FILE_ATTRIBUTE_DIRECTORY) ?
++                                 SYMBOLIC_LINK_FLAG_DIRECTORY : 0))) {
++            g_free(full);
++            g_free(wslash);
++            g_free(wtarget);
++            st = fs_nt_open(dir, name, n, FILE_READ_ATTRIBUTES |
++                            FILE_READ_EA, 0, FS_FILE_OPEN,
++                            FS_FILE_OPEN_REPARSE_POINT, 0, out, NULL);
++            return NT_SUCCESS(st) ? 0 : fs_nt_error(st);
++        }
++        g_free(full);
++        g_free(wslash);
++        if (GetLastError() == ERROR_ALREADY_EXISTS ||
++            GetLastError() == ERROR_FILE_EXISTS) {
++            g_free(wtarget);
++            return -FE_EXIST;
++        }
++    }
++    g_free(wtarget);
++
++    /* WSL's link: a reparse point with the target in UTF-8 */
++    st = fs_nt_open(dir, name, n, FILE_READ_ATTRIBUTES | FILE_WRITE_DATA |
++                    FILE_WRITE_ATTRIBUTES | FILE_READ_EA, FILE_ATTRIBUTE_NORMAL,
++                    FS_FILE_CREATE, FS_FILE_NON_DIRECTORY_FILE |
++                    FS_FILE_OPEN_REPARSE_POINT, 0, out, NULL);
++    if (!NT_SUCCESS(st)) {
++        return fs_nt_error(st);
++    }
++    if (target_len > FS_REPARSE_MAX - 16) {
++        fs_delete(*out);
++        CloseHandle(*out);
++        *out = INVALID_HANDLE_VALUE;
++        return -FE_NAMETOOLONG;
++    }
++    rd = g_malloc0(FS_REPARSE_MAX);
++    rd->ReparseTag = IO_REPARSE_TAG_LX_SYMLINK;
++    rd->ReparseDataLength = 4 + target_len;
++    rd->Lx.Version = 2;
++    memcpy(rd->Lx.Target, target, target_len);
++    if (!DeviceIoControl(*out, FSCTL_SET_REPARSE_POINT, rd,
++                         8 + rd->ReparseDataLength, NULL, 0, &got, NULL)) {
++        int ret = fs_last_error();
++        g_free(rd);
++        fs_delete(*out);
++        CloseHandle(*out);
++        *out = INVALID_HANDLE_VALUE;
++        return ret;
++    }
++    g_free(rd);
++    return 0;
++}
++
++static int fs_op_symlink(FsCall *c)
++{
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir, child = INVALID_HANDLE_VALUE;
++    size_t used1, used2;
++    const char *name = fs_arg_name(c->arg, c->arg_len, &used1);
++    const char *target = name ? fs_arg_name(c->arg + used1,
++                                            c->arg_len - used1, &used2) : NULL;
++    int n, ret;
++
++    if (!name || !target) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    n = fs_name_to_host(name, used1 - 1, wname, true);
++    if (n < 0) {
++        return n;
++    }
++    ret = fs_open_parent(c, &parent, FILE_ADD_FILE, &dir);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_make_link(c, dir, wname, n, target, used2 - 1, &child);
++    if (ret == 0) {
++        ret = fs_reply_entry(c, &parent, wname, child, NULL);
++    }
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    return ret;
++}
++
++/* The access a guest's open flags ask for: O_RDONLY, O_WRONLY or O_RDWR. */
++static ACCESS_MASK fs_open_access(uint32_t flags, bool *writable)
++{
++    switch (flags & 3) {
++    case 0:
++        *writable = false;
++        return FILE_GENERIC_READ;
++    default:
++        *writable = true;
++        /* The guest's page cache reads a page it writes in part. */
++        return FILE_GENERIC_READ | FILE_GENERIC_WRITE;
++    }
++}
++
++static void fs_reply_open(FsCall *c, uint64_t fh)
++{
++    struct fuse_open_out *out = fs_reply(c, sizeof(*out));
++    out->fh = fh;
++    out->open_flags = 0;
++}
++
++static int fs_op_open(FsCall *c)
++{
++    const struct fuse_open_in *in = (const void *)c->arg;
++    FsNode node;
++    HANDLE fh;
++    bool writable, readable = true;
++    ACCESS_MASK access;
++    int ret;
++
++    FS_NEED(c, struct fuse_open_in);
++    access = fs_open_access(in->flags, &writable);
++    if (writable && c->s->readonly) {
++        return -FE_ROFS;
++    }
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_open_node(c->h, &node, access, FS_FILE_NON_DIRECTORY_FILE, &fh);
++    if (ret == -FE_ACCES && (in->flags & 3) == 1) {
++        /* Write-only, where the file may be written but not read */
++        ret = fs_open_node(c->h, &node, FILE_GENERIC_WRITE,
++                           FS_FILE_NON_DIRECTORY_FILE, &fh);
++        readable = false;
++    }
++    if (ret == 0) {
++        fs_reply_open(c, fs_handle_add(c->h, fh, false, writable, readable,
++                                       node.nodeid, 0));
++    }
++    fs_node_clear(&node);
++    return ret;
++}
++
++static int fs_op_create(FsCall *c)
++{
++    const struct fuse_create_in *in = (const void *)c->arg;
++    FsNode parent;
++    WCHAR wname[FS_NAME_MAX + 1];
++    HANDLE dir, child = INVALID_HANDLE_VALUE;
++    size_t used;
++    const char *name;
++    bool writable;
++    ACCESS_MASK access;
++    ULONG_PTR info = 0;
++    uint64_t nodeid;
++    NTSTATUS st;
++    int n, ret;
++
++    FS_NEED(c, struct fuse_create_in);
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    name = fs_arg_name(c->arg + sizeof(*in), c->arg_len - sizeof(*in), &used);
++    if (!name) {
++        return -FE_INVAL;
++    }
++    n = fs_name_to_host(name, used - 1, wname, true);
++    if (n < 0) {
++        return n;
++    }
++    access = fs_open_access(in->flags, &writable);
++    ret = fs_open_parent(c, &parent, FILE_ADD_FILE, &dir);
++    if (ret < 0) {
++        return ret;
++    }
++    /*
++     * The guest's kernel looked the name up before: CREATE makes a file that
++     * was not there, and opens one that came in between.
++     */
++    st = fs_nt_open(dir, wname, n, access | FILE_READ_EA | FILE_WRITE_EA,
++                    FILE_ATTRIBUTE_NORMAL, FS_FILE_OPEN_IF,
++                    FS_FILE_NON_DIRECTORY_FILE | FS_FILE_OPEN_REPARSE_POINT, 0,
++                    &child, &info);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        goto out;
++    }
++    if (info == FS_FILE_CREATED) {
++        fs_new_meta(c, child, in->mode & ~in->umask, false);
++    }
++    ret = fs_reply_entry(c, &parent, wname, child, &nodeid);
++    if (ret < 0) {
++        goto out;
++    }
++    fs_reply_open(c, fs_handle_add(c->h, child, false, true, true, nodeid, 0));
++    child = INVALID_HANDLE_VALUE;
++out:
++    if (child != INVALID_HANDLE_VALUE) {
++        CloseHandle(child);
++    }
++    CloseHandle(dir);
++    fs_node_clear(&parent);
++    return ret;
++}
++
++static int fs_op_read(FsCall *c)
++{
++    const struct fuse_read_in *in = (const void *)c->arg;
++    FsHandle *handle;
++    uint8_t *buf;
++    size_t done = 0, size;
++    int ret = 0;
++
++    FS_NEED(c, struct fuse_read_in);
++    size = MIN(in->size, FS_MAX_WRITE);
++    handle = fs_handle_get(c->h, in->fh, false);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    buf = fs_reply(c, size);
++    while (done < size) {
++        OVERLAPPED ov;
++        DWORD got = 0;
++        uint64_t off = in->offset + done;
++        memset(&ov, 0, sizeof(ov));
++        ov.Offset = (DWORD)off;
++        ov.OffsetHigh = (DWORD)(off >> 32);
++        if (!ReadFile(handle->h, buf + done, size - done, &got, &ov)) {
++            DWORD e = GetLastError();
++            if (e != ERROR_HANDLE_EOF) {
++                ret = fs_win_error(e);
++            }
++            break;
++        }
++        if (!got) {
++            break;
++        }
++        done += got;
++    }
++    fs_handle_unref(c->h, handle);
++    if (ret < 0 && done == 0) {
++        return ret;
++    }
++    c->out_len -= size - done;
++    return 0;
++}
++
++static int fs_op_write(FsCall *c)
++{
++    const struct fuse_write_in *in = (const void *)c->arg;
++    size_t in_size = c->h->minor < 9 ? FUSE_COMPAT_WRITE_IN_SIZE : sizeof(*in);
++    struct fuse_write_out *out;
++    FsHandle *handle;
++    const uint8_t *data;
++    size_t done = 0;
++    int ret = 0;
++
++    if (c->arg_len < in_size) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    if (c->arg_len - in_size < in->size) {
++        return -FE_INVAL;
++    }
++    data = c->arg + in_size;
++    handle = fs_handle_get(c->h, in->fh, false);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    while (done < in->size) {
++        OVERLAPPED ov;
++        DWORD put = 0;
++        uint64_t off = in->offset + done;
++        memset(&ov, 0, sizeof(ov));
++        ov.Offset = (DWORD)off;
++        ov.OffsetHigh = (DWORD)(off >> 32);
++        if (!WriteFile(handle->h, data + done, in->size - done, &put, &ov)) {
++            ret = fs_last_error();
++            break;
++        }
++        if (!put) {
++            ret = -FE_IO;
++            break;
++        }
++        done += put;
++    }
++    fs_handle_unref(c->h, handle);
++    if (ret < 0 && done == 0) {
++        return ret;
++    }
++    out = fs_reply(c, sizeof(*out));
++    out->size = done;
++    return 0;
++}
++
++static int fs_op_statfs(FsCall *c)
++{
++    struct fuse_statfs_out *out;
++    ULARGE_INTEGER avail, total, free_bytes;
++    size_t size = c->h->minor < 4 ? FUSE_COMPAT_STATFS_SIZE : sizeof(*out);
++
++    if (!GetDiskFreeSpaceExW(c->h->root_path, &avail, &total, &free_bytes)) {
++        return fs_last_error();
++    }
++    out = fs_reply(c, size);
++    out->st.bsize = c->h->cluster;
++    out->st.frsize = c->h->cluster;
++    out->st.blocks = total.QuadPart / c->h->cluster;
++    out->st.bfree = free_bytes.QuadPart / c->h->cluster;
++    out->st.bavail = avail.QuadPart / c->h->cluster;
++    out->st.files = UINT32_MAX;
++    out->st.ffree = UINT32_MAX;
++    out->st.namelen = FS_NAME_MAX;
++    return 0;
++}
++
++static int fs_op_release(FsCall *c)
++{
++    const struct fuse_release_in *in = (const void *)c->arg;
++    FS_NEED(c, struct fuse_release_in);
++    fs_handle_release(c->h, in->fh, c->in->opcode == FUSE_RELEASEDIR);
++    return 0;
++}
++
++static int fs_op_fsync(FsCall *c)
++{
++    const struct fuse_fsync_in *in = (const void *)c->arg;
++    FsHandle *handle;
++    int ret = 0;
++
++    FS_NEED(c, struct fuse_fsync_in);
++    if (c->in->opcode == FUSE_FSYNCDIR) {
++        /* NTFS writes a folder's names through its log. */
++        return 0;
++    }
++    handle = fs_handle_get(c->h, in->fh, false);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    if (handle->writable && !FlushFileBuffers(handle->h)) {
++        ret = fs_last_error();
++    }
++    fs_handle_unref(c->h, handle);
++    return ret;
++}
++
++static int fs_op_flush(FsCall *c)
++{
++    FS_NEED(c, struct fuse_flush_in);
++    return 0;
++}
++
++static int fs_op_opendir(FsCall *c)
++{
++    FsNode node;
++    HANDLE fh;
++    int ret;
++
++    FS_NEED(c, struct fuse_open_in);
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_open_node(c->h, &node, FILE_LIST_DIRECTORY | FILE_TRAVERSE |
++                       FILE_READ_ATTRIBUTES, FS_FILE_DIRECTORY_FILE, &fh);
++    if (ret == 0) {
++        FILE_ID_INFO idinfo;
++        uint64_t ino = c->h->root_ino;
++        if (c->h->by_id &&
++            GetFileInformationByHandleEx(fh, FileIdInfo, &idinfo,
++                                         sizeof(idinfo))) {
++            ino = fs_ino_of(&idinfo.FileId);
++        } else if (!c->h->by_id && node.nodeid != FS_ROOT_ID) {
++            ino = fs_ino_of_path(node.path);
++        }
++        fs_reply_open(c, fs_handle_add(c->h, fh, true, false, true,
++                                       node.nodeid, ino));
++    }
++    fs_node_clear(&node);
++    return ret;
++}
++
++/* Reads the names of the folder open in @handle, for READDIR. */
++static int fs_list(FsLocalHost *h, FsHandle *handle, const WCHAR *dir_path)
++{
++    union {
++        FILE_ID_EXTD_DIR_INFO info;
++        uint8_t bytes[64 * 1024];
++    } *buf = g_malloc(sizeof(*buf));
++    FILE_INFO_BY_HANDLE_CLASS cls = h->by_id ? FileIdExtdDirectoryRestartInfo :
++                                    FileFullDirectoryRestartInfo;
++    FsDirEntry e;
++    int ret = 0;
++
++    if (handle->entries) {
++        guint i;
++        for (i = 0; i < handle->entries->len; i++) {
++            g_free(g_array_index(handle->entries, FsDirEntry, i).name);
++        }
++        g_array_set_size(handle->entries, 0);
++    } else {
++        handle->entries = g_array_new(false, false, sizeof(FsDirEntry));
++    }
++    /* . and .. first, as the guest's programs expect them */
++    memset(&e, 0, sizeof(e));
++    e.name = g_memdup2(L".", 2 * sizeof(WCHAR));
++    e.name_len = 1;
++    e.ino = handle->ino;
++    e.type = FS_DT_DIR;
++    g_array_append_val(handle->entries, e);
++    e.name = g_memdup2(L"..", 3 * sizeof(WCHAR));
++    e.name_len = 2;
++    g_array_append_val(handle->entries, e);
++
++    for (;;) {
++        size_t off = 0;
++        if (!GetFileInformationByHandleEx(handle->h, cls, buf,
++                                          sizeof(*buf))) {
++            DWORD err = GetLastError();
++            if (err != ERROR_NO_MORE_FILES) {
++                ret = fs_win_error(err);
++            }
++            break;
++        }
++        cls = h->by_id ? FileIdExtdDirectoryInfo : FileFullDirectoryInfo;
++        for (;;) {
++            const WCHAR *name;
++            DWORD attrs, tag = 0, name_bytes, next;
++            uint64_t ino;
++            if (h->by_id) {
++                FILE_ID_EXTD_DIR_INFO *d = (void *)(buf->bytes + off);
++                name = d->FileName;
++                name_bytes = d->FileNameLength;
++                attrs = d->FileAttributes;
++                tag = d->ReparsePointTag;
++                ino = fs_ino_of(&d->FileId);
++                next = d->NextEntryOffset;
++            } else {
++                FILE_FULL_DIR_INFO *d = (void *)(buf->bytes + off);
++                name = d->FileName;
++                name_bytes = d->FileNameLength;
++                attrs = d->FileAttributes;
++                tag = attrs & FILE_ATTRIBUTE_REPARSE_POINT ? d->EaSize : 0;
++                ino = 0;
++                next = d->NextEntryOffset;
++            }
++            if (!(name_bytes == 2 && name[0] == L'.') &&
++                !(name_bytes == 4 && name[0] == L'.' && name[1] == L'.') &&
++                !(h->drive_root && !*dir_path &&
++                  ((name_bytes == 24 &&
++                    !_wcsnicmp(name, L"$RECYCLE.BIN", 12)) ||
++                   (name_bytes == 50 &&
++                    !_wcsnicmp(name, L"System Volume Information", 25))))) {
++                memset(&e, 0, sizeof(e));
++                e.name_len = name_bytes / sizeof(WCHAR);
++                e.name = g_new(WCHAR, e.name_len + 1);
++                memcpy(e.name, name, name_bytes);
++                e.name[e.name_len] = 0;
++                if (attrs & FILE_ATTRIBUTE_REPARSE_POINT &&
++                    (tag == IO_REPARSE_TAG_SYMLINK ||
++                     tag == IO_REPARSE_TAG_MOUNT_POINT ||
++                     tag == IO_REPARSE_TAG_LX_SYMLINK)) {
++                    e.type = FS_DT_LNK;
++                } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
++                    e.type = FS_DT_DIR;
++                } else {
++                    e.type = FS_DT_REG;
++                }
++                if (!h->by_id) {
++                    size_t dl = wcslen(dir_path);
++                    WCHAR *path = g_new(WCHAR, dl + e.name_len + 2);
++                    swprintf(path, dl + e.name_len + 2, L"%ls%ls%ls", dir_path,
++                             dl ? L"\\" : L"", e.name);
++                    ino = fs_ino_of_path(path);
++                    g_free(path);
++                }
++                e.ino = ino;
++                g_array_append_val(handle->entries, e);
++            }
++            if (!next) {
++                break;
++            }
++            off += next;
++        }
++    }
++    g_free(buf);
++    return ret;
++}
++
++static int fs_op_readdir(FsCall *c)
++{
++    const struct fuse_read_in *in = (const void *)c->arg;
++    FsHandle *handle;
++    FsNode node;
++    size_t size, used = 0;
++    uint64_t i;
++    int ret = 0;
++
++    FS_NEED(c, struct fuse_read_in);
++    size = MIN(in->size, FS_MAX_WRITE);
++    handle = fs_handle_get(c->h, in->fh, true);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    qemu_mutex_lock(&handle->dir_lock);
++    if (in->offset == 0 || !handle->entries) {
++        ret = fs_node_get(c->h, handle->nodeid, &node);
++        if (ret == 0) {
++            ret = fs_list(c->h, handle, node.path ? node.path : L"");
++            fs_node_clear(&node);
++        }
++        if (ret < 0) {
++            goto out;
++        }
++    }
++    for (i = in->offset; i < handle->entries->len; i++) {
++        FsDirEntry *e = &g_array_index(handle->entries, FsDirEntry, i);
++        char name[FS_NAME_MAX * 3 + 1];
++        int n = fs_name_to_guest(e->name, e->name_len, name, sizeof(name));
++        size_t rec;
++        struct fuse_dirent *d;
++        if (n <= 0) {
++            continue;
++        }
++        rec = FUSE_DIRENT_ALIGN(FUSE_NAME_OFFSET + n);
++        if (used + rec > size) {
++            break;
++        }
++        d = fs_reply(c, rec);
++        d->ino = e->ino;
++        d->off = i + 1;
++        d->namelen = n;
++        d->type = e->type;
++        memcpy(d->name, name, n);
++        used += rec;
++    }
++out:
++    qemu_mutex_unlock(&handle->dir_lock);
++    fs_handle_unref(c->h, handle);
++    return ret;
++}
++
++static int fs_op_access(FsCall *c)
++{
++    const struct fuse_access_in *in = (const void *)c->arg;
++    FsNode node;
++    HANDLE fh;
++    int ret;
++
++    FS_NEED(c, struct fuse_access_in);
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    if ((in->mask & 2) && c->s->readonly) {
++        ret = -FE_ROFS;
++    } else {
++        ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, &fh);
++        if (ret == 0) {
++            FILE_BASIC_INFO basic;
++            if ((in->mask & 2) && !node.is_dir &&
++                GetFileInformationByHandleEx(fh, FileBasicInfo, &basic,
++                                             sizeof(basic)) &&
++                (basic.FileAttributes & FILE_ATTRIBUTE_READONLY)) {
++                ret = -FE_ACCES;
++            }
++            CloseHandle(fh);
++        }
++    }
++    fs_node_clear(&node);
++    return ret;
++}
++
++/* ------------------------------------------------------------------------ */
++/* Extended attributes, as alternate data streams                            */
++
++#define FS_XATTR_FINDER "com.apple.FinderInfo"
++#define FS_XATTR_RESOURCE "com.apple.ResourceFork"
++#define FS_STREAM_AFPINFO L"AFP_AfpInfo"
++#define FS_STREAM_RESOURCE L"AFP_Resource"
++#define FS_AFPINFO_SIZE 60
++#define FS_FINDERINFO_SIZE 32
++#define FS_XATTR_MAX (FS_MAX_WRITE)
++
++/* The stream that keeps xattr @name, as ":name", into @out. */
++static int fs_xattr_stream(const char *name, size_t len, WCHAR *out)
++{
++    WCHAR wide[FS_NAME_MAX + 1];
++    int n, i;
++
++    if (len == strlen(FS_XATTR_FINDER) && !memcmp(name, FS_XATTR_FINDER, len)) {
++        swprintf(out, FS_NAME_MAX + 2, L":%ls", FS_STREAM_AFPINFO);
++        return wcslen(out);
++    }
++    if (len == strlen(FS_XATTR_RESOURCE) &&
++        !memcmp(name, FS_XATTR_RESOURCE, len)) {
++        swprintf(out, FS_NAME_MAX + 2, L":%ls", FS_STREAM_RESOURCE);
++        return wcslen(out);
++    }
++    if (len == 0) {
++        return -FE_INVAL;
++    }
++    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, len, wide,
++                            FS_NAME_MAX - 1);
++    if (n <= 0) {
++        return -FE_NAMETOOLONG;
++    }
++    out[0] = L':';
++    for (i = 0; i < n; i++) {
++        WCHAR ch = wide[i];
++        out[i + 1] = fs_char_allowed(ch) && ch != L'/' ? ch : 0xF000 + ch;
++    }
++    out[n + 1] = 0;
++    return n + 1;
++}
++
++/* xattr @name of @len bytes and the open file's stream for it */
++static int fs_xattr_open(FsCall *c, const char *name, size_t len,
++                         ACCESS_MASK access, ULONG disposition, HANDLE *file,
++                         HANDLE *stream, bool *finder)
++{
++    FsNode node;
++    WCHAR sname[FS_NAME_MAX + 2];
++    NTSTATUS st;
++    bool is_dir;
++    int n, ret;
++
++    *file = *stream = INVALID_HANDLE_VALUE;
++    if (!c->h->has_streams) {
++        return -FE_NOTSUP;
++    }
++    n = fs_xattr_stream(name, len, sname);
++    if (n < 0) {
++        return n;
++    }
++    *finder = !wcscmp(sname + 1, FS_STREAM_AFPINFO);
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    is_dir = node.is_dir;
++    ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, file);
++    fs_node_clear(&node);
++    if (ret < 0) {
++        return ret;
++    }
++    /* A folder's named stream is a data stream too, but not its own file. */
++    st = fs_nt_open(*file, sname, n, access, FILE_ATTRIBUTE_NORMAL,
++                    disposition, is_dir ? 0 : FS_FILE_NON_DIRECTORY_FILE, 0,
++                    stream, NULL);
++    if (!NT_SUCCESS(st)) {
++        ret = fs_nt_error(st);
++        CloseHandle(*file);
++        *file = INVALID_HANDLE_VALUE;
++        return ret == -FE_NOENT ? -FE_NODATA : ret;
++    }
++    return 0;
++}
++
++static int fs_op_getxattr(FsCall *c)
++{
++    const struct fuse_getxattr_in *in = (const void *)c->arg;
++    HANDLE file, stream;
++    size_t used;
++    const char *name;
++    LARGE_INTEGER size;
++    uint8_t *data;
++    DWORD got;
++    bool finder;
++    int ret;
++
++    FS_NEED(c, struct fuse_getxattr_in);
++    name = fs_arg_name(c->arg + sizeof(*in), c->arg_len - sizeof(*in), &used);
++    if (!name) {
++        return -FE_INVAL;
++    }
++    ret = fs_xattr_open(c, name, used - 1, FILE_GENERIC_READ, FS_FILE_OPEN,
++                        &file, &stream, &finder);
++    if (ret < 0) {
++        return ret;
++    }
++    if (!GetFileSizeEx(stream, &size)) {
++        ret = fs_last_error();
++        goto out;
++    }
++    if (finder) {
++        if (size.QuadPart < 16 + FS_FINDERINFO_SIZE) {
++            ret = -FE_NODATA;
++            goto out;
++        }
++        size.QuadPart = FS_FINDERINFO_SIZE;
++    }
++    if (size.QuadPart > FS_XATTR_MAX) {
++        ret = -FE_RANGE;
++        goto out;
++    }
++    if (in->size == 0) {
++        struct fuse_getxattr_out *out = fs_reply(c, sizeof(*out));
++        out->size = size.QuadPart;
++        goto out;
++    }
++    if (in->size < size.QuadPart) {
++        ret = -FE_RANGE;
++        goto out;
++    }
++    data = g_malloc(finder ? FS_AFPINFO_SIZE : size.QuadPart + 1);
++    if (!ReadFile(stream, data, finder ? FS_AFPINFO_SIZE : size.QuadPart,
++                  &got, NULL)) {
++        ret = fs_last_error();
++    } else if (finder) {
++        if (got < 16 + FS_FINDERINFO_SIZE) {
++            ret = -FE_NODATA;
++        } else {
++            memcpy(fs_reply(c, FS_FINDERINFO_SIZE), data + 16,
++                   FS_FINDERINFO_SIZE);
++        }
++    } else {
++        memcpy(fs_reply(c, got), data, got);
++    }
++    g_free(data);
++out:
++    CloseHandle(stream);
++    CloseHandle(file);
++    return ret;
++}
++
++static int fs_op_setxattr(FsCall *c)
++{
++    const struct fuse_setxattr_in *in = (const void *)c->arg;
++    size_t in_size = 8;
++    HANDLE file, stream;
++    size_t used;
++    const char *name;
++    const uint8_t *value;
++    uint8_t afp[FS_AFPINFO_SIZE];
++    ULONG disposition = FS_FILE_OVERWRITE_IF;
++    DWORD put;
++    bool finder;
++    int ret;
++
++    if (c->arg_len < in_size) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    name = fs_arg_name(c->arg + in_size, c->arg_len - in_size, &used);
++    if (!name || c->arg_len - in_size - used < in->size) {
++        return -FE_INVAL;
++    }
++    value = c->arg + in_size + used;
++    if (in->flags & 1) {        /* XATTR_CREATE */
++        disposition = FS_FILE_CREATE;
++    } else if (in->flags & 2) { /* XATTR_REPLACE */
++        disposition = 4;        /* FILE_OVERWRITE */
++    }
++    ret = fs_xattr_open(c, name, used - 1, FILE_GENERIC_WRITE |
++                        FILE_GENERIC_READ, disposition, &file, &stream,
++                        &finder);
++    if (ret < 0) {
++        return ret;
++    }
++    if (finder) {
++        if (in->size != FS_FINDERINFO_SIZE) {
++            ret = -FE_INVAL;
++            goto out;
++        }
++        /* AfpInfo: "AFP\0", version 1.0, backup time unset, Finder info */
++        memset(afp, 0, sizeof(afp));
++        memcpy(afp, "AFP\0", 4);
++        afp[5] = 1;
++        afp[12] = 0x80;
++        memcpy(afp + 16, value, FS_FINDERINFO_SIZE);
++        value = afp;
++    }
++    if (!WriteFile(stream, value, finder ? FS_AFPINFO_SIZE : in->size, &put,
++                   NULL)) {
++        ret = fs_last_error();
++    }
++out:
++    CloseHandle(stream);
++    CloseHandle(file);
++    return ret;
++}
++
++static int fs_op_listxattr(FsCall *c)
++{
++    const struct fuse_getxattr_in *in = (const void *)c->arg;
++    FsNode node;
++    HANDLE fh;
++    uint8_t *buf;
++    GString *names;
++    int ret;
++
++    FS_NEED(c, struct fuse_getxattr_in);
++    if (!c->h->has_streams) {
++        if (in->size == 0) {
++            struct fuse_getxattr_out *out = fs_reply(c, sizeof(*out));
++            out->size = 0;
++        }
++        return 0;
++    }
++    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, &fh);
++    fs_node_clear(&node);
++    if (ret < 0) {
++        return ret;
++    }
++    buf = g_malloc(64 * 1024);
++    names = g_string_new(NULL);
++    if (GetFileInformationByHandleEx(fh, FileStreamInfo, buf, 64 * 1024)) {
++        size_t off = 0;
++        for (;;) {
++            FILE_STREAM_INFO *si = (void *)(buf + off);
++            size_t n = si->StreamNameLength / sizeof(WCHAR);
++            const WCHAR *sname = si->StreamName;
++            /* ":name:$DATA"; the file's own data is "::$DATA" */
++            if (n > 7 && sname[0] == L':' && !wcsncmp(sname + n - 6, L":$DATA", 6)) {
++                const WCHAR *base = sname + 1;
++                size_t bn = n - 7;
++                char utf8[FS_NAME_MAX * 3 + 1];
++                if (bn == wcslen(FS_STREAM_AFPINFO) &&
++                    !wcsncmp(base, FS_STREAM_AFPINFO, bn)) {
++                    if (si->StreamSize.QuadPart >= 16 + FS_FINDERINFO_SIZE) {
++                        g_string_append_len(names, FS_XATTR_FINDER,
++                                            sizeof(FS_XATTR_FINDER));
++                    }
++                } else if (bn == wcslen(FS_STREAM_RESOURCE) &&
++                           !wcsncmp(base, FS_STREAM_RESOURCE, bn)) {
++                    g_string_append_len(names, FS_XATTR_RESOURCE,
++                                        sizeof(FS_XATTR_RESOURCE));
++                } else if (!(bn == 14 && !wcsncmp(base, L"Zone.Identifier",
++                                                  14))) {
++                    WCHAR plain[FS_NAME_MAX + 1];
++                    size_t i;
++                    int m;
++                    for (i = 0; i < bn && i < FS_NAME_MAX; i++) {
++                        WCHAR ch = base[i];
++                        plain[i] = ch >= 0xF000 && ch < 0xF080 ? ch - 0xF000 :
++                                   ch;
++                    }
++                    m = WideCharToMultiByte(CP_UTF8, 0, plain, i, utf8,
++                                            sizeof(utf8) - 1, NULL, NULL);
++                    if (m > 0) {
++                        utf8[m] = 0;
++                        g_string_append_len(names, utf8, m + 1);
++                    }
++                }
++            }
++            if (!si->NextEntryOffset) {
++                break;
++            }
++            off += si->NextEntryOffset;
++        }
++    }
++    CloseHandle(fh);
++    g_free(buf);
++    if (in->size == 0) {
++        struct fuse_getxattr_out *out = fs_reply(c, sizeof(*out));
++        out->size = names->len;
++    } else if (in->size < names->len) {
++        ret = -FE_RANGE;
++    } else if (names->len) {
++        memcpy(fs_reply(c, names->len), names->str, names->len);
++    }
++    g_string_free(names, true);
++    return ret;
++}
++
++static int fs_op_removexattr(FsCall *c)
++{
++    HANDLE file, stream;
++    size_t used;
++    const char *name = fs_arg_name(c->arg, c->arg_len, &used);
++    bool finder;
++    int ret;
++
++    if (!name) {
++        return -FE_INVAL;
++    }
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    ret = fs_xattr_open(c, name, used - 1, DELETE, FS_FILE_OPEN, &file,
++                        &stream, &finder);
++    if (ret < 0) {
++        return ret;
++    }
++    ret = fs_delete(stream);
++    CloseHandle(stream);
++    CloseHandle(file);
++    return ret;
++}
++
++static int fs_op_fallocate(FsCall *c)
++{
++    const struct fuse_fallocate_in *in = (const void *)c->arg;
++    FsHandle *handle;
++    int ret = 0;
++
++    FS_NEED(c, struct fuse_fallocate_in);
++    if (c->s->readonly) {
++        return -FE_ROFS;
++    }
++    handle = fs_handle_get(c->h, in->fh, false);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    if (in->mode == 0 || in->mode == 1) {
++        /* Allocate, and grow the file unless FALLOC_FL_KEEP_SIZE */
++        FILE_STANDARD_INFO standard;
++        uint64_t end = in->offset + in->length;
++        if (!GetFileInformationByHandleEx(handle->h, FileStandardInfo,
++                                          &standard, sizeof(standard))) {
++            ret = fs_last_error();
++        } else if ((uint64_t)standard.AllocationSize.QuadPart < end) {
++            FILE_ALLOCATION_INFO alloc;
++            alloc.AllocationSize.QuadPart = end;
++            if (!SetFileInformationByHandle(handle->h, FileAllocationInfo,
++                                            &alloc, sizeof(alloc))) {
++                ret = fs_last_error();
++            }
++        }
++        if (ret == 0 && in->mode == 0 &&
++            (uint64_t)standard.EndOfFile.QuadPart < end) {
++            FILE_END_OF_FILE_INFO eof;
++            eof.EndOfFile.QuadPart = end;
++            if (!SetFileInformationByHandle(handle->h, FileEndOfFileInfo,
++                                            &eof, sizeof(eof))) {
++                ret = fs_last_error();
++            }
++        }
++    } else if (in->mode == 3) {
++        /* FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE */
++        FILE_ZERO_DATA_INFORMATION zero;
++        DWORD got;
++        DeviceIoControl(handle->h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &got,
++                        NULL);
++        zero.FileOffset.QuadPart = in->offset;
++        zero.BeyondFinalZero.QuadPart = in->offset + in->length;
++        if (!DeviceIoControl(handle->h, FSCTL_SET_ZERO_DATA, &zero,
++                             sizeof(zero), NULL, 0, &got, NULL)) {
++            ret = fs_last_error();
++        }
++    } else {
++        ret = -FE_NOTSUP;
++    }
++    fs_handle_unref(c->h, handle);
++    return ret;
++}
++
++static int fs_op_lseek(FsCall *c)
++{
++    const struct fuse_lseek_in *in = (const void *)c->arg;
++    FsHandle *handle;
++    LARGE_INTEGER size;
++    struct fuse_lseek_out *out;
++    int ret = 0;
++
++    FS_NEED(c, struct fuse_lseek_in);
++    handle = fs_handle_get(c->h, in->fh, false);
++    if (!handle) {
++        return -FE_BADF;
++    }
++    if (!GetFileSizeEx(handle->h, &size)) {
++        ret = fs_last_error();
++    } else if ((int64_t)in->offset >= size.QuadPart) {
++        ret = -FE_NXIO;
++    } else if (in->whence == 3 || in->whence == 4) {
++        /* SEEK_DATA, SEEK_HOLE: ask the volume where the data lies */
++        FILE_ALLOCATED_RANGE_BUFFER query, ranges[64];
++        DWORD got;
++        uint64_t result = in->whence == 3 ? in->offset : size.QuadPart;
++        query.FileOffset.QuadPart = in->offset;
++        query.Length.QuadPart = size.QuadPart - in->offset;
++        if (DeviceIoControl(handle->h, FSCTL_QUERY_ALLOCATED_RANGES, &query,
++                            sizeof(query), ranges, sizeof(ranges), &got,
++                            NULL) || GetLastError() == ERROR_MORE_DATA) {
++            size_t count = got / sizeof(ranges[0]), i;
++            if (in->whence == 3) {
++                result = count ? MAX((uint64_t)ranges[0].FileOffset.QuadPart,
++                                     in->offset) : (uint64_t)size.QuadPart;
++                if (!count) {
++                    ret = -FE_NXIO;
++                }
++            } else {
++                uint64_t pos = in->offset;
++                result = size.QuadPart;
++                for (i = 0; i < count; i++) {
++                    uint64_t start = ranges[i].FileOffset.QuadPart;
++                    uint64_t end = start + ranges[i].Length.QuadPart;
++                    if (start > pos) {
++                        result = pos;
++                        break;
++                    }
++                    pos = MAX(pos, end);
++                    if (i == count - 1) {
++                        result = MIN(pos, (uint64_t)size.QuadPart);
++                    }
++                }
++            }
++        }
++        if (ret == 0) {
++            out = fs_reply(c, sizeof(*out));
++            out->offset = result;
++        }
++    } else {
++        ret = -FE_INVAL;
++    }
++    fs_handle_unref(c->h, handle);
++    return ret;
++}
++
++static void fs_reset_host(FsLocalHost *h);
++
++static int fs_op_destroy(FsCall *c)
++{
++    fs_reset_host(c->h);
++    return 0;
++}
++
++typedef int (*FsOp)(FsCall *c);
++
++static const struct {
++    FsOp op;
++    const char *name;
++} fs_ops[] = {
++    [FUSE_LOOKUP] = { fs_op_lookup, "LOOKUP" },
++    [FUSE_FORGET] = { fs_op_forget, "FORGET" },
++    [FUSE_GETATTR] = { fs_op_getattr, "GETATTR" },
++    [FUSE_SETATTR] = { fs_op_setattr, "SETATTR" },
++    [FUSE_READLINK] = { fs_op_readlink, "READLINK" },
++    [FUSE_SYMLINK] = { fs_op_symlink, "SYMLINK" },
++    [FUSE_MKNOD] = { fs_op_mknod, "MKNOD" },
++    [FUSE_MKDIR] = { fs_op_mkdir, "MKDIR" },
++    [FUSE_UNLINK] = { fs_op_unlink, "UNLINK" },
++    [FUSE_RMDIR] = { fs_op_rmdir, "RMDIR" },
++    [FUSE_RENAME] = { fs_op_rename, "RENAME" },
++    [FUSE_LINK] = { fs_op_link, "LINK" },
++    [FUSE_OPEN] = { fs_op_open, "OPEN" },
++    [FUSE_READ] = { fs_op_read, "READ" },
++    [FUSE_WRITE] = { fs_op_write, "WRITE" },
++    [FUSE_STATFS] = { fs_op_statfs, "STATFS" },
++    [FUSE_RELEASE] = { fs_op_release, "RELEASE" },
++    [FUSE_FSYNC] = { fs_op_fsync, "FSYNC" },
++    [FUSE_SETXATTR] = { fs_op_setxattr, "SETXATTR" },
++    [FUSE_GETXATTR] = { fs_op_getxattr, "GETXATTR" },
++    [FUSE_LISTXATTR] = { fs_op_listxattr, "LISTXATTR" },
++    [FUSE_REMOVEXATTR] = { fs_op_removexattr, "REMOVEXATTR" },
++    [FUSE_FLUSH] = { fs_op_flush, "FLUSH" },
++    [FUSE_INIT] = { fs_op_init, "INIT" },
++    [FUSE_OPENDIR] = { fs_op_opendir, "OPENDIR" },
++    [FUSE_READDIR] = { fs_op_readdir, "READDIR" },
++    [FUSE_RELEASEDIR] = { fs_op_release, "RELEASEDIR" },
++    [FUSE_FSYNCDIR] = { fs_op_fsync, "FSYNCDIR" },
++    [FUSE_ACCESS] = { fs_op_access, "ACCESS" },
++    [FUSE_CREATE] = { fs_op_create, "CREATE" },
++    [FUSE_DESTROY] = { fs_op_destroy, "DESTROY" },
++    [FUSE_BATCH_FORGET] = { fs_op_batch_forget, "BATCH_FORGET" },
++    [FUSE_FALLOCATE] = { fs_op_fallocate, "FALLOCATE" },
++    [FUSE_RENAME2] = { fs_op_rename2, "RENAME2" },
++    [FUSE_LSEEK] = { fs_op_lseek, "LSEEK" },
++};
++
++/* What a traced request asks for, beyond its node */
++static void fs_trace_detail(const struct fuse_in_header *hdr,
++                            const uint8_t *arg, size_t len, char *out,
++                            size_t cap)
++{
++    out[0] = 0;
++    switch (hdr->opcode) {
++    case FUSE_READ:
++    case FUSE_READDIR:
++    case FUSE_READDIRPLUS:
++        if (len >= sizeof(struct fuse_read_in)) {
++            const struct fuse_read_in *in = (const void *)arg;
++            snprintf(out, cap, " fh %" PRIu64 " at %" PRIu64 " size %u",
++                     in->fh, in->offset, in->size);
++        }
++        break;
++    case FUSE_WRITE:
++        if (len >= sizeof(struct fuse_write_in)) {
++            const struct fuse_write_in *in = (const void *)arg;
++            snprintf(out, cap, " fh %" PRIu64 " at %" PRIu64 " size %u"
++                     " flags 0x%x", in->fh, in->offset, in->size,
++                     in->write_flags);
++        }
++        break;
++    case FUSE_SETATTR:
++        if (len >= sizeof(struct fuse_setattr_in)) {
++            const struct fuse_setattr_in *in = (const void *)arg;
++            snprintf(out, cap, " valid 0x%x size %" PRIu64 " mode 0%o",
++                     in->valid, in->size, in->mode);
++        }
++        break;
++    case FUSE_OPEN:
++    case FUSE_OPENDIR:
++        if (len >= sizeof(struct fuse_open_in)) {
++            const struct fuse_open_in *in = (const void *)arg;
++            snprintf(out, cap, " flags 0x%x", in->flags);
++        }
++        break;
++    case FUSE_CREATE:
++        if (len >= sizeof(struct fuse_create_in)) {
++            const struct fuse_create_in *in = (const void *)arg;
++            snprintf(out, cap, " flags 0x%x mode 0%o", in->flags, in->mode);
++        }
++        break;
++    default:
++        snprintf(out, cap, " %zu bytes", len);
++        break;
++    }
++}
++
++/* Answers one request: the reply goes into the element's buffers. */
++static void fs_process(FsRequest *req)
++{
++    VirtIOFSLocal *s = req->s;
++    VirtQueueElement *elem = &req->elem;
++    size_t in_size = iov_size(elem->out_sg, elem->out_num);
++    size_t room = iov_size(elem->in_sg, elem->in_num);
++    struct fuse_in_header hdr;
++    struct fuse_out_header out;
++    uint8_t *request = NULL;
++    FsCall c;
++    int ret;
++
++    req->reply_len = 0;
++    if (in_size < sizeof(hdr) || in_size > FS_MAX_REQUEST) {
++        return;
++    }
++    request = g_malloc(in_size);
++    iov_to_buf(elem->out_sg, elem->out_num, 0, request, in_size);
++    memcpy(&hdr, request, sizeof(hdr));
++    if (hdr.len < sizeof(hdr) || hdr.len > in_size) {
++        hdr.len = in_size;
++    }
++
++    memset(&c, 0, sizeof(c));
++    c.s = s;
++    c.h = s->host;
++    c.in = &hdr;
++    c.arg = request + sizeof(hdr);
++    c.arg_len = hdr.len - sizeof(hdr) - MIN(hdr.total_extlen * 8,
++                                            hdr.len - sizeof(hdr));
++
++    if (hdr.opcode != FUSE_INIT && !c.h->initialized &&
++        hdr.opcode != FUSE_FORGET && hdr.opcode != FUSE_BATCH_FORGET) {
++        ret = -FE_IO;
++    } else if (hdr.opcode == FUSE_INTERRUPT) {
++        c.no_reply = true;
++        ret = 0;
++    } else if (hdr.opcode < ARRAY_SIZE(fs_ops) && fs_ops[hdr.opcode].op) {
++        ret = fs_ops[hdr.opcode].op(&c);
++    } else {
++        ret = -FE_NOSYS;
++    }
++
++    if (s->trace >= 2) {
++        char detail[128];
++        fs_trace_detail(&hdr, c.arg, c.arg_len, detail, sizeof(detail));
++        info_report("virtio-fs-local %s: %s (%u) node %" PRIu64 "%s: %d %zu",
++                    s->tag,
++                    hdr.opcode < ARRAY_SIZE(fs_ops) && fs_ops[hdr.opcode].name ?
++                    fs_ops[hdr.opcode].name : "?", hdr.opcode, hdr.nodeid,
++                    detail, ret, c.out_len);
++    }
++    if (!c.no_reply) {
++        if (ret < 0) {
++            c.out_len = 0;
++        }
++        if (sizeof(out) + c.out_len > room) {
++            /* The guest left no room for the reply. */
++            ret = -FE_RANGE;
++            c.out_len = 0;
++        }
++        out.len = sizeof(out) + c.out_len;
++        out.error = ret < 0 ? -fs_errno_linux[-ret] : 0;
++        out.unique = hdr.unique;
++        iov_from_buf(elem->in_sg, elem->in_num, 0, &out, sizeof(out));
++        if (c.out_len) {
++            iov_from_buf(elem->in_sg, elem->in_num, sizeof(out), c.out,
++                         c.out_len);
++        }
++        req->reply_len = out.len;
++    }
++    g_free(c.out);
++    g_free(request);
++}
++
++/* ------------------------------------------------------------------------ */
++/* The device                                                                */
++
++static int fs_worker(void *opaque)
++{
++    FsRequest *req = opaque;
++    int64_t started = get_clock();
++
++    fs_process(req);
++    req->answered = get_clock();
++    if (req->s->trace) {
++        qatomic_add(&req->s->stat_queue_ns, started - req->popped);
++        qatomic_add(&req->s->stat_work_ns, req->answered - started);
++    }
++    return 0;
++}
++
++static void fs_complete(void *opaque, int ret)
++{
++    FsRequest *req = opaque;
++    VirtIOFSLocal *s = req->s;
++
++    virtqueue_push(req->vq, &req->elem, req->reply_len);
++    virtio_notify(VIRTIO_DEVICE(s), req->vq);
++    if (s->trace) {
++        s->stat_reply_ns += get_clock() - req->answered;
++        if (++s->stat_count == 10000) {
++            info_report("virtio-fs-local %s: the last 10000 requests: %"
++                        PRId64 " us to a thread, %" PRId64 " us of work, %"
++                        PRId64 " us to the reply, each", s->tag,
++                        s->stat_queue_ns / 10000000, s->stat_work_ns / 10000000,
++                        s->stat_reply_ns / 10000000);
++            s->stat_count = 0;
++            s->stat_queue_ns = s->stat_work_ns = s->stat_reply_ns = 0;
++        }
++    }
++    g_free(req);
++    s->inflight--;
++}
++
++static void fs_handle_output(VirtIODevice *vdev, VirtQueue *vq)
++{
++    VirtIOFSLocal *s = VIRTIO_FS_LOCAL(vdev);
++    FsRequest *req;
++
++    while ((req = virtqueue_pop(vq, sizeof(FsRequest)))) {
++        req->s = s;
++        req->vq = vq;
++        req->popped = get_clock();
++        s->inflight++;
++        thread_pool_submit_aio(fs_worker, req, fs_complete, req);
++    }
++}
++
++/* Drops every inode and open file but the folder itself. */
++static void fs_reset_host(FsLocalHost *h)
++{
++    GHashTableIter iter;
++    gpointer value;
++    GPtrArray *open;
++    guint i;
++
++    open = g_ptr_array_new();
++    qemu_mutex_lock(&h->lock);
++    g_hash_table_iter_init(&iter, h->handles);
++    while (g_hash_table_iter_next(&iter, NULL, &value)) {
++        g_ptr_array_add(open, value);
++    }
++    g_hash_table_steal_all(h->handles);
++    g_hash_table_iter_init(&iter, h->inodes);
++    while (g_hash_table_iter_next(&iter, NULL, &value)) {
++        FsInode *inode = value;
++        if (inode->nodeid != FS_ROOT_ID) {
++            if (h->by_id) {
++                if (g_hash_table_lookup(h->ids, &inode->id) == inode) {
++                    g_hash_table_remove(h->ids, &inode->id);
++                }
++            } else if (!inode->gone && inode->path) {
++                WCHAR *key = fs_path_key(inode->path);
++                if (key && g_hash_table_lookup(h->paths, key) == inode) {
++                    g_hash_table_remove(h->paths, key);
++                }
++                free(key);
++            }
++            g_hash_table_iter_remove(&iter);
++        }
++    }
++    h->initialized = false;
++    qemu_mutex_unlock(&h->lock);
++    for (i = 0; i < open->len; i++) {
++        fs_handle_unref(h, g_ptr_array_index(open, i));
++    }
++    g_ptr_array_free(open, true);
++}
++
++static void fs_reset(VirtIODevice *vdev)
++{
++    VirtIOFSLocal *s = VIRTIO_FS_LOCAL(vdev);
++
++    /* The threads' requests complete in this loop before the queues reset. */
++    AIO_WAIT_WHILE(NULL, s->inflight > 0);
++    if (s->host) {
++        fs_reset_host(s->host);
++    }
++}
++
++static void fs_get_config(VirtIODevice *vdev, uint8_t *config)
++{
++    VirtIOFSLocal *s = VIRTIO_FS_LOCAL(vdev);
++    struct virtio_fs_config cfg;
++
++    memset(&cfg, 0, sizeof(cfg));
++    memcpy(cfg.tag, s->tag, MIN(strlen(s->tag), sizeof(cfg.tag)));
++    cfg.num_request_queues = cpu_to_le32(1);
++    memcpy(config, &cfg, sizeof(cfg));
++}
++
++static uint64_t fs_get_features(VirtIODevice *vdev, uint64_t features,
++                                Error **errp)
++{
++    return features;
++}
++
++static bool fs_resolve_ntdll(Error **errp)
++{
++    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
++    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
++
++    if (pNtCreateFile) {
++        return true;
++    }
++    pNtCreateFile = (FsNtCreateFile)GetProcAddress(ntdll, "NtCreateFile");
++    pNtQueryEaFile = (FsNtQueryEaFile)GetProcAddress(ntdll, "NtQueryEaFile");
++    pNtSetEaFile = (FsNtSetEaFile)GetProcAddress(ntdll, "NtSetEaFile");
++    pNtSetInformationFile = (FsNtSetInformationFile)GetProcAddress(
++        ntdll, "NtSetInformationFile");
++    pRtlNtStatusToDosError = (FsRtlNtStatusToDosError)GetProcAddress(
++        ntdll, "RtlNtStatusToDosError");
++    pNormalizeString = (FsNormalizeString)GetProcAddress(kernel,
++                                                         "NormalizeString");
++    if (!pNormalizeString) {
++        HMODULE normaliz = LoadLibraryW(L"normaliz.dll");
++        if (normaliz) {
++            pNormalizeString = (FsNormalizeString)GetProcAddress(
++                normaliz, "NormalizeString");
++        }
++    }
++    if (!pNtCreateFile || !pNtQueryEaFile || !pNtSetEaFile ||
++        !pNtSetInformationFile || !pRtlNtStatusToDosError) {
++        error_setg(errp, "ntdll.dll lacks a function virtio-fs-local needs");
++        pNtCreateFile = NULL;
++        return false;
++    }
++    return true;
++}
++
++static FsLocalHost *fs_open_host(VirtIOFSLocal *s, Error **errp)
++{
++    FsLocalHost *h;
++    WCHAR *wide, full[FS_PATH_MAX];
++    WCHAR volume[MAX_PATH + 1], fs_name[MAX_PATH + 1];
++    DWORD len, serial, max_component, fs_flags;
++    DWORD sectors, bytes, free_clusters, clusters;
++    FILE_ID_INFO idinfo;
++    FsInode *root;
++    int n;
++
++    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s->path, -1,
++                            NULL, 0);
++    if (n <= 0) {
++        error_setg(errp, "virtio-fs-local: the path is not UTF-8");
++        return NULL;
++    }
++    wide = g_new(WCHAR, n);
++    MultiByteToWideChar(CP_UTF8, 0, s->path, -1, wide, n);
++    len = GetFullPathNameW(wide, FS_PATH_MAX, full, NULL);
++    g_free(wide);
++    if (!len || len >= FS_PATH_MAX - 8) {
++        error_setg(errp, "virtio-fs-local: '%s' is no path of this host",
++                   s->path);
++        return NULL;
++    }
++    while (len > 3 && full[len - 1] == L'\\') {
++        full[--len] = 0;
++    }
++
++    h = g_new0(FsLocalHost, 1);
++    qemu_mutex_init(&h->lock);
++    if (!wcsncmp(full, L"\\\\?\\", 4)) {
++        h->root_path = g_new(WCHAR, len + 1);
++        wcscpy(h->root_path, full);
++    } else if (!wcsncmp(full, L"\\\\", 2)) {
++        h->root_path = g_new(WCHAR, len + 8);
++        swprintf(h->root_path, len + 8, L"\\\\?\\UNC%ls", full + 1);
++    } else {
++        h->root_path = g_new(WCHAR, len + 5);
++        swprintf(h->root_path, len + 5, L"\\\\?\\%ls", full);
++    }
++    h->drive_root = len == 3 && full[1] == L':';
++    h->root = CreateFileW(h->root_path, FILE_LIST_DIRECTORY | FILE_TRAVERSE |
++                          FILE_READ_ATTRIBUTES | SYNCHRONIZE,
++                          FILE_SHARE_READ | FILE_SHARE_WRITE |
++                          FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                          FILE_FLAG_BACKUP_SEMANTICS, NULL);
++    if (h->root == INVALID_HANDLE_VALUE) {
++        error_setg_win32(errp, GetLastError(),
++                         "virtio-fs-local: cannot open '%s'", s->path);
++        goto fail;
++    }
++    if (!GetVolumeInformationByHandleW(h->root, volume, MAX_PATH, &serial,
++                                       &max_component, &fs_flags, fs_name,
++                                       MAX_PATH)) {
++        error_setg_win32(errp, GetLastError(),
++                         "virtio-fs-local: cannot read the volume of '%s'",
++                         s->path);
++        goto fail;
++    }
++    h->by_id = (fs_flags & FILE_SUPPORTS_OPEN_BY_FILE_ID) &&
++               GetFileInformationByHandleEx(h->root, FileIdInfo, &idinfo,
++                                            sizeof(idinfo));
++    h->has_ea = fs_flags & FILE_SUPPORTS_EXTENDED_ATTRIBUTES;
++    h->has_streams = fs_flags & FILE_NAMED_STREAMS;
++    h->has_hardlinks = fs_flags & FILE_SUPPORTS_HARD_LINKS;
++    h->cluster = 4096;
++    {
++        WCHAR drive[MAX_PATH + 1];
++        if (GetVolumePathNameW(h->root_path, drive, MAX_PATH) &&
++            GetDiskFreeSpaceW(drive, &sectors, &bytes, &free_clusters,
++                              &clusters) && sectors * bytes) {
++            h->cluster = sectors * bytes;
++        }
++    }
++    if (fs_flags & FILE_READ_ONLY_VOLUME) {
++        s->readonly = true;
++    }
++
++    h->inodes = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL,
++                                      fs_inode_free);
++    h->ids = g_hash_table_new(fs_id_hash, fs_id_equal);
++    h->paths = g_hash_table_new_full(fs_path_hash, fs_path_equal, free, NULL);
++    h->handles = g_hash_table_new(g_int64_hash, g_int64_equal);
++    h->next_nodeid = FS_ROOT_ID + 1;
++    h->next_fh = 1;
++
++    root = g_new0(FsInode, 1);
++    root->nodeid = FS_ROOT_ID;
++    root->nlookup = 1;
++    root->is_dir = true;
++    if (h->by_id) {
++        root->id = idinfo.FileId;
++        h->root_ino = fs_ino_of(&idinfo.FileId);
++        g_hash_table_insert(h->ids, &root->id, root);
++    } else {
++        root->path = wcsdup(L"");
++        h->root_ino = 1;
++    }
++    g_hash_table_insert(h->inodes, &root->nodeid, root);
++    if (s->trace) {
++        info_report("virtio-fs-local %s: '%ls' on %ls, %s, extended "
++                    "attributes %s, streams %s", s->tag, h->root_path, fs_name,
++                    h->by_id ? "by file ID" : "by path",
++                    h->has_ea ? "yes" : "no", h->has_streams ? "yes" : "no");
++    }
++    return h;
++
++fail:
++    if (h->root && h->root != INVALID_HANDLE_VALUE) {
++        CloseHandle(h->root);
++    }
++    g_free(h->root_path);
++    qemu_mutex_destroy(&h->lock);
++    g_free(h);
++    return NULL;
++}
++
++static void fs_close_host(FsLocalHost *h)
++{
++    fs_reset_host(h);
++    g_hash_table_destroy(h->handles);
++    g_hash_table_destroy(h->ids);
++    g_hash_table_destroy(h->paths);
++    g_hash_table_destroy(h->inodes);
++    CloseHandle(h->root);
++    g_free(h->root_path);
++    qemu_mutex_destroy(&h->lock);
++    g_free(h);
++}
++
++static void fs_realize(DeviceState *dev, Error **errp)
++{
++    VirtIODevice *vdev = VIRTIO_DEVICE(dev);
++    VirtIOFSLocal *s = VIRTIO_FS_LOCAL(dev);
++
++    if (!s->tag || !*s->tag) {
++        error_setg(errp, "virtio-fs-local: the tag property is required");
++        return;
++    }
++    if (strlen(s->tag) > sizeof_field(struct virtio_fs_config, tag)) {
++        error_setg(errp, "virtio-fs-local: the tag is longer than %zu bytes",
++                   sizeof_field(struct virtio_fs_config, tag));
++        return;
++    }
++    if (!s->path || !*s->path) {
++        error_setg(errp, "virtio-fs-local: the path property is required");
++        return;
++    }
++    if (s->queue_size < 8 || s->queue_size > VIRTQUEUE_MAX_SIZE ||
++        !is_power_of_2(s->queue_size)) {
++        error_setg(errp, "virtio-fs-local: queue-size must be a power of 2 "
++                   "from 8 to %d", VIRTQUEUE_MAX_SIZE);
++        return;
++    }
++    if (!fs_resolve_ntdll(errp)) {
++        return;
++    }
++    s->host = fs_open_host(s, errp);
++    if (!s->host) {
++        return;
++    }
++    virtio_init(vdev, VIRTIO_ID_FS, sizeof(struct virtio_fs_config));
++    s->hiprio_vq = virtio_add_queue(vdev, s->queue_size, fs_handle_output);
++    s->request_vq = virtio_add_queue(vdev, s->queue_size, fs_handle_output);
++}
++
++static void fs_unrealize(DeviceState *dev)
++{
++    VirtIODevice *vdev = VIRTIO_DEVICE(dev);
++    VirtIOFSLocal *s = VIRTIO_FS_LOCAL(dev);
++
++    AIO_WAIT_WHILE(NULL, s->inflight > 0);
++    virtio_delete_queue(s->hiprio_vq);
++    virtio_delete_queue(s->request_vq);
++    virtio_cleanup(vdev);
++    if (s->host) {
++        fs_close_host(s->host);
++        s->host = NULL;
++    }
++}
++
++static const VMStateDescription fs_vmstate = {
++    .name = "virtio-fs-local",
++    .unmigratable = 1,
++};
++
++static const Property fs_properties[] = {
++    DEFINE_PROP_STRING("tag", VirtIOFSLocal, tag),
++    DEFINE_PROP_STRING("path", VirtIOFSLocal, path),
++    DEFINE_PROP_BOOL("readonly", VirtIOFSLocal, readonly, false),
++    DEFINE_PROP_UINT32("timeout", VirtIOFSLocal, timeout_ms, 1000),
++    DEFINE_PROP_UINT16("queue-size", VirtIOFSLocal, queue_size, 256),
++    DEFINE_PROP_UINT8("trace", VirtIOFSLocal, trace, 0),
++    DEFINE_PROP_UINT32("readahead", VirtIOFSLocal, readahead, FS_MAX_WRITE),
++};
++
++static void fs_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    VirtioDeviceClass *vdc = VIRTIO_DEVICE_CLASS(klass);
++
++    device_class_set_props(dc, fs_properties);
++    dc->vmsd = &fs_vmstate;
++    dc->desc = "virtio-fs of a folder of this host";
++    set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
++    vdc->realize = fs_realize;
++    vdc->unrealize = fs_unrealize;
++    vdc->get_features = fs_get_features;
++    vdc->get_config = fs_get_config;
++    vdc->reset = fs_reset;
++}
++
++static const TypeInfo fs_info = {
++    .name = TYPE_VIRTIO_FS_LOCAL,
++    .parent = TYPE_VIRTIO_DEVICE,
++    .instance_size = sizeof(VirtIOFSLocal),
++    .class_init = fs_class_init,
++};
++
++static void fs_register_types(void)
++{
++    type_register_static(&fs_info);
++}
++
++type_init(fs_register_types)
+diff --git a/hw/virtio/virtio-pci.c b/hw/virtio/virtio-pci.c
+index fab73e6..cf437ac 100644
+--- a/hw/virtio/virtio-pci.c
++++ b/hw/virtio/virtio-pci.c
+@@ -2512,6 +2512,27 @@ static void virtio_pci_non_transitional_instance_init(Object *obj)
+     proxy->disable_modern = false;
+ }
+ 
++void virtio_pci_ascending_capabilities(VirtIOPCIProxy *proxy)
++{
++    uint8_t *config = proxy->pci_dev.config;
++    bool capabilities[PCI_CONFIG_SPACE_SIZE] = { false };
++    unsigned offset, previous = PCI_CAPABILITY_LIST;
++
++    /* macOS 27 revisits PCI_CFG and NOTIFY forever on a descending list. */
++    for (offset = config[PCI_CAPABILITY_LIST]; offset;
++         offset = config[offset + PCI_CAP_LIST_NEXT]) {
++        capabilities[offset] = true;
++    }
++    for (offset = PCI_CONFIG_HEADER_SIZE; offset < PCI_CONFIG_SPACE_SIZE;
++         offset++) {
++        if (capabilities[offset]) {
++            config[previous] = offset;
++            previous = offset + PCI_CAP_LIST_NEXT;
++        }
++    }
++    config[previous] = 0;
++}
++
+ void virtio_pci_types_register(const VirtioPCIDeviceTypeInfo *t)
+ {
+     char *base_name = NULL;
+diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
+index 17d969d..f75a141 100644
+--- a/hw/vmapple/vmapple.c
++++ b/hw/vmapple/vmapple.c
+@@ -804,6 +804,7 @@ static GlobalProperty vmapple_compat_defaults[] = {
+     { "virtio-net-pci-base", "x-ascending-capabilities", "on" },
+     { "virtio-sound-pci", "x-ascending-capabilities", "on" },
+     { "virtio-serial-pci-base", "x-ascending-capabilities", "on" },
++    { "virtio-fs-local-pci-base", "x-ascending-capabilities", "on" },
+     /*
+      * macOS's virtio driver takes a queue's memory from anywhere in a 4 KiB
+      * page, and rounds the address of the used ring in it down to a page. The
+diff --git a/include/hw/virtio/virtio-fs-local.h b/include/hw/virtio/virtio-fs-local.h
+new file mode 100644
+index 0000000..2ba176c
+--- /dev/null
++++ b/include/hw/virtio/virtio-fs-local.h
+@@ -0,0 +1,52 @@
++/*
++ * virtio-fs device that serves a folder of this host itself
++ *
++ * The guest mounts the folder with its own virtio-fs driver, as it mounts a
++ * folder that Virtualization.framework shares: macOS with mount_virtiofs, Linux
++ * with mount -t virtiofs.  QEMU answers the driver's FUSE requests in its own
++ * threads, with no vhost-user daemon, which Windows does not have.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef QEMU_VIRTIO_FS_LOCAL_H
++#define QEMU_VIRTIO_FS_LOCAL_H
++
++#include "hw/virtio/virtio.h"
++#include "qemu/thread.h"
++#include "qom/object.h"
++
++#define TYPE_VIRTIO_FS_LOCAL "virtio-fs-local"
++OBJECT_DECLARE_SIMPLE_TYPE(VirtIOFSLocal, VIRTIO_FS_LOCAL)
++
++typedef struct FsLocalHost FsLocalHost;
++
++struct VirtIOFSLocal {
++    VirtIODevice parent_obj;
++
++    /* Properties */
++    char *tag;              /* what the guest mounts it by, up to 36 bytes */
++    char *path;             /* the folder of this host */
++    bool readonly;
++    uint32_t timeout_ms;    /* how long the guest keeps names and attributes */
++    uint16_t queue_size;
++    uint8_t trace;          /* 1: times of requests, 2: each request too */
++    uint32_t readahead;     /* offered to the guest; 0: what it asks */
++
++    VirtQueue *hiprio_vq;
++    VirtQueue *request_vq;
++
++    /* Requests the threads are working on, which a reset waits for */
++    unsigned inflight;
++
++    /* The trace's times: where a request's time on this host goes */
++    unsigned stat_count;
++    int64_t stat_queue_ns, stat_work_ns, stat_reply_ns;
++
++    /* What the folder and its open files are on this host */
++    FsLocalHost *host;
++};
++
++#endif
+diff --git a/include/hw/virtio/virtio-pci.h b/include/hw/virtio/virtio-pci.h
+index a85e1c2..73584c0 100644
+--- a/include/hw/virtio/virtio-pci.h
++++ b/include/hw/virtio/virtio-pci.h
+@@ -244,6 +244,12 @@ typedef struct VirtioPCIDeviceTypeInfo {
+ /* Register virtio-pci type(s).  @t must be static. */
+ void virtio_pci_types_register(const VirtioPCIDeviceTypeInfo *t);
+ 
++/*
++ * Links @proxy's PCI capabilities in ascending order of their offsets, as
++ * macOS 27's virtio PCI transport needs them; their contents and offsets stay.
++ */
++void virtio_pci_ascending_capabilities(VirtIOPCIProxy *proxy);
++
+ /**
+  * virtio_pci_optimal_num_queues:
+  * @fixed_queues: number of queues that are always present

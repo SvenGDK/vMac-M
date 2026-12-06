@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<VSTemplate Version="3.0.0" Type="Project" xmlns="http://schemas.microsoft.com/developer/vstemplate/2005">
+  <TemplateData>
+    <Name>macOS App (SwiftUI)</Name>
+    <Description>A macOS app in Swift with SwiftUI and unit tests. It builds, runs and debugs in vMac-M's macOS, on macOS's screen.</Description>
+    <ProjectType>MacProject</ProjectType>
+    <SortOrder>20</SortOrder>
+    <TemplateID>vMac-M.macos-app</TemplateID>
+    <CreateNewFolder>true</CreateNewFolder>
+    <CreateInPlace>true</CreateInPlace>
+    <DefaultName>MyMacApp</DefaultName>
+    <ProvideDefaultName>true</ProvideDefaultName>
+    <LocationField>Enabled</LocationField>
+    <EnableLocationBrowseButton>true</EnableLocationBrowseButton>
+    <Icon>icon.png</Icon>
+    <LanguageTag>Swift</LanguageTag>
+    <PlatformTag>macOS</PlatformTag>
+    <ProjectTypeTag>Desktop</ProjectTypeTag>
+  </TemplateData>
+  <TemplateContent>
+    <Project File="Project.macproj" TargetFileName="$projectname$.macproj" ReplaceParameters="true" />
+  </TemplateContent>
+  <WizardExtension>
+    <Assembly>VMacM.VisualStudio, Version=1.0.0.0, Culture=neutral, PublicKeyToken=17a4e3d556506842</Assembly>
+    <FullClassName>VMacM.VisualStudio.MacProjectWizard</FullClassName>
+  </WizardExtension>
+  <WizardData>
+    <Template>macos-app</Template>
+  </WizardData>
+</VSTemplate>

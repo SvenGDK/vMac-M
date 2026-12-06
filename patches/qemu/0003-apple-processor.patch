@@ -1,0 +1,2327 @@
+The Arm processor macOS runs on.
+
+- Signing and checking pointers, which macOS does in nearly every function, happens in the
+  translated code itself.
+- System calls, exceptions and interrupt masks need no global lock.
+- Page tables are read faster, for macOS's page size of 16 KB.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/intc/arm_gicv3_cpuif.c b/hw/intc/arm_gicv3_cpuif.c
+index 67a0bba..c69bbd4 100644
+--- a/hw/intc/arm_gicv3_cpuif.c
++++ b/hw/intc/arm_gicv3_cpuif.c
+@@ -3195,7 +3195,11 @@ void gicv3_init_cpuif(GICv3State *s, Error **errp)
+              * state only changes on EL changes involving EL2 or EL3, so for
+              * the non-TCG case this is OK, as EL2 and EL3 can't exist.
+              */
+-            arm_register_el_change_hook(cpu, gicv3_cpuif_el_change_hook, cs);
++            if (qtest_enabled() || arm_feature(&cpu->env, ARM_FEATURE_EL2) ||
++                arm_feature(&cpu->env, ARM_FEATURE_EL3)) {
++                arm_register_el_change_hook(cpu, gicv3_cpuif_el_change_hook,
++                                            cs);
++            }
+         } else {
+             assert(!arm_feature(&cpu->env, ARM_FEATURE_EL2));
+             assert(!arm_feature(&cpu->env, ARM_FEATURE_EL3));
+diff --git a/target/arm/cpregs.h b/target/arm/cpregs.h
+index ce651a4..31bfe3c 100644
+--- a/target/arm/cpregs.h
++++ b/target/arm/cpregs.h
+@@ -154,6 +154,11 @@ enum {
+      * ARM pseudocode function CheckFPMREnabled().
+      */
+     ARM_CP_FPMR                  = 1 << 23,
++    /*
++     * Flag: reading this I/O register only reads the clock, which needs no
++     * BQL but with icount.
++     */
++    ARM_CP_LOCKLESS_READ         = 1 << 24,
+ };
+ 
+ /*
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 91a1a75..2a25202 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -1439,28 +1439,55 @@ static void aarch64_cpu_set_aarch64(Object *obj, bool value, Error **errp)
+     }
+ }
+ 
+-unsigned int gt_cntfrq_period_ns(ARMCPU *cpu)
++/*
++ * CNTFRQ in Hz, at most one tick per nanosecond, which is what QEMU's clock
++ * can tell apart.
++ */
++static uint64_t gt_cntfrq(ARMCPU *cpu)
+ {
+-    /*
+-     * The exact approach to calculating guest ticks is:
+-     *
+-     *     muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), cpu->gt_cntfrq_hz,
+-     *              NANOSECONDS_PER_SECOND);
+-     *
+-     * We don't do that. Rather we intentionally use integer division
+-     * truncation below and in the caller for the conversion of host monotonic
+-     * time to guest ticks to provide the exact inverse for the semantics of
+-     * the QEMUTimer scale factor. QEMUTimer's scale facter is an integer, so
+-     * it loses precision when representing frequencies where
+-     * `(NANOSECONDS_PER_SECOND % cpu->gt_cntfrq) > 0` holds. Failing to
+-     * provide an exact inverse leads to scheduling timers with negative
+-     * periods, which in turn leads to sticky behaviour in the guest.
+-     *
+-     * Finally, CNTFRQ is effectively capped at 1GHz to ensure our scale factor
+-     * cannot become zero.
+-     */
+-    return NANOSECONDS_PER_SECOND > cpu->gt_cntfrq_hz ?
+-      NANOSECONDS_PER_SECOND / cpu->gt_cntfrq_hz : 1;
++    return MIN(cpu->gt_cntfrq_hz, NANOSECONDS_PER_SECOND);
++}
++
++/*
++ * The ticks of the counter at a time of QEMU's clock.  Guests read the counter
++ * all the time, so this has no need of 128 bits for some hundred years where
++ * the frequency is a simple fraction of 1 GHz.
++ */
++uint64_t gt_ns_to_ticks(ARMCPU *cpu, uint64_t ns)
++{
++    if (likely(ns <= cpu->gt_max_ns)) {
++        return ns * cpu->gt_mul / cpu->gt_div;
++    }
++    return muldiv64(ns, gt_cntfrq(cpu), NANOSECONDS_PER_SECOND);
++}
++
++/* Reduce the fraction for gt_ns_to_ticks(). */
++static void gt_set_fraction(ARMCPU *cpu)
++{
++    uint64_t a = gt_cntfrq(cpu), b = NANOSECONDS_PER_SECOND;
++
++    while (b) {
++        uint64_t t = a % b;
++
++        a = b;
++        b = t;
++    }
++    cpu->gt_mul = gt_cntfrq(cpu) / a;
++    cpu->gt_div = NANOSECONDS_PER_SECOND / a;
++    cpu->gt_max_ns = UINT64_MAX / cpu->gt_mul;
++}
++
++/*
++ * The first time of QEMU's clock at which the counter has reached @ticks: the
++ * time of a timer, whose callback then finds that the guest's is due. It is
++ * INT64_MAX where QEMU's clock never gets there.
++ */
++int64_t gt_ticks_to_ns(ARMCPU *cpu, uint64_t ticks)
++{
++    if (ticks > gt_ns_to_ticks(cpu, INT64_MAX)) {
++        return INT64_MAX;
++    }
++    return muldiv64_round_up(ticks, NANOSECONDS_PER_SECOND, gt_cntfrq(cpu));
+ }
+ 
+ static void arm_cpu_propagate_feature_implications(ARMCPU *cpu)
+@@ -1954,8 +1981,10 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+     }
+ #ifndef CONFIG_USER_ONLY
+     {
+-        uint64_t scale = gt_cntfrq_period_ns(cpu);
++        /* Set by timer_mod_ns(), with gt_ticks_to_ns()'s times. */
++        int scale = SCALE_NS;
+ 
++        gt_set_fraction(cpu);
+         cpu->gt_timer[GTIMER_PHYS] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+                                                arm_gt_ptimer_cb, cpu);
+         cpu->gt_timer[GTIMER_VIRT] = timer_new(QEMU_CLOCK_VIRTUAL, scale,
+@@ -2159,7 +2188,7 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+              * v7VMSA drops support for the old ARMv5 tiny pages,
+              * so we can use 4K pages.
+              */
+-            pagebits = 12;
++            pagebits = MAX(cpu->guest_page_bits, 12);
+         } else {
+             /*
+              * For CPUs which might have tiny 1K pages, or which have an
+@@ -2545,6 +2574,7 @@ static const Property arm_cpu_properties[] = {
+                       backcompat_pauth_default_use_qarma5, false),
+     DEFINE_PROP_BOOL("cpu-on-copies-pauth-keys", ARMCPU,
+                      cpu_on_copies_pauth_keys, false),
++    DEFINE_PROP_UINT32("x-guest-page-bits", ARMCPU, guest_page_bits, 0),
+ };
+ 
+ static const gchar *arm_gdb_arch_name(CPUState *cs)
+@@ -2659,6 +2689,7 @@ static const TCGCPUOps arm_tcg_ops = {
+     .leaving_halt = arm_cpu_leaving_halt,
+     .cpu_exec_reset = cpu_reset,
+     .do_interrupt = arm_cpu_do_interrupt,
++    .do_exception = arm_cpu_do_exception,
+     .do_transaction_failed = arm_cpu_do_transaction_failed,
+     .do_unaligned_access = arm_cpu_do_unaligned_access,
+     .adjust_watchpoint_address = arm_adjust_watchpoint_address,
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 5c9412d..730aa23 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -723,6 +723,20 @@ typedef struct CPUArchState {
+         ARMPACKey apga;
+     } keys;
+ 
++    /*
++     * Where pointer authentication puts its codes, kept for the TCR_EL1 it
++     * was worked out from (tcg/pauth_helper.c): [bit 55 of the pointer][data].
++     */
++    struct {
++        uint64_t tcr;
++        uint64_t field[2][2];
++        uint64_t code[2][2];
++        uint8_t ext_bit[2][2];
++        uint8_t feature;
++        uint8_t bot;
++        bool valid;
++    } pauth_layout;
++
+     uint64_t scxtnum_el[4];
+ 
+     struct {
+@@ -1058,6 +1072,13 @@ struct ArchCPU {
+      */
+     bool cpu_on_copies_pauth_keys;
+ 
++    /*
++     * The smallest page size the guest uses, as a power of two: 0 for the
++     * smallest one the architecture has. Guests may use smaller pages all the
++     * same, and TCG then walks the page tables on every access to them.
++     */
++    uint32_t guest_page_bits;
++
+     /* For v8M, initial value of the Secure VTOR */
+     uint32_t init_svtor;
+     /* For v8M, initial value of the Non-secure VTOR */
+@@ -1210,6 +1231,10 @@ struct ArchCPU {
+ 
+     /* Generic timer counter frequency, in Hz */
+     uint64_t gt_cntfrq_hz;
++    /* Its fraction of 1 GHz, and the highest time it can be applied to. */
++    uint64_t gt_mul;
++    uint64_t gt_div;
++    uint64_t gt_max_ns;
+ };
+ 
+ typedef struct ARMCPUInfo {
+@@ -1255,7 +1280,8 @@ void arm_gt_hvtimer_cb(void *opaque);
+ void arm_gt_sel2timer_cb(void *opaque);
+ void arm_gt_sel2vtimer_cb(void *opaque);
+ 
+-unsigned int gt_cntfrq_period_ns(ARMCPU *cpu);
++uint64_t gt_ns_to_ticks(ARMCPU *cpu, uint64_t ns);
++int64_t gt_ticks_to_ns(ARMCPU *cpu, uint64_t ticks);
+ void gt_rme_post_el_change(ARMCPU *cpu, void *opaque);
+ 
+ #define ARM_AFF0_SHIFT 0
+@@ -2619,6 +2645,8 @@ FIELD(TBFLAG_A64, FPMR_EL, 45, 2)
+ FIELD(TBFLAG_A64, MTE_STORE_ONLY, 47, 1)
+ FIELD(TBFLAG_A64, MTE0_STORE_ONLY, 48, 1)
+ FIELD(TBFLAG_A64, MTX, 49, 2)
++/* For pointer authentication in generated code: see arm_pauth_bot(). */
++FIELD(TBFLAG_A64, PAUTH_BOT, 51, 6)
+ 
+ /*
+  * Helpers for using the above. Note that only the A64 accessors use
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index f413b15..7db9ec1 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -1520,7 +1520,7 @@ uint64_t gt_get_countervalue(CPUARMState *env)
+ {
+     ARMCPU *cpu = env_archcpu(env);
+ 
+-    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / gt_cntfrq_period_ns(cpu);
++    return gt_ns_to_ticks(cpu, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+ }
+ 
+ static void gt_update_gicv5_ppi(CPUARMState *env, int timeridx, bool level)
+@@ -1711,11 +1711,7 @@ static void gt_recalc_timer(ARMCPU *cpu, int timeridx)
+          * set the timer for as far in the future as possible. When the
+          * timer expires we will reset the timer for any remaining period.
+          */
+-        if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
+-            timer_mod_ns(cpu->gt_timer[timeridx], INT64_MAX);
+-        } else {
+-            timer_mod(cpu->gt_timer[timeridx], nexttick);
+-        }
++        timer_mod_ns(cpu->gt_timer[timeridx], gt_ticks_to_ns(cpu, nexttick));
+         trace_arm_gt_recalc(timeridx, nexttick);
+     } else {
+         /* Timer disabled: ISTATUS and timer output always clear */
+@@ -2339,7 +2335,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTPCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 1,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .accessfn = gt_pct_access, .readfn = gt_cnt_read,
+     },
+     { .name = "CNTVCT", .cp = 15, .crm = 14, .opc1 = 1,
+@@ -2349,7 +2345,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTVCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 2,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .accessfn = gt_vct_access, .readfn = gt_virt_cnt_read,
+     },
+     /* Comparison value, indicating when the timer goes off */
+@@ -2440,7 +2436,7 @@ static const ARMCPRegInfo gen_timer_ecv_cp_reginfo[] = {
+     },
+     { .name = "CNTVCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 6,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .accessfn = gt_vct_access, .readfn = gt_virt_cnt_read,
+     },
+     { .name = "CNTPCTSS", .cp = 15, .crm = 14, .opc1 = 8,
+@@ -2450,7 +2446,7 @@ static const ARMCPRegInfo gen_timer_ecv_cp_reginfo[] = {
+     },
+     { .name = "CNTPCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 5,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .accessfn = gt_pct_access, .readfn = gt_cnt_read,
+     },
+ };
+@@ -2500,7 +2496,7 @@ static uint64_t gt_virt_cnt_read(CPUARMState *env, const ARMCPRegInfo *ri)
+      * can't call gt_get_countervalue(env), instead we directly
+      * call the lower level functions.
+      */
+-    return cpu_get_clock() / gt_cntfrq_period_ns(cpu);
++    return gt_ns_to_ticks(cpu, cpu_get_clock());
+ }
+ 
+ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+@@ -2512,7 +2508,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+     },
+     { .name = "CNTVCT_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 2,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .readfn = gt_virt_cnt_read,
+     },
+ };
+@@ -2524,7 +2520,7 @@ static const ARMCPRegInfo generic_timer_cp_reginfo[] = {
+ static const ARMCPRegInfo gen_timer_ecv_cp_reginfo[] = {
+     { .name = "CNTVCTSS_EL0", .state = ARM_CP_STATE_AA64,
+       .opc0 = 3, .opc1 = 3, .crn = 14, .crm = 0, .opc2 = 6,
+-      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO,
++      .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_IO | ARM_CP_LOCKLESS_READ,
+       .readfn = gt_virt_cnt_read,
+     },
+ };
+@@ -2975,14 +2971,42 @@ static void vmsa_tcr_el12_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     raw_write(env, ri, value);
+ }
+ 
++/*
++ * Whether the write of a TTBR of EL1 only changes to another ASID, whose
++ * translations the TLB keeps apart (tlb_set_asid).  It is so for a CPU with
++ * EL1 and EL0 alone, for the TTBR whose ASID is in use.
++ */
++static bool vmsa_ttbr_has_asid(CPUARMState *env, const ARMCPRegInfo *ri)
++{
++    return tcg_enabled() &&
++           arm_feature(env, ARM_FEATURE_AARCH64) && is_a64(env) &&
++           !arm_feature(env, ARM_FEATURE_EL2) &&
++           !arm_feature(env, ARM_FEATURE_EL3) &&
++           ri->opc0 == 3 && ri->opc1 == 0 && ri->crn == 2 && ri->crm == 0 &&
++           ri->opc2 == extract64(env->cp15.tcr_el[1], 22, 1);
++}
++
+ static void vmsa_ttbr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                             uint64_t value)
+ {
+-    /* If the ASID changes (with a 64-bit write), we must flush the TLB.  */
+-    if (cpreg_field_type(ri) == MO_64 &&
+-        extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
+-        ARMCPU *cpu = env_archcpu(env);
+-        tlb_flush(CPU(cpu));
++    uint64_t old = raw_read(env, ri);
++
++    /*
++     * If the ASID changes (with a 64-bit write), the TLB holds translations of
++     * another address space: keep them for when it comes back, or flush them.
++     */
++    if (cpreg_field_type(ri) == MO_64 && extract64(old ^ value, 48, 16) != 0) {
++        CPUState *cs = env_cpu(env);
++
++        if (vmsa_ttbr_has_asid(env, ri)) {
++            if (vmsa_el1_asid(env, old) != vmsa_el1_asid(env, value)) {
++                tlb_set_asid(cs, arm_to_core_mmu_idx(ARMMMUIdx_E10_0),
++                             vmsa_el1_asid(env, old),
++                             vmsa_el1_asid(env, value));
++            }
++        } else {
++            tlb_flush(cs);
++        }
+     }
+     raw_write(env, ri, value);
+ }
+@@ -3458,10 +3482,14 @@ static void spsel_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t val)
+     update_spsel(env, val);
+ }
+ 
++/* The bits that have no say in address translation. */
++#define SCTLR_PAUTH (SCTLR_EnIA | SCTLR_EnIB | SCTLR_EnDA | SCTLR_EnDB)
++
+ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                         uint64_t value)
+ {
+     ARMCPU *cpu = env_archcpu(env);
++    uint64_t changed;
+ 
+     if (arm_feature(env, ARM_FEATURE_PMSA) && !cpu->has_mpu) {
+         /* M bit is RAZ/WI for PMSA with no MPU implemented */
+@@ -3487,7 +3515,8 @@ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+         }
+     }
+ 
+-    if (raw_read(env, ri) == value) {
++    changed = raw_read(env, ri) ^ value;
++    if (changed == 0) {
+         /*
+          * Skip the TLB flush if nothing actually changed; Linux likes
+          * to do a lot of pointless SCTLR writes.
+@@ -3497,6 +3526,14 @@ static void sctlr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ 
+     raw_write(env, ri, value);
+ 
++    /*
++     * macOS disables pointer authentication for each process without it, on
++     * every way out of the kernel, and enables it on the way in.
++     */
++    if (ri->state == ARM_CP_STATE_AA64 && !(changed & ~(uint64_t)SCTLR_PAUTH)) {
++        return;
++    }
++
+     /* This may enable/disable the MMU, so do a TLB flush.  */
+     tlb_flush(CPU(cpu));
+ }
+@@ -9844,6 +9881,39 @@ static void tcg_handle_semihosting(CPUState *cs)
+ }
+ #endif
+ 
++#ifdef CONFIG_TCG
++bool arm_cpu_do_exception(CPUState *cs)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++    CPUARMState *env = &cpu->env;
++    uint64_t last_pc;
++
++    switch (cs->exception_index) {
++    case EXCP_UDEF:
++    case EXCP_SWI:
++    case EXCP_BKPT:
++    case EXCP_PREFETCH_ABORT:
++    case EXCP_DATA_ABORT:
++        break;
++    default:
++        return false;
++    }
++
++    /* The hooks may change global state, and the log is all in one place. */
++    if (!QLIST_EMPTY(&cpu->pre_el_change_hooks) ||
++        !QLIST_EMPTY(&cpu->el_change_hooks) ||
++        !arm_el_is_aa64(env, env->exception.target_el) ||
++        qemu_loglevel_mask(CPU_LOG_INT)) {
++        return false;
++    }
++
++    last_pc = cs->cc->get_pc(cs);
++    arm_cpu_do_interrupt_aarch64(cs);
++    arm_do_plugin_vcpu_discon_cb(cs, last_pc);
++    return true;
++}
++#endif
++
+ /*
+  * Handle a CPU exception for A and R profile CPUs.
+  * Do any appropriate logging, handle PSCI calls, and then hand off
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index cb3f35a..97af35c 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -1507,6 +1507,24 @@ void v8m_security_lookup(CPUARMState *env, uint32_t address,
+                          MMUAccessType access_type, ARMMMUIdx mmu_idx,
+                          bool secure, V8M_SAttributes *sattrs);
+ 
++#ifdef CONFIG_TCG
++/* TCGCPUOps.do_exception: the exceptions which need no BQL, which most do not. */
++bool arm_cpu_do_exception(CPUState *cs);
++
++/*
++ * The lowest bit of the code in pointers to code, where generated code can sign
++ * and authenticate pointers by itself, or 0 where it must call the helpers.
++ * The code goes up to bit 63, but for bit 55.
++ */
++int arm_pauth_bot(CPUARMState *env, uint64_t sctlr);
++#endif
++
++/* The ASID in a TTBR of EL1 or in the operand of a TLBI, by TCR_EL1.AS. */
++static inline uint32_t vmsa_el1_asid(CPUARMState *env, uint64_t value)
++{
++    return extract64(value, 48, env->cp15.tcr_el[1] >> 36 & 1 ? 16 : 8);
++}
++
+ /* Cacheability and shareability attributes for a memory access */
+ typedef struct ARMCacheAttrs {
+     /*
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+index e36d2ff..3efe8bc 100644
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -2426,6 +2426,9 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+                               xn, pxn, ptw->in_space, out_space);
+         }
+         result->f.prot = prot;
++        /* nG: the page is of the ASID in the TTBR alone. */
++        result->f.nonglobal = regime_has_2_ranges(mmu_idx) &&
++                              extract32(attrs, 11, 1);
+ 
+         /* Index into MAIR registers for cache attributes */
+         attrindx = extract32(attrs, 2, 3);
+diff --git a/target/arm/tcg/helper-a64-defs.h b/target/arm/tcg/helper-a64-defs.h
+index c1e5d86..45af57b 100644
+--- a/target/arm/tcg/helper-a64-defs.h
++++ b/target/arm/tcg/helper-a64-defs.h
+@@ -158,4 +158,5 @@ DEF_HELPER_FLAGS_5(gvec_fscale_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, fpst, i3
+ 
+ #ifndef CONFIG_USER_ONLY
+ DEF_HELPER_2(exception_return, void, env, i64)
++DEF_HELPER_2(svc, void, env, i32)
+ #endif
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+index fdfa220..94ff467 100644
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -615,6 +615,34 @@ static int el_from_spsr(uint32_t spsr)
+     }
+ }
+ 
++/*
++ * Interrupts may no longer be masked: where one is pending, have the next TB
++ * leave for the main loop, which takes it.
++ */
++static void arm_check_unmasked(CPUState *cs)
++{
++    if (cpu_test_interrupt(cs, ~0)) {
++        qatomic_set(&cs->neg.icount_decr.u16.high, -1);
++    }
++}
++
++/*
++ * Take the exception of an SVC, with the PC after it, without leaving for the
++ * main loop.  A CPU with EL2 or EL3 does it there.
++ */
++void HELPER(svc)(CPUARMState *env, uint32_t syndrome)
++{
++    CPUState *cs = env_cpu(env);
++
++    cs->exception_index = EXCP_SWI;
++    env->exception.syndrome = syndrome;
++    env->exception.target_el = exception_target_el(env);
++    if (!arm_cpu_do_exception(cs)) {
++        cpu_loop_exit(cs);
++    }
++    cs->exception_index = -1;
++}
++
+ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+ {
+     ARMCPU *cpu = env_archcpu(env);
+@@ -686,9 +714,11 @@ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+         goto illegal_return;
+     }
+ 
+-    bql_lock();
+-    arm_call_pre_el_change_hook(cpu);
+-    bql_unlock();
++    if (unlikely(!QLIST_EMPTY(&cpu->pre_el_change_hooks))) {
++        bql_lock();
++        arm_call_pre_el_change_hook(cpu);
++        bql_unlock();
++    }
+ 
+     if (!return_to_aa64) {
+         env->aarch64 = false;
+@@ -753,10 +783,13 @@ void HELPER(exception_return)(CPUARMState *env, uint64_t new_pc)
+      */
+     aarch64_sve_change_el(env, cur_el, new_el, return_to_aa64);
+ 
+-    bql_lock();
+-    arm_call_el_change_hook(cpu);
+-    bql_unlock();
++    if (unlikely(!QLIST_EMPTY(&cpu->el_change_hooks))) {
++        bql_lock();
++        arm_call_el_change_hook(cpu);
++        bql_unlock();
++    }
+ 
++    arm_check_unmasked(env_cpu(env));
+     return;
+ 
+ illegal_return:
+@@ -778,6 +811,7 @@ illegal_return:
+         env->pstate &= ~PSTATE_SS;
+     }
+     HELPER(rebuild_hflags_a64)(env, cur_el);
++    arm_check_unmasked(env_cpu(env));
+     qemu_log_mask(LOG_GUEST_ERROR, "Illegal exception return at EL%d: "
+                   "resuming execution at 0x%" PRIx64 "\n", cur_el, env->pc);
+ }
+diff --git a/target/arm/tcg/hflags.c b/target/arm/tcg/hflags.c
+index c0b47f4..e4638c7 100644
+--- a/target/arm/tcg/hflags.c
++++ b/target/arm/tcg/hflags.c
+@@ -491,6 +491,7 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
+          */
+         if (sctlr & (SCTLR_EnIA | SCTLR_EnIB | SCTLR_EnDA | SCTLR_EnDB)) {
+             DP_TBFLAG_A64(flags, PAUTH_ACTIVE, 1);
++            DP_TBFLAG_A64(flags, PAUTH_BOT, arm_pauth_bot(env, sctlr));
+         }
+     }
+ 
+diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
+index 22f47f7..0402e06 100644
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -18,7 +18,11 @@
+  */
+ #include "qemu/osdep.h"
+ #include "qemu/main-loop.h"
++#include "qemu/processor.h"
++#include "qemu/timer.h"
+ #include "cpu.h"
++#include "exec/cputlb.h"
++#include "exec/icount.h"
+ #include "exec/target_page.h"
+ #include "helper.h"
+ #include "internals.h"
+@@ -452,15 +456,11 @@ void HELPER(wfit)(CPUARMState *env, uint32_t rd)
+     if (uadd64_overflow(cntval, timeout - cntvct, &nexttick)) {
+         nexttick = UINT64_MAX;
+     }
+-    if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
+-        /*
+-         * If the timeout is too long for the signed 64-bit range
+-         * of a QEMUTimer, let it expire early.
+-         */
+-        timer_mod_ns(cpu->wfxt_timer, INT64_MAX);
+-    } else {
+-        timer_mod(cpu->wfxt_timer, nexttick);
+-    }
++    /*
++     * If the timeout is too long for the signed 64-bit range
++     * of a QEMUTimer, this lets it expire early.
++     */
++    timer_mod_ns(cpu->wfxt_timer, gt_ticks_to_ns(cpu, nexttick));
+     qatomic_set(&env->halt_reason, HALT_WFI);
+     cs->exception_index = EXCP_HLT;
+     cs->halted = 1;
+@@ -491,7 +491,6 @@ void HELPER(sev)(void)
+  */
+ static int64_t gt_recalc_one_evt(CPUARMState *env, uint32_t control, uint64_t offset)
+ {
+-    ARMCPU *cpu = env_archcpu(env);
+     bool evnten = FIELD_EX32(control, CNTxCTL, EVNTEN);
+ 
+     if (evnten) {
+@@ -507,31 +506,18 @@ static int64_t gt_recalc_one_evt(CPUARMState *env, uint32_t control, uint64_t of
+          * 1 << bit if the bit needs to flip twice to meet evntdir
+          */
+         int bit = evntis ? evnti + 8 : evnti;
+-        uint64_t count = gt_get_countervalue(env) - offset;
++        uint64_t now = gt_get_countervalue(env);
++        uint64_t count = now - offset;
+         uint64_t target_bit = BIT_ULL(bit);
+-        uint64_t lower_bits = MAKE_64BIT_MASK(0, bit - 1);
+-        uint64_t next_tick = target_bit - (count & lower_bits);
+-        uint64_t abstick;
++        uint64_t next_tick = target_bit - (count & (target_bit - 1));
+ 
+         /* do we need to bit flip twice? */
+         if (((count & target_bit) != 0) ^ evntdir) {
+             next_tick += target_bit;
+         }
+ 
+-        /*
+-         * Note that the desired next expiry time might be beyond the
+-         * signed-64-bit range of a QEMUTimer -- in this case we just
+-         * set the timer for as far in the future as possible. When the
+-         * timer expires we will reset the timer for any remaining period.
+-         */
+-        if (uadd64_overflow(next_tick, offset, &abstick)) {
+-            abstick = UINT64_MAX;
+-        }
+-        if (abstick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
+-            return INT64_MAX;
+-        } else {
+-            return abstick;
+-        }
++        /* The physical count then, which is at most 2^25 from now */
++        return now + next_tick;
+     }
+ 
+     return -1;
+@@ -572,6 +558,26 @@ static int64_t gt_calc_next_event_stream(CPUARMState *env)
+ 
+     return next_time;
+ }
++
++/* To stop a vCPU's thread and to wake it up again takes about this long. */
++#define WFE_MIN_HALT_NS (50 * SCALE_US)
++
++/*
++ * Set the timer that ends a WFE or WFET when the physical count is @tick.
++ * Return false if that is so soon that the vCPU had better not stop: the
++ * instruction may end for any reason, at any time.
++ */
++static bool wfe_set_timer(ARMCPU *cpu, uint64_t tick)
++{
++    int64_t wake = gt_ticks_to_ns(cpu, tick);
++
++    if (wake - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < WFE_MIN_HALT_NS) {
++        cpu_relax();
++        return false;
++    }
++    timer_mod_ns(cpu->wfxt_timer, wake);
++    return true;
++}
+ #endif
+ 
+ void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
+@@ -628,8 +634,8 @@ void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
+     /* For A-profile we also can be woken by the event stream */
+     if (cpu->wfxt_timer) {
+         int64_t next_event = gt_calc_next_event_stream(env);
+-        if (next_event > 0) {
+-            timer_mod(cpu->wfxt_timer, next_event);
++        if (next_event > 0 && !wfe_set_timer(cpu, next_event)) {
++            return;
+         }
+     }
+ 
+@@ -713,19 +719,12 @@ void HELPER(wfet)(CPUARMState *env, uint32_t rd)
+     if (uadd64_overflow(cntval, timeout - cntvct, &nexttick)) {
+         nexttick = UINT64_MAX;
+     }
+-    if (nexttick > INT64_MAX / gt_cntfrq_period_ns(cpu)) {
+-        nexttick = INT64_MAX;
+-    }
+-
+     next_event = gt_calc_next_event_stream(env);
+     if (next_event > 0 && next_event < nexttick) {
+-        timer_mod(cpu->wfxt_timer, next_event);
+-    } else {
+-        if (nexttick == INT64_MAX) {
+-            timer_mod_ns(cpu->wfxt_timer, INT64_MAX);
+-        } else {
+-            timer_mod(cpu->wfxt_timer, nexttick);
+-        }
++        nexttick = next_event;
++    }
++    if (!wfe_set_timer(cpu, nexttick)) {
++        return;
+     }
+ 
+     qatomic_set(&env->halt_reason, HALT_WFE);
+@@ -1245,7 +1244,7 @@ void HELPER(set_cp_reg)(CPUARMState *env, const void *rip, uint32_t value)
+     const ARMCPRegInfo *ri = rip;
+ 
+     if (ri->type & ARM_CP_IO) {
+-        bql_lock();
++        tlb_bql_lock(env_cpu(env));
+         ri->writefn(env, ri, value);
+         bql_unlock();
+     } else {
+@@ -1259,7 +1258,7 @@ uint32_t HELPER(get_cp_reg)(CPUARMState *env, const void *rip)
+     uint32_t res;
+ 
+     if (ri->type & ARM_CP_IO) {
+-        bql_lock();
++        tlb_bql_lock(env_cpu(env));
+         res = ri->readfn(env, ri);
+         bql_unlock();
+     } else {
+@@ -1274,7 +1273,7 @@ void HELPER(set_cp_reg64)(CPUARMState *env, const void *rip, uint64_t value)
+     const ARMCPRegInfo *ri = rip;
+ 
+     if (ri->type & ARM_CP_IO) {
+-        bql_lock();
++        tlb_bql_lock(env_cpu(env));
+         ri->writefn(env, ri, value);
+         bql_unlock();
+     } else {
+@@ -1287,8 +1286,9 @@ uint64_t HELPER(get_cp_reg64)(CPUARMState *env, const void *rip)
+     const ARMCPRegInfo *ri = rip;
+     uint64_t res;
+ 
+-    if (ri->type & ARM_CP_IO) {
+-        bql_lock();
++    if ((ri->type & ARM_CP_IO) &&
++        (!(ri->type & ARM_CP_LOCKLESS_READ) || icount_enabled())) {
++        tlb_bql_lock(env_cpu(env));
+         res = ri->readfn(env, ri);
+         bql_unlock();
+     } else {
+diff --git a/target/arm/tcg/pauth_helper.c b/target/arm/tcg/pauth_helper.c
+index 3d83ca4..50e843c 100644
+--- a/target/arm/tcg/pauth_helper.c
++++ b/target/arm/tcg/pauth_helper.c
+@@ -25,7 +25,7 @@
+ #include "accel/tcg/cpu-ldst.h"
+ #include "helper-a64.h"
+ #include "tcg/tcg-gvec-desc.h"
+-#include "qemu/xxhash.h"
++#include "qemu/host-utils.h"
+ 
+ 
+ static uint64_t pac_cell_shuffle(uint64_t i)
+@@ -306,10 +306,33 @@ static uint64_t pauth_computepac_architected(uint64_t data, uint64_t modifier,
+     return workingval;
+ }
+ 
+-static uint64_t pauth_computepac_impdef(uint64_t data, uint64_t modifier,
+-                                        ARMPACKey key)
++/*
++ * The IMPLEMENTATION DEFINED algorithm is QEMU's to choose, and guests run it
++ * on nearly every function call, so it is a quick one: a product mixes the
++ * pointer, the modifier and the key. Pointers have their codes in the top
++ * bits, which depend on all the bits below them. Generated code does the same:
++ * gen_pauth_hash().
++ */
++static inline uint64_t pauth_computepac_impdef(uint64_t data, uint64_t modifier,
++                                               ARMPACKey key)
++{
++    return (data ^ key.lo) * (modifier ^ key.hi);
++}
++
++/*
++ * The same for PACGA, whose result is of data in general: the whole product,
++ * so that their top bits count as well. The constants keep a zero in one
++ * operand from giving a zero product.
++ */
++static inline uint64_t pauth_computepac_impdef_ga(uint64_t data,
++                                                  uint64_t modifier,
++                                                  ARMPACKey key)
+ {
+-    return qemu_xxhash64_4(data, modifier, key.lo, key.hi);
++    uint64_t lo, hi;
++
++    mulu64(&lo, &hi, data ^ key.lo ^ 0x9e3779b97f4a7c15ull,
++           modifier ^ key.hi ^ 0xd6e8feb86659fd93ull);
++    return lo ^ hi;
+ }
+ 
+ static uint64_t pauth_computepac(CPUARMState *env, uint64_t data,
+@@ -324,16 +347,112 @@ static uint64_t pauth_computepac(CPUARMState *env, uint64_t data,
+     }
+ }
+ 
++/*
++ * On a CPU with EL1 and EL0 alone, FEAT_PAuth2 and the IMPLEMENTATION DEFINED
++ * algorithm, the bits of a pointer that hold its code depend only on TCR_EL1:
++ * nothing traps the instructions, and the algorithm is fixed. They are worked
++ * out once for a TCR_EL1, in env->pauth_layout, and the quick versions below
++ * use them. Every other CPU takes the general versions.
++ */
++static bool pauth_layout_update(CPUARMState *env)
++{
++    ARMCPU *cpu = env_archcpu(env);
++    ARMMMUIdx mmu_idx;
++
++    if (arm_feature(env, ARM_FEATURE_EL2) ||
++        arm_feature(env, ARM_FEATURE_EL3) ||
++        cpu_isar_feature(pauth_feature, cpu) < PauthFeat_2 ||
++        cpu_isar_feature(aa64_pauth_qarma5, cpu) ||
++        cpu_isar_feature(aa64_pauth_qarma3, cpu)) {
++        return false;
++    }
++
++    mmu_idx = arm_stage1_mmu_idx(env);
++    for (int upper = 0; upper < 2; upper++) {
++        for (int data = 0; data < 2; data++) {
++            ARMVAParameters param =
++                aa64_va_parameters(env, (uint64_t)upper << 55, mmu_idx, data,
++                                   false);
++            int bot_bit = 64 - param.tsz;
++            int top_bit = 64 - 8 * param.tbi;
++
++            if (param.mtx) {
++                return false;
++            }
++            env->pauth_layout.field[upper][data] =
++                MAKE_64BIT_MASK(bot_bit, top_bit - bot_bit);
++            /* Bit 55 tells the two address ranges apart, and stays. */
++            env->pauth_layout.code[upper][data] =
++                env->pauth_layout.field[upper][data] & ~BIT_ULL(55);
++            env->pauth_layout.ext_bit[upper][data] = param.tbi ? 55 : 63;
++        }
++    }
++    env->pauth_layout.feature = cpu_isar_feature(pauth_feature, cpu);
++    /*
++     * Generated code takes pointers to code of both halves for the same, and a
++     * wrong code for an exception.
++     */
++    env->pauth_layout.bot = 0;
++    if (env->pauth_layout.feature == PauthFeat_FPACCOMBINED &&
++        env->pauth_layout.ext_bit[0][0] == 63 &&
++        env->pauth_layout.field[0][0] == env->pauth_layout.field[1][0]) {
++        env->pauth_layout.bot = ctz64(env->pauth_layout.field[0][0]);
++    }
++    env->pauth_layout.tcr = env->cp15.tcr_el[1];
++    env->pauth_layout.valid = true;
++    return true;
++}
++
++static inline bool pauth_layout_ready(CPUARMState *env)
++{
++    return likely(env->pauth_layout.valid &&
++                  env->pauth_layout.tcr == env->cp15.tcr_el[1]) ||
++           pauth_layout_update(env);
++}
++
++int arm_pauth_bot(CPUARMState *env, uint64_t sctlr)
++{
++    const uint32_t keys = SCTLR_EnIA | SCTLR_EnIB | SCTLR_EnDA | SCTLR_EnDB;
++
++    /* Programs have either all keys or none. */
++    if ((sctlr & keys) != keys || !pauth_layout_ready(env)) {
++        return 0;
++    }
++    return env->pauth_layout.bot;
++}
++
++/* pauth_addpac(), by env->pauth_layout. */
++static inline uint64_t pauth_addpac_quick(CPUARMState *env, uint64_t ptr,
++                                          uint64_t modifier, ARMPACKey *key,
++                                          bool data)
++{
++    int upper = extract64(ptr, 55, 1);
++    uint64_t field = env->pauth_layout.field[upper][data];
++    uint64_t code = env->pauth_layout.code[upper][data];
++    uint64_t ext = -extract64(ptr, env->pauth_layout.ext_bit[upper][data], 1);
++    uint64_t pac = pauth_computepac_impdef((ptr & ~field) | (ext & field),
++                                           modifier, *key);
++
++    return (ptr & ~field) | ((pac ^ ptr) & code) | (ext & BIT_ULL(55));
++}
++
+ static uint64_t pauth_addpac(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+                              ARMPACKey *key, bool data)
+ {
+-    ARMCPU *cpu = env_archcpu(env);
+-    ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data, false);
+-    ARMPauthFeature pauth_feature = cpu_isar_feature(pauth_feature, cpu);
++    ARMCPU *cpu;
++    ARMVAParameters param;
++    ARMPauthFeature pauth_feature;
+     uint64_t pac, ext_ptr, ext, test;
+     int bot_bit, top_bit;
+ 
++    if (pauth_layout_ready(env)) {
++        return pauth_addpac_quick(env, ptr, modifier, key, data);
++    }
++
++    cpu = env_archcpu(env);
++    param = aa64_va_parameters(env, ptr, arm_stage1_mmu_idx(env), data, false);
++    pauth_feature = cpu_isar_feature(pauth_feature, cpu);
++
+     /* If tagged pointers are in use, use ptr<55>, otherwise ptr<63>.  */
+     if (param.tbi) {
+         ext = sextract64(ptr, 55, 1);
+@@ -417,17 +536,46 @@ void pauth_fail_exception(CPUARMState *env, bool data,
+                        exception_target_el(env), ra);
+ }
+ 
++/* pauth_auth(), by env->pauth_layout. */
++static inline uint64_t pauth_auth_quick(CPUARMState *env, uint64_t ptr,
++                                        uint64_t modifier, ARMPACKey *key,
++                                        bool data, int keynumber, uintptr_t ra,
++                                        bool is_combined)
++{
++    int upper = extract64(ptr, 55, 1);
++    uint64_t field = env->pauth_layout.field[upper][data];
++    uint64_t code = env->pauth_layout.code[upper][data];
++    uint64_t orig_ptr = upper ? ptr | field : ptr & ~field;
++    uint64_t pac = pauth_computepac_impdef(orig_ptr, modifier, *key);
++    uint64_t result = ptr ^ (pac & code);
++    int fault_feature = is_combined ? PauthFeat_FPACCOMBINED : PauthFeat_FPAC;
++
++    if (unlikely((result ^ -(uint64_t)upper) & code) &&
++        env->pauth_layout.feature >= fault_feature) {
++        pauth_fail_exception(env, data, keynumber, ra);
++    }
++    return result;
++}
++
+ static uint64_t pauth_auth(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+                            ARMPACKey *key, bool data, int keynumber,
+                            uintptr_t ra, bool is_combined)
+ {
+-    ARMCPU *cpu = env_archcpu(env);
+-    ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data, false);
+-    ARMPauthFeature pauth_feature = cpu_isar_feature(pauth_feature, cpu);
++    ARMCPU *cpu;
++    ARMVAParameters param;
++    ARMPauthFeature pauth_feature;
+     int bot_bit, top_bit;
+     uint64_t pac, orig_ptr, cmp_mask;
+ 
++    if (pauth_layout_ready(env)) {
++        return pauth_auth_quick(env, ptr, modifier, key, data, keynumber, ra,
++                                is_combined);
++    }
++
++    cpu = env_archcpu(env);
++    param = aa64_va_parameters(env, ptr, arm_stage1_mmu_idx(env), data, false);
++    pauth_feature = cpu_isar_feature(pauth_feature, cpu);
++
+     orig_ptr = pauth_original_ptr(ptr, param);
+     pac = pauth_computepac(env, orig_ptr, modifier, *key);
+     bot_bit = 64 - param.tsz;
+@@ -465,9 +613,18 @@ static uint64_t pauth_auth(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+ 
+ static uint64_t pauth_strip(CPUARMState *env, uint64_t ptr, bool data)
+ {
+-    ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data, false);
++    ARMMMUIdx mmu_idx;
++    ARMVAParameters param;
++
++    if (pauth_layout_ready(env)) {
++        int upper = extract64(ptr, 55, 1);
++        uint64_t field = env->pauth_layout.field[upper][data];
++
++        return upper ? ptr | field : ptr & ~field;
++    }
+ 
++    mmu_idx = arm_stage1_mmu_idx(env);
++    param = aa64_va_parameters(env, ptr, mmu_idx, data, false);
+     return pauth_original_ptr(ptr, param);
+ }
+ 
+@@ -498,48 +655,58 @@ static void pauth_check_trap(CPUARMState *env, int el, uintptr_t ra)
+     }
+ }
+ 
+-static bool pauth_key_enabled(CPUARMState *env, int el, uint32_t bit)
++/*
++ * Whether the key is enabled for the instruction, which otherwise leaves the
++ * pointer as it is. An instruction which is trapped does not come back.
++ */
++static inline bool pauth_key_enabled(CPUARMState *env, uint32_t bit,
++                                     uintptr_t ra)
+ {
+-    return (arm_sctlr(env, el) & bit) != 0;
++    int el;
++
++    /* With EL1 and EL0 alone, EL1 enables it for both, and nothing traps. */
++    if (likely(!arm_feature(env, ARM_FEATURE_EL2) &&
++               !arm_feature(env, ARM_FEATURE_EL3))) {
++        return env->cp15.sctlr_el[1] & bit;
++    }
++
++    el = arm_current_el(env);
++    if (!(arm_sctlr(env, el) & bit)) {
++        return false;
++    }
++    pauth_check_trap(env, el, ra);
++    return true;
+ }
+ 
+ uint64_t HELPER(pacia)(CPUARMState *env, uint64_t x, uint64_t y)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnIA)) {
++    if (!pauth_key_enabled(env, SCTLR_EnIA, GETPC())) {
+         return x;
+     }
+-    pauth_check_trap(env, el, GETPC());
+     return pauth_addpac(env, x, y, &env->keys.apia, false);
+ }
+ 
+ uint64_t HELPER(pacib)(CPUARMState *env, uint64_t x, uint64_t y)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnIB)) {
++    if (!pauth_key_enabled(env, SCTLR_EnIB, GETPC())) {
+         return x;
+     }
+-    pauth_check_trap(env, el, GETPC());
+     return pauth_addpac(env, x, y, &env->keys.apib, false);
+ }
+ 
+ uint64_t HELPER(pacda)(CPUARMState *env, uint64_t x, uint64_t y)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnDA)) {
++    if (!pauth_key_enabled(env, SCTLR_EnDA, GETPC())) {
+         return x;
+     }
+-    pauth_check_trap(env, el, GETPC());
+     return pauth_addpac(env, x, y, &env->keys.apda, true);
+ }
+ 
+ uint64_t HELPER(pacdb)(CPUARMState *env, uint64_t x, uint64_t y)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnDB)) {
++    if (!pauth_key_enabled(env, SCTLR_EnDB, GETPC())) {
+         return x;
+     }
+-    pauth_check_trap(env, el, GETPC());
+     return pauth_addpac(env, x, y, &env->keys.apdb, true);
+ }
+ 
+@@ -547,8 +714,17 @@ uint64_t HELPER(pacga)(CPUARMState *env, uint64_t x, uint64_t y)
+ {
+     uint64_t pac;
+ 
+-    pauth_check_trap(env, arm_current_el(env), GETPC());
+-    pac = pauth_computepac(env, x, y, env->keys.apga);
++    if (pauth_layout_ready(env)) {
++        pac = pauth_computepac_impdef_ga(x, y, env->keys.apga);
++    } else {
++        pauth_check_trap(env, arm_current_el(env), GETPC());
++        if (cpu_isar_feature(aa64_pauth_qarma5, env_archcpu(env)) ||
++            cpu_isar_feature(aa64_pauth_qarma3, env_archcpu(env))) {
++            pac = pauth_computepac(env, x, y, env->keys.apga);
++        } else {
++            pac = pauth_computepac_impdef_ga(x, y, env->keys.apga);
++        }
++    }
+ 
+     return pac & 0xffffffff00000000ull;
+ }
+@@ -556,11 +732,9 @@ uint64_t HELPER(pacga)(CPUARMState *env, uint64_t x, uint64_t y)
+ static uint64_t pauth_autia(CPUARMState *env, uint64_t x, uint64_t y,
+                             uintptr_t ra, bool is_combined)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnIA)) {
++    if (!pauth_key_enabled(env, SCTLR_EnIA, ra)) {
+         return x;
+     }
+-    pauth_check_trap(env, el, ra);
+     return pauth_auth(env, x, y, &env->keys.apia, false, 0, ra, is_combined);
+ }
+ 
+@@ -577,11 +751,9 @@ uint64_t HELPER(autia_combined)(CPUARMState *env, uint64_t x, uint64_t y)
+ static uint64_t pauth_autib(CPUARMState *env, uint64_t x, uint64_t y,
+                             uintptr_t ra, bool is_combined)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnIB)) {
++    if (!pauth_key_enabled(env, SCTLR_EnIB, ra)) {
+         return x;
+     }
+-    pauth_check_trap(env, el, ra);
+     return pauth_auth(env, x, y, &env->keys.apib, false, 1, ra, is_combined);
+ }
+ 
+@@ -598,11 +770,9 @@ uint64_t HELPER(autib_combined)(CPUARMState *env, uint64_t x, uint64_t y)
+ static uint64_t pauth_autda(CPUARMState *env, uint64_t x, uint64_t y,
+                             uintptr_t ra, bool is_combined)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnDA)) {
++    if (!pauth_key_enabled(env, SCTLR_EnDA, ra)) {
+         return x;
+     }
+-    pauth_check_trap(env, el, ra);
+     return pauth_auth(env, x, y, &env->keys.apda, true, 0, ra, is_combined);
+ }
+ 
+@@ -619,11 +789,9 @@ uint64_t HELPER(autda_combined)(CPUARMState *env, uint64_t x, uint64_t y)
+ static uint64_t pauth_autdb(CPUARMState *env, uint64_t x, uint64_t y,
+                             uintptr_t ra, bool is_combined)
+ {
+-    int el = arm_current_el(env);
+-    if (!pauth_key_enabled(env, el, SCTLR_EnDB)) {
++    if (!pauth_key_enabled(env, SCTLR_EnDB, ra)) {
+         return x;
+     }
+-    pauth_check_trap(env, el, ra);
+     return pauth_auth(env, x, y, &env->keys.apdb, true, 1, ra, is_combined);
+ }
+ 
+diff --git a/target/arm/tcg/tlb-insns.c b/target/arm/tcg/tlb-insns.c
+index b24eb57..e22fee8 100644
+--- a/target/arm/tcg/tlb-insns.c
++++ b/target/arm/tcg/tlb-insns.c
+@@ -314,6 +314,34 @@ static int vae2_tlbbits(CPUARMState *env, uint64_t addr)
+     return tlbbits_for_regime(env, mmu_idx, addr);
+ }
+ 
++/*
++ * Invalidate @len bytes from @addr in the EL1&0 regime, for TLBI VAE1 and all
++ * of its variants.  VAAE1 and VAALE1 are for every ASID, and the others for the
++ * one in @value.  All of them flush more than the last level.
++ */
++static void tlbi_el1_range(CPUARMState *env, const ARMCPRegInfo *ri,
++                           uint64_t value, uint64_t addr, uint64_t len,
++                           int mask, int bits, bool synced)
++{
++    CPUState *cs = env_cpu(env);
++    bool every_asid = ri->opc2 & 2;
++    uint32_t asid = vmsa_el1_asid(env, value);
++
++    if (synced) {
++        if (every_asid) {
++            tlb_flush_range_by_mmuidx_all_cpus_synced(cs, addr, len, mask,
++                                                      bits);
++        } else {
++            tlb_flush_range_asid_by_mmuidx_all_cpus_synced(cs, addr, len, mask,
++                                                           bits, asid);
++        }
++    } else if (every_asid) {
++        tlb_flush_range_by_mmuidx(cs, addr, len, mask, bits);
++    } else {
++        tlb_flush_range_asid_by_mmuidx(cs, addr, len, mask, bits, asid);
++    }
++}
++
+ static void tlbi_aa64_vmalle1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                                       uint64_t value)
+ {
+@@ -336,6 +364,31 @@ static void tlbi_aa64_vmalle1_write(CPUARMState *env, const ARMCPRegInfo *ri,
+     }
+ }
+ 
++/* The address space's translations alone, where the TLB keeps them apart. */
++static void tlbi_aa64_aside1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
++                                     uint64_t value)
++{
++    CPUState *cs = env_cpu(env);
++    int mask = vae1_tlbmask(env);
++
++    tlb_flush_asid_by_mmuidx_all_cpus_synced(cs, mask,
++                                             vmsa_el1_asid(env, value));
++}
++
++static void tlbi_aa64_aside1_write(CPUARMState *env, const ARMCPRegInfo *ri,
++                                   uint64_t value)
++{
++    CPUState *cs = env_cpu(env);
++    int mask = vae1_tlbmask(env);
++
++    if (tlb_force_broadcast(env)) {
++        tlb_flush_asid_by_mmuidx_all_cpus_synced(cs, mask,
++                                                 vmsa_el1_asid(env, value));
++    } else {
++        tlb_flush_asid_by_mmuidx(cs, mask, vmsa_el1_asid(env, value));
++    }
++}
++
+ static int e2_tlbmask(CPUARMState *env)
+ {
+     return (ARMMMUIdxBit_E20_0 |
+@@ -434,12 +487,10 @@ static void tlbi_aa64_vae3_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ static void tlbi_aa64_vae1is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                                    uint64_t value)
+ {
+-    CPUState *cs = env_cpu(env);
+-    int mask = vae1_tlbmask(env);
+     uint64_t pageaddr = sextract64(value << 12, 0, 56);
+-    int bits = vae1_tlbbits(env, pageaddr);
+ 
+-    tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask, bits);
++    tlbi_el1_range(env, ri, value, pageaddr, TARGET_PAGE_SIZE,
++                   vae1_tlbmask(env), vae1_tlbbits(env, pageaddr), true);
+ }
+ 
+ static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -447,20 +498,13 @@ static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
+ {
+     /*
+      * Invalidate by VA, EL1&0 (AArch64 version).
+-     * Currently handles all of VAE1, VAAE1, VAALE1 and VALE1,
+-     * since we don't support flush-for-specific-ASID-only or
+-     * flush-last-level-only.
++     * Currently handles all of VAE1, VAAE1, VAALE1 and VALE1.
+      */
+-    CPUState *cs = env_cpu(env);
+-    int mask = vae1_tlbmask(env);
+     uint64_t pageaddr = sextract64(value << 12, 0, 56);
+-    int bits = vae1_tlbbits(env, pageaddr);
+ 
+-    if (tlb_force_broadcast(env)) {
+-        tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask, bits);
+-    } else {
+-        tlb_flush_page_bits_by_mmuidx(cs, pageaddr, mask, bits);
+-    }
++    tlbi_el1_range(env, ri, value, pageaddr, TARGET_PAGE_SIZE,
++                   vae1_tlbmask(env), vae1_tlbbits(env, pageaddr),
++                   tlb_force_broadcast(env));
+ }
+ 
+ static void tlbi_aa64_vae2is_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -648,7 +692,7 @@ static const ARMCPRegInfo tlbi_v8_cp_reginfo[] = {
+       .access = PL1_W, .accessfn = access_ttlbis,
+       .type = ARM_CP_NO_RAW | ARM_CP_ADD_TLBI_NXS,
+       .fgt = FGT_TLBIASIDE1IS,
+-      .writefn = tlbi_aa64_vmalle1is_write },
++      .writefn = tlbi_aa64_aside1is_write },
+     { .name = "TLBI_VAAE1IS", .state = ARM_CP_STATE_AA64,
+       .opc0 = 1, .opc1 = 0, .crn = 8, .crm = 3, .opc2 = 3,
+       .access = PL1_W, .accessfn = access_ttlbis,
+@@ -684,7 +728,7 @@ static const ARMCPRegInfo tlbi_v8_cp_reginfo[] = {
+       .access = PL1_W, .accessfn = access_ttlb,
+       .type = ARM_CP_NO_RAW | ARM_CP_ADD_TLBI_NXS,
+       .fgt = FGT_TLBIASIDE1,
+-      .writefn = tlbi_aa64_vmalle1_write },
++      .writefn = tlbi_aa64_aside1_write },
+     { .name = "TLBI_VAAE1", .state = ARM_CP_STATE_AA64,
+       .opc0 = 1, .opc1 = 0, .crn = 8, .crm = 7, .opc2 = 3,
+       .access = PL1_W, .accessfn = access_ttlb,
+@@ -907,19 +951,26 @@ static void do_rvae_write(CPUARMState *env, uint64_t value,
+     }
+ }
+ 
++static void do_rvae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
++                           uint64_t value, bool synced)
++{
++    int mask = vae1_tlbmask(env);
++    ARMMMUIdx one_idx = ARM_MMU_IDX_A | ctz32(mask);
++    TLBIRange range = tlbi_aa64_get_range(env, one_idx, value);
++
++    tlbi_el1_range(env, ri, value, range.base, range.length, mask,
++                   tlbbits_for_regime(env, one_idx, range.base), synced);
++}
++
+ static void tlbi_aa64_rvae1_write(CPUARMState *env,
+                                   const ARMCPRegInfo *ri,
+                                   uint64_t value)
+ {
+     /*
+      * Invalidate by VA range, EL1&0.
+-     * Currently handles all of RVAE1, RVAAE1, RVAALE1 and RVALE1,
+-     * since we don't support flush-for-specific-ASID-only or
+-     * flush-last-level-only.
++     * Currently handles all of RVAE1, RVAAE1, RVAALE1 and RVALE1.
+      */
+-
+-    do_rvae_write(env, value, vae1_tlbmask(env),
+-                  tlb_force_broadcast(env));
++    do_rvae1_write(env, ri, value, tlb_force_broadcast(env));
+ }
+ 
+ static void tlbi_aa64_rvae1is_write(CPUARMState *env,
+@@ -930,11 +981,9 @@ static void tlbi_aa64_rvae1is_write(CPUARMState *env,
+      * Invalidate by VA range, Inner/Outer Shareable EL1&0.
+      * Currently handles all of RVAE1IS, RVAE1OS, RVAAE1IS, RVAAE1OS,
+      * RVAALE1IS, RVAALE1OS, RVALE1IS and RVALE1OS, since we don't support
+-     * flush-for-specific-ASID-only, flush-last-level-only or inner/outer
+-     * shareable specific flushes.
++     * flush-last-level-only or inner/outer shareable specific flushes.
+      */
+-
+-    do_rvae_write(env, value, vae1_tlbmask(env), true);
++    do_rvae1_write(env, ri, value, true);
+ }
+ 
+ static void tlbi_aa64_rvae2_write(CPUARMState *env,
+@@ -1174,7 +1223,7 @@ static const ARMCPRegInfo tlbios_reginfo[] = {
+       .access = PL1_W, .accessfn = access_ttlbos,
+       .type = ARM_CP_NO_RAW | ARM_CP_ADD_TLBI_NXS,
+       .fgt = FGT_TLBIASIDE1OS,
+-      .writefn = tlbi_aa64_vmalle1is_write },
++      .writefn = tlbi_aa64_aside1is_write },
+     { .name = "TLBI_VAAE1OS", .state = ARM_CP_STATE_AA64,
+       .opc0 = 1, .opc1 = 0, .crn = 8, .crm = 1, .opc2 = 3,
+       .access = PL1_W, .accessfn = access_ttlbos,
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 9412549..aa5aeaa 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -79,6 +79,7 @@ static int scale_by_log2_tag_granule(DisasContext *s, int x)
+ 
+ #include "decode-sme-fa64.c.inc"
+ #include "decode-a64.c.inc"
++#include "tcg/tcg-temp-internal.h"
+ 
+ /* initialize TCG globals.  */
+ void a64_translate_init(void)
+@@ -494,8 +495,20 @@ static void a64_test_cc(DisasCompare64 *c64, int cc)
+     tcg_gen_ext_i32_i64(c64->value, c32.value);
+ }
+ 
++/*
++ * Whether the CPU has EL0 and EL1 alone: much of what EL1 does is then only
++ * about itself.  GCS is another to have a say in it.
++ */
++static bool has_el0_el1_alone(DisasContext *s)
++{
++    return !arm_dc_feature(s, ARM_FEATURE_EL2) &&
++           !arm_dc_feature(s, ARM_FEATURE_EL3) &&
++           !dc_isar_feature(aa64_gcs, s);
++}
++
+ static void gen_rebuild_hflags(DisasContext *s)
+ {
++    s->hflags_changed = true;
+     gen_helper_rebuild_hflags_a64(tcg_env, tcg_constant_i32(s->current_el));
+ }
+ 
+@@ -537,6 +550,21 @@ static inline bool use_goto_tb(DisasContext *s, uint64_t dest)
+     return translator_use_goto_tb(&s->base, dest);
+ }
+ 
++/*
++ * Continue with the TB for the state the guest is in now.  It has the flags of
++ * this one, but where an instruction changed them, or the branch's type.
++ */
++static void gen_lookup_and_goto_ptr(DisasContext *s)
++{
++    if (s->hflags_changed || s->btype != 0) {
++        tcg_gen_lookup_and_goto_ptr();
++    } else {
++        translator_lookup_and_goto_ptr(&s->base, cpu_pc,
++                                       s->base.tb->cs_base &
++                                       ~(uint64_t)R_TBFLAG_A64_BTYPE_MASK);
++    }
++}
++
+ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
+ {
+     if (use_goto_tb(s, s->pc_curr + diff)) {
+@@ -562,7 +590,7 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
+         if (s->ss_active) {
+             gen_step_complete_exception(s);
+         } else {
+-            tcg_gen_lookup_and_goto_ptr();
++            gen_lookup_and_goto_ptr(s);
+             s->base.is_jmp = DISAS_NORETURN;
+         }
+     }
+@@ -1943,6 +1971,194 @@ static bool trans_RET(DisasContext *s, arg_r *a)
+     return true;
+ }
+ 
++/*
++ * Pointer authentication: guests that use it sign or authenticate a pointer in
++ * nearly every function.  Where s->pauth_bot is set (arm_pauth_bot), generated
++ * code does it as pauth_helper.c does with env->pauth_layout, which has the
++ * reasons, and otherwise helpers do it.
++ */
++
++static int pauth_key_ofs(bool data, bool key_b)
++{
++    if (data) {
++        return key_b ? offsetof(CPUARMState, keys.apdb)
++                     : offsetof(CPUARMState, keys.apda);
++    }
++    return key_b ? offsetof(CPUARMState, keys.apib)
++                 : offsetof(CPUARMState, keys.apia);
++}
++
++/* pauth_computepac_impdef() */
++static void gen_pauth_hash(TCGv_i64 pac, TCGv_i64 ptr, TCGv_i64 modifier,
++                           int key_ofs)
++{
++    TCGv_i64 lo = tcg_temp_ebb_new_i64();
++    TCGv_i64 hi = tcg_temp_ebb_new_i64();
++
++    tcg_gen_ld_i64(lo, tcg_env, key_ofs + offsetof(ARMPACKey, lo));
++    tcg_gen_xor_i64(lo, lo, ptr);
++    tcg_gen_ld_i64(hi, tcg_env, key_ofs + offsetof(ARMPACKey, hi));
++    tcg_gen_xor_i64(hi, hi, modifier);
++    tcg_gen_mul_i64(pac, lo, hi);
++}
++
++/*
++ * The place of the code in pointers to data depends on their half: with bit 55
++ * of @ptr, get env->pauth_layout's field and code.
++ */
++static void gen_pauth_data_layout(TCGv_i64 ptr, TCGv_i64 field, TCGv_i64 code)
++{
++    const int stride = sizeof_field(CPUARMState, pauth_layout.field[0]);
++    TCGv_ptr p = tcg_temp_ebb_new_ptr();
++    TCGv_i64 t = tcg_temp_ebb_new_i64();
++
++    QEMU_BUILD_BUG_ON(stride != 16);
++    QEMU_BUILD_BUG_ON(sizeof_field(CPUARMState, pauth_layout.code[0]) != 16);
++    tcg_gen_shri_i64(t, ptr, 55 - 4);
++    tcg_gen_andi_i64(t, t, stride);
++    tcg_gen_trunc_i64_ptr(p, t);
++    tcg_gen_add_ptr(p, p, tcg_env);
++    tcg_gen_ld_i64(field, p, offsetof(CPUARMState, pauth_layout.field[0][1]));
++    if (code) {
++        tcg_gen_ld_i64(code, p, offsetof(CPUARMState, pauth_layout.code[0][1]));
++    }
++}
++
++/* Sign @ptr, in place. */
++static void gen_pauth_sign(DisasContext *s, TCGv_i64 ptr, TCGv_i64 modifier,
++                           bool data, bool key_b)
++{
++    const int bot = s->pauth_bot;
++    TCGv_i64 pac, t;
++
++    if (!s->pauth_active) {
++        return;
++    }
++    if (!bot) {
++        if (data) {
++            (key_b ? gen_helper_pacdb : gen_helper_pacda)(ptr, tcg_env, ptr,
++                                                          modifier);
++        } else {
++            (key_b ? gen_helper_pacib : gen_helper_pacia)(ptr, tcg_env, ptr,
++                                                          modifier);
++        }
++        return;
++    }
++
++    pac = tcg_temp_ebb_new_i64();
++    t = tcg_temp_ebb_new_i64();
++    if (data) {
++        TCGv_i64 orig = tcg_temp_ebb_new_i64();
++        TCGv_i64 code = tcg_temp_ebb_new_i64();
++
++        gen_pauth_data_layout(ptr, t, code);
++        tcg_gen_sextract_i64(orig, ptr, 55, 1);
++        tcg_gen_xor_i64(orig, orig, ptr);
++        tcg_gen_and_i64(orig, orig, t);
++        tcg_gen_xor_i64(orig, orig, ptr);
++        gen_pauth_hash(pac, orig, modifier, pauth_key_ofs(data, key_b));
++        tcg_gen_and_i64(pac, pac, code);
++    } else {
++        /* The bits there which are not as bit 63: none in a good pointer. */
++        tcg_gen_sari_i64(t, ptr, 63);
++        tcg_gen_xor_i64(t, t, ptr);
++        tcg_gen_shri_i64(t, t, bot);
++        tcg_gen_shli_i64(pac, t, bot);
++        tcg_gen_xor_i64(pac, pac, ptr);
++        gen_pauth_hash(pac, pac, modifier, pauth_key_ofs(data, key_b));
++        /* Bit 55 becomes as bit 63. */
++        tcg_gen_shri_i64(pac, pac, bot);
++        tcg_gen_andi_i64(pac, pac, MAKE_64BIT_MASK(0, 64 - bot) &
++                                   ~BIT_ULL(55 - bot));
++        tcg_gen_andi_i64(t, t, BIT_ULL(55 - bot));
++        tcg_gen_or_i64(pac, pac, t);
++        tcg_gen_shli_i64(pac, pac, bot);
++    }
++    tcg_gen_xor_i64(ptr, ptr, pac);
++}
++
++/* Set @orig to @ptr without its code, which must be right. */
++static void gen_pauth_auth(DisasContext *s, TCGv_i64 orig, TCGv_i64 ptr,
++                           TCGv_i64 modifier, bool data, bool key_b)
++{
++    const int bot = s->pauth_bot;
++    TCGLabel *fail = delay_exception(s, EXCP_UDEF, syn_pacfail(data, key_b));
++    TCGv_i64 pac = tcg_temp_ebb_new_i64();
++    TCGv_i64 res = tcg_temp_ebb_new_i64();
++    TCGv_i64 t = tcg_temp_ebb_new_i64();
++
++    if (data) {
++        TCGv_i64 code = tcg_temp_ebb_new_i64();
++
++        gen_pauth_data_layout(ptr, t, code);
++        tcg_gen_sextract_i64(res, ptr, 55, 1);
++        tcg_gen_xor_i64(res, res, ptr);
++        tcg_gen_and_i64(t, res, t);
++        tcg_gen_xor_i64(res, t, ptr);
++        gen_pauth_hash(pac, res, modifier, pauth_key_ofs(data, key_b));
++        tcg_gen_xor_i64(pac, pac, t);
++        tcg_gen_and_i64(pac, pac, code);
++        tcg_gen_brcondi_i64(TCG_COND_NE, pac, 0, fail);
++    } else {
++        tcg_gen_sextract_i64(t, ptr, 55, 1);
++        tcg_gen_xor_i64(t, t, ptr);
++        tcg_gen_shri_i64(t, t, bot);
++        tcg_gen_shli_i64(res, t, bot);
++        tcg_gen_xor_i64(res, res, ptr);
++        gen_pauth_hash(pac, res, modifier, pauth_key_ofs(data, key_b));
++        tcg_gen_shri_i64(pac, pac, bot);
++        tcg_gen_xor_i64(pac, pac, t);
++        tcg_gen_brcondi_i64(TCG_COND_TSTNE, pac,
++                            MAKE_64BIT_MASK(0, 64 - bot) & ~BIT_ULL(55 - bot),
++                            fail);
++    }
++    tcg_gen_mov_i64(orig, res);
++}
++
++/* Authenticate @ptr, in place. */
++static void gen_pauth_auth_reg(DisasContext *s, TCGv_i64 ptr, TCGv_i64 modifier,
++                               bool data, bool key_b)
++{
++    if (!s->pauth_active) {
++        return;
++    }
++    if (s->pauth_bot) {
++        gen_pauth_auth(s, ptr, ptr, modifier, data, key_b);
++    } else if (data) {
++        (key_b ? gen_helper_autdb : gen_helper_autda)(ptr, tcg_env, ptr,
++                                                      modifier);
++    } else {
++        (key_b ? gen_helper_autib : gen_helper_autia)(ptr, tcg_env, ptr,
++                                                      modifier);
++    }
++}
++
++/* Remove the code from @ptr, in place, whatever it is. */
++static void gen_pauth_strip(DisasContext *s, TCGv_i64 ptr, bool data)
++{
++    TCGv_i64 ext, field;
++
++    if (!s->pauth_active) {
++        return;
++    }
++    if (!s->pauth_bot) {
++        (data ? gen_helper_xpacd : gen_helper_xpaci)(ptr, tcg_env, ptr);
++        return;
++    }
++    ext = tcg_temp_ebb_new_i64();
++    tcg_gen_sextract_i64(ext, ptr, 55, 1);
++    tcg_gen_xor_i64(ext, ext, ptr);
++    if (data) {
++        field = tcg_temp_ebb_new_i64();
++        gen_pauth_data_layout(ptr, field, NULL);
++        tcg_gen_and_i64(ext, ext, field);
++    } else {
++        tcg_gen_shri_i64(ext, ext, s->pauth_bot);
++        tcg_gen_shli_i64(ext, ext, s->pauth_bot);
++    }
++    tcg_gen_xor_i64(ptr, ptr, ext);
++}
++
+ static TCGv_i64 auth_branch_target(DisasContext *s, TCGv_i64 dst,
+                                    TCGv_i64 modifier, bool use_key_a)
+ {
+@@ -1957,7 +2173,9 @@ static TCGv_i64 auth_branch_target(DisasContext *s, TCGv_i64 dst,
+     }
+ 
+     truedst = tcg_temp_new_i64();
+-    if (use_key_a) {
++    if (s->pauth_bot) {
++        gen_pauth_auth(s, truedst, dst, modifier, false, !use_key_a);
++    } else if (use_key_a) {
+         gen_helper_autia_combined(truedst, tcg_env, dst, modifier);
+     } else {
+         gen_helper_autib_combined(truedst, tcg_env, dst, modifier);
+@@ -2057,6 +2275,22 @@ static bool trans_BLRA(DisasContext *s, arg_bra *a)
+     return true;
+ }
+ 
++#ifndef CONFIG_USER_ONLY
++/*
++ * The exception_return helper has the next TB leave for the main loop, if there
++ * is an interrupt that is no longer masked.
++ */
++static void gen_exception_returned(DisasContext *s)
++{
++    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
++        s->base.is_jmp = DISAS_EXIT;
++    } else {
++        s->hflags_changed = true;
++        s->base.is_jmp = DISAS_JUMP;
++    }
++}
++#endif
++
+ static bool trans_ERET(DisasContext *s, arg_ERET *a)
+ {
+ #ifdef CONFIG_USER_ONLY
+@@ -2078,8 +2312,7 @@ static bool trans_ERET(DisasContext *s, arg_ERET *a)
+     translator_io_start(&s->base);
+ 
+     gen_helper_exception_return(tcg_env, dst);
+-    /* Must exit loop to check un-masked IRQs */
+-    s->base.is_jmp = DISAS_EXIT;
++    gen_exception_returned(s);
+     return true;
+ #endif
+ }
+@@ -2111,8 +2344,7 @@ static bool trans_ERETA(DisasContext *s, arg_reta *a)
+     translator_io_start(&s->base);
+ 
+     gen_helper_exception_return(tcg_env, dst);
+-    /* Must exit loop to check un-masked IRQs */
+-    s->base.is_jmp = DISAS_EXIT;
++    gen_exception_returned(s);
+     return true;
+ #endif
+ }
+@@ -2209,41 +2441,31 @@ static bool trans_WFET(DisasContext *s, arg_WFET *a)
+ 
+ static bool trans_XPACLRI(DisasContext *s, arg_XPACLRI *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_xpaci(cpu_X[30], tcg_env, cpu_X[30]);
+-    }
++    gen_pauth_strip(s, cpu_X[30], false);
+     return true;
+ }
+ 
+ static bool trans_PACIA1716(DisasContext *s, arg_PACIA1716 *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacia(cpu_X[17], tcg_env, cpu_X[17], cpu_X[16]);
+-    }
++    gen_pauth_sign(s, cpu_X[17], cpu_X[16], false, false);
+     return true;
+ }
+ 
+ static bool trans_PACIB1716(DisasContext *s, arg_PACIB1716 *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacib(cpu_X[17], tcg_env, cpu_X[17], cpu_X[16]);
+-    }
++    gen_pauth_sign(s, cpu_X[17], cpu_X[16], false, true);
+     return true;
+ }
+ 
+ static bool trans_AUTIA1716(DisasContext *s, arg_AUTIA1716 *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autia(cpu_X[17], tcg_env, cpu_X[17], cpu_X[16]);
+-    }
++    gen_pauth_auth_reg(s, cpu_X[17], cpu_X[16], false, false);
+     return true;
+ }
+ 
+ static bool trans_AUTIB1716(DisasContext *s, arg_AUTIB1716 *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autib(cpu_X[17], tcg_env, cpu_X[17], cpu_X[16]);
+-    }
++    gen_pauth_auth_reg(s, cpu_X[17], cpu_X[16], false, true);
+     return true;
+ }
+ 
+@@ -2277,65 +2499,49 @@ static bool trans_GCSB(DisasContext *s, arg_GCSB *a)
+ 
+ static bool trans_PACIAZ(DisasContext *s, arg_PACIAZ *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacia(cpu_X[30], tcg_env, cpu_X[30], tcg_constant_i64(0));
+-    }
++    gen_pauth_sign(s, cpu_X[30], tcg_constant_i64(0), false, false);
+     return true;
+ }
+ 
+ static bool trans_PACIASP(DisasContext *s, arg_PACIASP *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacia(cpu_X[30], tcg_env, cpu_X[30], cpu_X[31]);
+-    }
++    gen_pauth_sign(s, cpu_X[30], cpu_X[31], false, false);
+     return true;
+ }
+ 
+ static bool trans_PACIBZ(DisasContext *s, arg_PACIBZ *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacib(cpu_X[30], tcg_env, cpu_X[30], tcg_constant_i64(0));
+-    }
++    gen_pauth_sign(s, cpu_X[30], tcg_constant_i64(0), false, true);
+     return true;
+ }
+ 
+ static bool trans_PACIBSP(DisasContext *s, arg_PACIBSP *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_pacib(cpu_X[30], tcg_env, cpu_X[30], cpu_X[31]);
+-    }
++    gen_pauth_sign(s, cpu_X[30], cpu_X[31], false, true);
+     return true;
+ }
+ 
+ static bool trans_AUTIAZ(DisasContext *s, arg_AUTIAZ *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autia(cpu_X[30], tcg_env, cpu_X[30], tcg_constant_i64(0));
+-    }
++    gen_pauth_auth_reg(s, cpu_X[30], tcg_constant_i64(0), false, false);
+     return true;
+ }
+ 
+ static bool trans_AUTIASP(DisasContext *s, arg_AUTIASP *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autia(cpu_X[30], tcg_env, cpu_X[30], cpu_X[31]);
+-    }
++    gen_pauth_auth_reg(s, cpu_X[30], cpu_X[31], false, false);
+     return true;
+ }
+ 
+ static bool trans_AUTIBZ(DisasContext *s, arg_AUTIBZ *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autib(cpu_X[30], tcg_env, cpu_X[30], tcg_constant_i64(0));
+-    }
++    gen_pauth_auth_reg(s, cpu_X[30], tcg_constant_i64(0), false, true);
+     return true;
+ }
+ 
+ static bool trans_AUTIBSP(DisasContext *s, arg_AUTIBSP *a)
+ {
+-    if (s->pauth_active) {
+-        gen_helper_autib(cpu_X[30], tcg_env, cpu_X[30], cpu_X[31]);
+-    }
++    gen_pauth_auth_reg(s, cpu_X[30], cpu_X[31], false, true);
+     return true;
+ }
+ 
+@@ -2512,6 +2718,26 @@ static bool trans_MSR_i_SPSEL(DisasContext *s, arg_i *a)
+     if (s->current_el == 0) {
+         return false;
+     }
++    if (s->current_el == 1) {
++        /* update_spsel() */
++        int sp = a->imm & PSTATE_SP;
++        TCGv_i64 pstate = tcg_temp_new_i64();
++        TCGv_i64 old = tcg_temp_new_i64();
++        TCGv_ptr p = tcg_temp_new_ptr();
++
++        QEMU_BUILD_BUG_ON(PSTATE_SP != 1);
++        tcg_gen_ld_i64(pstate, tcg_env, offsetof(CPUARMState, pstate));
++        tcg_gen_andi_i64(old, pstate, PSTATE_SP);
++        tcg_gen_shli_i64(old, old, 3);
++        tcg_gen_trunc_i64_ptr(p, old);
++        tcg_gen_add_ptr(p, p, tcg_env);
++        tcg_gen_st_i64(cpu_X[31], p, offsetof(CPUARMState, sp_el[0]));
++        tcg_gen_andi_i64(pstate, pstate, ~(uint64_t)PSTATE_SP);
++        tcg_gen_ori_i64(pstate, pstate, sp);
++        tcg_gen_st_i64(pstate, tcg_env, offsetof(CPUARMState, pstate));
++        tcg_gen_ld_i64(cpu_X[31], tcg_env, offsetof(CPUARMState, sp_el[sp]));
++        return true;
++    }
+     gen_helper_msr_i_spsel(tcg_env, tcg_constant_i32(a->imm & PSTATE_SP));
+     s->base.is_jmp = DISAS_TOO_MANY;
+     return true;
+@@ -2569,8 +2795,35 @@ static bool trans_MSR_i_TCO(DisasContext *s, arg_i *a)
+     }
+ }
+ 
++/*
++ * Set the interrupt masks at EL1.  The TB's flags are about the one of debug
++ * exceptions alone.
++ */
++static bool gen_daif(DisasContext *s, uint32_t imm, bool set)
++{
++    uint64_t bits = (uint64_t)imm << 6;
++    TCGv_i64 t;
++
++    if (s->current_el != 1 || (bits & PSTATE_D) ||
++        (tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
++        return false;
++    }
++    t = tcg_temp_new_i64();
++    tcg_gen_ld_i64(t, tcg_env, offsetof(CPUARMState, daif));
++    if (set) {
++        tcg_gen_ori_i64(t, t, bits);
++    } else {
++        tcg_gen_andi_i64(t, t, ~bits);
++    }
++    tcg_gen_st_i64(t, tcg_env, offsetof(CPUARMState, daif));
++    return true;
++}
++
+ static bool trans_MSR_i_DAIFSET(DisasContext *s, arg_i *a)
+ {
++    if (gen_daif(s, a->imm, true)) {
++        return true;
++    }
+     gen_helper_msr_i_daifset(tcg_env, tcg_constant_i32(a->imm));
+     s->base.is_jmp = DISAS_TOO_MANY;
+     return true;
+@@ -2578,6 +2831,10 @@ static bool trans_MSR_i_DAIFSET(DisasContext *s, arg_i *a)
+ 
+ static bool trans_MSR_i_DAIFCLEAR(DisasContext *s, arg_i *a)
+ {
++    if (gen_daif(s, a->imm, false)) {
++        s->base.is_jmp = DISAS_UNMASKED;
++        return true;
++    }
+     gen_helper_msr_i_daifclear(tcg_env, tcg_constant_i32(a->imm));
+     /* Exit the cpu loop to re-evaluate pending IRQs. */
+     s->base.is_jmp = DISAS_UPDATE_EXIT;
+@@ -2616,6 +2873,7 @@ static bool trans_MSR_i_SVCR(DisasContext *s, arg_MSR_i_SVCR *a)
+             /* At least one bit changes. */
+             gen_helper_set_svcr(tcg_env, tcg_constant_i32(new),
+                                 tcg_constant_i32(a->mask));
++            s->hflags_changed = true;
+             s->base.is_jmp = DISAS_TOO_MANY;
+         }
+     }
+@@ -2860,6 +3118,92 @@ static void gen_gcsss2(DisasContext *s, int rt)
+     tcg_gen_mov_i64(cpu_reg(s, rt), outptr);
+ }
+ 
++/*
++ * Whether the checks of an access to the register at EL1 are only about EL2
++ * and EL3, where there are neither: see the accessfn of these.
++ */
++static bool el1_access_ok(DisasContext *s, const ARMCPRegInfo *ri, bool isread)
++{
++    if (s->current_el != 1 || !has_el0_el1_alone(s)) {
++        return false;
++    }
++    if (ri->opc0 == 1) {
++        return ri->crn == 8;                    /* TLBI */
++    }
++    if (ri->opc0 == 3 && ri->opc1 == 0) {
++        switch (ri->crn) {
++        case 1:                                 /* SCTLR, ACTLR, CPACR */
++        case 4:                                 /* SPSR, ELR */
++        case 6:                                 /* FAR */
++        case 13:                                /* CONTEXTIDR, TPIDR */
++            return ri->crm == 0;
++        case 2:                                 /* TTBR, TCR, PAuth keys */
++            return ri->crm <= 3;
++        case 5:                                 /* AFSR, ESR */
++            return ri->crm == 1 || ri->crm == 2;
++        case 12:                                /* VBAR, and the GIC's */
++            return ri->crm == 0 || ri->crm >= 8;
++        }
++    }
++    if (ri->opc0 == 3 && ri->opc1 == 3 && ri->crn == 14) {
++        return isread || ri->crm != 0;          /* timers, but not CNTFRQ */
++    }
++    return false;
++}
++
++/* What a write of a register at EL1 means for the TB, as el1_access_ok(). */
++typedef enum {
++    EL1_WRITE_OTHER,    /* its flags may change, or anything else */
++    EL1_WRITE_PLAIN,    /* nothing: what it changes is looked at when used */
++    EL1_WRITE_KICKS,    /* it ends: if there is more to do, the next TB leaves */
++} EL1Write;
++
++static EL1Write el1_write(DisasContext *s, const ARMCPRegInfo *ri)
++{
++    if (s->current_el != 1 || !has_el0_el1_alone(s) ||
++        (tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
++        return EL1_WRITE_OTHER;
++    }
++    if (ri->opc0 == 1) {
++        return ri->crn == 8 ? EL1_WRITE_KICKS : EL1_WRITE_OTHER;
++    }
++    if (ri->opc0 == 3 && ri->opc1 == 0) {
++        switch (ri->crn) {
++        case 2:
++            if (ri->crm == 0) {                 /* TTBR0, TTBR1 */
++                return ri->opc2 <= 1 ? EL1_WRITE_PLAIN : EL1_WRITE_OTHER;
++            }                                   /* PAuth keys */
++            return ri->crm <= 3 ? EL1_WRITE_PLAIN : EL1_WRITE_OTHER;
++        case 4:                                 /* SPSR, ELR; SP_EL0 */
++            return ri->crm <= 1 ? EL1_WRITE_PLAIN : EL1_WRITE_OTHER;
++        case 5:                                 /* AFSR, ESR */
++            return ri->crm == 1 || ri->crm == 2 ? EL1_WRITE_PLAIN
++                                                : EL1_WRITE_OTHER;
++        case 6:                                 /* FAR */
++            return ri->crm == 0 ? EL1_WRITE_PLAIN : EL1_WRITE_OTHER;
++        case 12:
++            if (ri->crm == 0 && ri->opc2 == 0) {
++                return EL1_WRITE_PLAIN;         /* VBAR */
++            }                                   /* the GIC's */
++            return ri->crm >= 8 && (ri->type & ARM_CP_IO) ? EL1_WRITE_KICKS
++                                                          : EL1_WRITE_OTHER;
++        case 13:                                /* CONTEXTIDR, TPIDR_EL1 */
++            return ri->crm == 0 && (ri->opc2 == 1 || ri->opc2 == 4)
++                   ? EL1_WRITE_PLAIN : EL1_WRITE_OTHER;
++        }
++    }
++    if (ri->opc0 == 3 && ri->opc1 == 3) {
++        if (ri->crn == 13 && ri->crm == 0 &&
++            (ri->opc2 == 2 || ri->opc2 == 3)) {
++            return EL1_WRITE_PLAIN;             /* TPIDR_EL0, TPIDRRO_EL0 */
++        }
++        if (ri->crn == 14 && (ri->type & ARM_CP_IO)) {
++            return EL1_WRITE_KICKS;             /* timers */
++        }
++    }
++    return EL1_WRITE_OTHER;
++}
++
+ /*
+  * Look up @key, returning the cpreg, which must exist.
+  * Additionally, the new cpreg must also be accessible.
+@@ -3013,6 +3357,19 @@ static void handle_sys(DisasContext *s, bool isread,
+             need_helper = s->fgt_active;
+         }
+     }
++    if (need_helper && el1_access_ok(s, ri, isread)) {
++        need_helper = false;
++    }
++    if (need_helper && has_el0_el1_alone(s) && s->current_el == 1 &&
++        op0 == 3 && op1 == 0 && crn == 4 && crm == 1 && op2 == 0) {
++        /* sp_el0_access(): SP_EL0, unless it is the stack pointer itself */
++        TCGLabel *undef = delay_exception(s, EXCP_UDEF, syn_uncategorized());
++        TCGv_i64 pstate = tcg_temp_new_i64();
++
++        tcg_gen_ld_i64(pstate, tcg_env, offsetof(CPUARMState, pstate));
++        tcg_gen_brcondi_i64(TCG_COND_TSTEQ, pstate, PSTATE_SP, undef);
++        need_helper = false;
++    }
+     if (need_helper) {
+         /* Emit code to perform further access permissions checks at
+          * runtime; this may result in an exception.
+@@ -3236,7 +3593,9 @@ static void handle_sys(DisasContext *s, bool isread,
+         g_assert_not_reached();
+     }
+ 
+-    if (ri->type & ARM_CP_IO) {
++    if ((ri->type & ARM_CP_IO) &&
++        !(isread && (ri->type & ARM_CP_LOCKLESS_READ) &&
++          !(tb_cflags(s->base.tb) & CF_USE_ICOUNT))) {
+         /* I/O operations must end the TB here (whether read or write) */
+         need_exit_tb = translator_io_start(&s->base);
+     }
+@@ -3248,7 +3607,7 @@ static void handle_sys(DisasContext *s, bool isread,
+             tcg_gen_movi_i64(tcg_rt, ri->resetvalue);
+         } else if (ri->readfn) {
+             if (!tcg_ri) {
+-                tcg_ri = gen_lookup_cp_reg(key);
++                tcg_ri = tcg_constant_ptr(ri);
+             }
+             gen_helper_get_cp_reg64(tcg_rt, tcg_env, tcg_ri);
+         } else {
+@@ -3260,7 +3619,7 @@ static void handle_sys(DisasContext *s, bool isread,
+             return;
+         } else if (ri->writefn) {
+             if (!tcg_ri) {
+-                tcg_ri = gen_lookup_cp_reg(key);
++                tcg_ri = tcg_constant_ptr(ri);
+             }
+             gen_helper_set_cp_reg64(tcg_env, tcg_ri, tcg_rt);
+         } else {
+@@ -3268,6 +3627,18 @@ static void handle_sys(DisasContext *s, bool isread,
+         }
+     }
+ 
++    if (!isread) {
++        switch (el1_write(s, ri)) {
++        case EL1_WRITE_PLAIN:
++            return;
++        case EL1_WRITE_KICKS:
++            s->base.is_jmp = DISAS_TOO_MANY;
++            return;
++        case EL1_WRITE_OTHER:
++            break;
++        }
++    }
++
+     if (!isread && !(ri->type & ARM_CP_SUPPRESS_TB_END)) {
+         /*
+          * A write to any coprocessor register that ends a TB
+@@ -3305,6 +3676,16 @@ static bool trans_SVC(DisasContext *s, arg_i *a)
+         gen_exception_insn_el(s, 0, EXCP_UDEF, syndrome, 2);
+         return true;
+     }
++#ifndef CONFIG_USER_ONLY
++    if (has_el0_el1_alone(s) && !s->ss_active &&
++        !(tb_cflags(s->base.tb) & (CF_SINGLE_STEP | CF_USE_ICOUNT))) {
++        gen_a64_update_pc(s, 4);
++        gen_helper_svc(tcg_env, tcg_constant_i32(syndrome));
++        s->hflags_changed = true;
++        s->base.is_jmp = DISAS_JUMP;
++        return true;
++    }
++#endif
+     gen_ss_advance(s);
+     gen_exception_insn(s, 4, EXCP_SWI, syndrome);
+     return true;
+@@ -3639,13 +4020,22 @@ static bool ldst_iss_sf(int size, bool sign, bool ext)
+     }
+ }
+ 
++/*
++ * A Load-Acquire is before all that follows it, and a Store-Release after all
++ * that it follows.  A Load-Acquire is also after each Store-Release before it,
++ * which a Load-AcquirePC need not be.
++ */
++#define BAR_ACQUIRE (TCG_MO_LD_LD | TCG_MO_LD_ST | TCG_BAR_LDAQ)
++#define BAR_RELEASE (TCG_MO_LD_ST | TCG_MO_ST_ST | TCG_BAR_STRL)
++#define BAR_BEFORE_ACQUIRE (TCG_MO_ST_LD | TCG_BAR_SC)
++
+ static bool trans_STXR(DisasContext *s, arg_stxr *a)
+ {
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
+     if (a->lasr) {
+-        tcg_gen_mb(TCG_MO_ALL | TCG_BAR_STRL);
++        tcg_gen_mb(BAR_RELEASE);
+     }
+     gen_store_exclusive(s, a->rs, a->rt, a->rt2, a->rn, a->sz, false);
+     return true;
+@@ -3656,9 +4046,12 @@ static bool trans_LDXR(DisasContext *s, arg_stxr *a)
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
++    if (a->lasr) {
++        tcg_gen_mb(BAR_BEFORE_ACQUIRE);
++    }
+     gen_load_exclusive(s, a->rt, a->rt2, a->rn, a->sz, false);
+     if (a->lasr) {
+-        tcg_gen_mb(TCG_MO_ALL | TCG_BAR_LDAQ);
++        tcg_gen_mb(BAR_ACQUIRE);
+     }
+     return true;
+ }
+@@ -3680,7 +4073,7 @@ static bool trans_STLR(DisasContext *s, arg_stlr *a)
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
+-    tcg_gen_mb(TCG_MO_ALL | TCG_BAR_STRL);
++    tcg_gen_mb(BAR_RELEASE);
+     memop = check_ordered_align(s, a->rn, 0, true, a->sz);
+     clean_addr = gen_mte_check1(s, cpu_reg_sp(s, a->rn),
+                                 true, a->rn != 31, memop);
+@@ -3706,9 +4099,10 @@ static bool trans_LDAR(DisasContext *s, arg_stlr *a)
+     memop = check_ordered_align(s, a->rn, 0, false, a->sz);
+     clean_addr = gen_mte_check1(s, cpu_reg_sp(s, a->rn),
+                                 false, a->rn != 31, memop);
++    tcg_gen_mb(BAR_BEFORE_ACQUIRE);
+     do_gpr_ld(s, cpu_reg(s, a->rt), clean_addr, memop, false, true,
+               a->rt, iss_sf, a->lasr);
+-    tcg_gen_mb(TCG_MO_ALL | TCG_BAR_LDAQ);
++    tcg_gen_mb(BAR_ACQUIRE);
+     return true;
+ }
+ 
+@@ -3718,7 +4112,7 @@ static bool trans_STXP(DisasContext *s, arg_stxr *a)
+         gen_check_sp_alignment(s);
+     }
+     if (a->lasr) {
+-        tcg_gen_mb(TCG_MO_ALL | TCG_BAR_STRL);
++        tcg_gen_mb(BAR_RELEASE);
+     }
+     gen_store_exclusive(s, a->rs, a->rt, a->rt2, a->rn, a->sz, true);
+     return true;
+@@ -3729,9 +4123,12 @@ static bool trans_LDXP(DisasContext *s, arg_stxr *a)
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
++    if (a->lasr) {
++        tcg_gen_mb(BAR_BEFORE_ACQUIRE);
++    }
+     gen_load_exclusive(s, a->rt, a->rt2, a->rn, a->sz, true);
+     if (a->lasr) {
+-        tcg_gen_mb(TCG_MO_ALL | TCG_BAR_LDAQ);
++        tcg_gen_mb(BAR_ACQUIRE);
+     }
+     return true;
+ }
+@@ -3815,6 +4212,18 @@ static void op_addr_ldstpair_post(DisasContext *s, arg_ldstpair *a,
+     }
+ }
+ 
++/*
++ * Functions save and restore registers in pairs on the stack, which is their
++ * thread's own: each of the two being atomic is all that shows.
++ */
++static MemOp finalize_stack_pair(DisasContext *s, arg_ldstpair *a, MemOp mop)
++{
++    if (a->rn == 31) {
++        mop = (mop & ~MO_ATOM_MASK) | MO_ATOM_IFALIGN_PAIR;
++    }
++    return mop;
++}
++
+ static bool trans_STP(DisasContext *s, arg_ldstpair *a)
+ {
+     uint64_t offset = a->imm << a->sz;
+@@ -3837,7 +4246,7 @@ static bool trans_STP(DisasContext *s, arg_ldstpair *a)
+     mop = a->sz + 1;
+     mop |= (a->sz == 2 ? MO_ALIGN_4 : MO_ALIGN_8);
+     mop |= (s->align_mem ? 0 : MO_ALIGN_TLB_ONLY);
+-    mop = finalize_memop_pair(s, mop);
++    mop = finalize_stack_pair(s, a, finalize_memop_pair(s, mop));
+     if (a->sz == 2) {
+         TCGv_i64 tmp = tcg_temp_new_i64();
+ 
+@@ -3887,7 +4296,7 @@ static bool trans_LDP(DisasContext *s, arg_ldstpair *a)
+     mop = a->sz + 1;
+     mop |= (a->sz == 2 ? MO_ALIGN_4 : MO_ALIGN_8);
+     mop |= (s->align_mem ? 0 : MO_ALIGN_TLB_ONLY);
+-    mop = finalize_memop_pair(s, mop);
++    mop = finalize_stack_pair(s, a, finalize_memop_pair(s, mop));
+     if (a->sz == 2) {
+         int o2 = s->be_data == MO_LE ? 32 : 0;
+         int o1 = o2 ^ 32;
+@@ -4322,13 +4731,10 @@ static bool trans_LDAPR(DisasContext *s, arg_LDAPR *a)
+     /*
+      * LDAPR* are a special case because they are a simple load, not a
+      * fetch-and-do-something op.
+-     * The architectural consistency requirements here are weaker than
+-     * full load-acquire (we only need "load-acquire processor consistent"),
+-     * but we choose to implement them as full LDAQ.
+      */
+     do_gpr_ld(s, cpu_reg(s, a->rt), clean_addr, mop, false,
+               true, a->rt, iss_sf, true);
+-    tcg_gen_mb(TCG_MO_ALL | TCG_BAR_LDAQ);
++    tcg_gen_mb(BAR_ACQUIRE);
+     return true;
+ }
+ 
+@@ -4348,7 +4754,10 @@ static bool trans_LDRA(DisasContext *s, arg_LDRA *a)
+     dirty_addr = read_cpu_reg_sp(s, a->rn, 1);
+ 
+     if (s->pauth_active) {
+-        if (!a->m) {
++        if (s->pauth_bot) {
++            gen_pauth_auth(s, dirty_addr, dirty_addr, tcg_constant_i64(0),
++                           true, a->m);
++        } else if (!a->m) {
+             gen_helper_autda_combined(dirty_addr, tcg_env, dirty_addr,
+                                       tcg_constant_i64(0));
+         } else {
+@@ -4395,13 +4804,10 @@ static bool trans_LDAPR_i(DisasContext *s, arg_ldapr_stlr_i *a)
+     tcg_gen_addi_i64(dirty_addr, dirty_addr, a->imm);
+     clean_addr = clean_data_tbi(s, dirty_addr);
+ 
+-    /*
+-     * Load-AcquirePC semantics; we implement as the slightly more
+-     * restrictive Load-Acquire.
+-     */
++    /* Load-AcquirePC semantics */
+     do_gpr_ld(s, cpu_reg(s, a->rt), clean_addr, mop, a->ext, true,
+               a->rt, iss_sf, true);
+-    tcg_gen_mb(TCG_MO_ALL | TCG_BAR_LDAQ);
++    tcg_gen_mb(BAR_ACQUIRE);
+     return true;
+ }
+ 
+@@ -4427,7 +4833,7 @@ static bool trans_STLR_i(DisasContext *s, arg_ldapr_stlr_i *a)
+     clean_addr = clean_data_tbi(s, dirty_addr);
+ 
+     /* Store-Release semantics */
+-    tcg_gen_mb(TCG_MO_ALL | TCG_BAR_STRL);
++    tcg_gen_mb(BAR_RELEASE);
+     do_gpr_st(s, cpu_reg(s, a->rt), clean_addr, mop, true, a->rt, iss_sf, true);
+     return true;
+ }
+@@ -9070,9 +9476,12 @@ TRANS_FEAT(CNT, aa64_cssc, gen_rr, a->rd, a->rn,
+ TRANS_FEAT(ABS, aa64_cssc, gen_rr, a->rd, a->rn,
+            a->sf ? tcg_gen_abs_i64 : gen_abs32)
+ 
+-static bool gen_pacaut(DisasContext *s, arg_pacaut *a, NeonGenTwo64OpEnvFn fn)
++typedef void PauthFn(DisasContext *, TCGv_i64, TCGv_i64, bool, bool);
++
++static bool gen_pacaut(DisasContext *s, arg_pacaut *a, PauthFn *fn, bool data,
++                       bool key_b)
+ {
+-    TCGv_i64 tcg_rd, tcg_rn;
++    TCGv_i64 tcg_rn;
+ 
+     if (a->z) {
+         if (a->rn != 31) {
+@@ -9082,34 +9491,28 @@ static bool gen_pacaut(DisasContext *s, arg_pacaut *a, NeonGenTwo64OpEnvFn fn)
+     } else {
+         tcg_rn = cpu_reg_sp(s, a->rn);
+     }
+-    if (s->pauth_active) {
+-        tcg_rd = cpu_reg(s, a->rd);
+-        fn(tcg_rd, tcg_env, tcg_rd, tcg_rn);
+-    }
++    fn(s, cpu_reg(s, a->rd), tcg_rn, data, key_b);
+     return true;
+ }
+ 
+-TRANS_FEAT(PACIA, aa64_pauth, gen_pacaut, a, gen_helper_pacia)
+-TRANS_FEAT(PACIB, aa64_pauth, gen_pacaut, a, gen_helper_pacib)
+-TRANS_FEAT(PACDA, aa64_pauth, gen_pacaut, a, gen_helper_pacda)
+-TRANS_FEAT(PACDB, aa64_pauth, gen_pacaut, a, gen_helper_pacdb)
++TRANS_FEAT(PACIA, aa64_pauth, gen_pacaut, a, gen_pauth_sign, false, false)
++TRANS_FEAT(PACIB, aa64_pauth, gen_pacaut, a, gen_pauth_sign, false, true)
++TRANS_FEAT(PACDA, aa64_pauth, gen_pacaut, a, gen_pauth_sign, true, false)
++TRANS_FEAT(PACDB, aa64_pauth, gen_pacaut, a, gen_pauth_sign, true, true)
+ 
+-TRANS_FEAT(AUTIA, aa64_pauth, gen_pacaut, a, gen_helper_autia)
+-TRANS_FEAT(AUTIB, aa64_pauth, gen_pacaut, a, gen_helper_autib)
+-TRANS_FEAT(AUTDA, aa64_pauth, gen_pacaut, a, gen_helper_autda)
+-TRANS_FEAT(AUTDB, aa64_pauth, gen_pacaut, a, gen_helper_autdb)
++TRANS_FEAT(AUTIA, aa64_pauth, gen_pacaut, a, gen_pauth_auth_reg, false, false)
++TRANS_FEAT(AUTIB, aa64_pauth, gen_pacaut, a, gen_pauth_auth_reg, false, true)
++TRANS_FEAT(AUTDA, aa64_pauth, gen_pacaut, a, gen_pauth_auth_reg, true, false)
++TRANS_FEAT(AUTDB, aa64_pauth, gen_pacaut, a, gen_pauth_auth_reg, true, true)
+ 
+-static bool do_xpac(DisasContext *s, int rd, NeonGenOne64OpEnvFn *fn)
++static bool do_xpac(DisasContext *s, int rd, bool data)
+ {
+-    if (s->pauth_active) {
+-        TCGv_i64 tcg_rd = cpu_reg(s, rd);
+-        fn(tcg_rd, tcg_env, tcg_rd);
+-    }
++    gen_pauth_strip(s, cpu_reg(s, rd), data);
+     return true;
+ }
+ 
+-TRANS_FEAT(XPACI, aa64_pauth, do_xpac, a->rd, gen_helper_xpaci)
+-TRANS_FEAT(XPACD, aa64_pauth, do_xpac, a->rd, gen_helper_xpacd)
++TRANS_FEAT(XPACI, aa64_pauth, do_xpac, a->rd, false)
++TRANS_FEAT(XPACD, aa64_pauth, do_xpac, a->rd, true)
+ 
+ static bool do_logic_reg(DisasContext *s, arg_logic_shift *a,
+                          ArithTwoOp *fn, ArithTwoOp *inv_fn, bool setflags)
+@@ -11040,6 +11443,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
+     dc->max_svl = arm_cpu->sme_max_vq * 16;
+     dc->max_any_vl = MAX(dc->max_svl, arm_cpu->sve_max_vq * 16);
+     dc->pauth_active = EX_TBFLAG_A64(tb_flags, PAUTH_ACTIVE);
++    dc->pauth_bot = EX_TBFLAG_A64(tb_flags, PAUTH_BOT);
+     dc->bt = EX_TBFLAG_A64(tb_flags, BT);
+     dc->btype = EX_TBFLAG_A64(tb_flags, BTYPE);
+     dc->unpriv = EX_TBFLAG_A64(tb_flags, UNPRIV);
+@@ -11260,8 +11664,23 @@ static void aarch64_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
+             gen_a64_update_pc(dc, 4);
+             /* fall through */
+         case DISAS_JUMP:
+-            tcg_gen_lookup_and_goto_ptr();
++            gen_lookup_and_goto_ptr(dc);
+             break;
++        case DISAS_UNMASKED:
++        {
++            /* Leave for the main loop if there is a pending interrupt. */
++            DisasLabel pending = gen_disas_label(dc);
++            TCGv_i32 t = tcg_temp_new_i32();
++
++            tcg_gen_ld_i32(t, tcg_env, offsetof(CPUState, interrupt_request) -
++                                       (int)sizeof(CPUState));
++            tcg_gen_brcondi_i32(TCG_COND_NE, t, 0, pending.label);
++            gen_goto_tb(dc, 1, 4);
++            set_disas_label(dc, pending);
++            gen_a64_update_pc(dc, 4);
++            tcg_gen_exit_tb(NULL, 0);
++            break;
++        }
+         case DISAS_NORETURN:
+         case DISAS_SWI:
+             break;
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+index 57e45ea..b3cc6fd 100644
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -141,6 +141,10 @@ typedef struct DisasContext {
+     bool unpriv;
+     /* True if v8.3-PAuth is active.  */
+     bool pauth_active;
++    /* Where set, generated code authenticates pointers: arm_pauth_bot(). */
++    uint8_t pauth_bot;
++    /* Whether the TB may have changed its flags for the next one. */
++    bool hflags_changed;
+     /* True if v8.5-MTE access to tags is enabled; index with is_unpriv.  */
+     bool ata[2];
+     /* True if v8.5-MTE tag checks affect the PE; index with is_unpriv.  */
+@@ -372,6 +376,8 @@ static inline int curr_insn_len(DisasContext *s)
+ #define DISAS_EXIT      DISAS_TARGET_9
+ /* CPU state was modified dynamically; no need to exit, but do not chain. */
+ #define DISAS_UPDATE_NOCHAIN  DISAS_TARGET_10
++/* Interrupts may no longer be masked; exit if there is one, or go on. */
++#define DISAS_UNMASKED  DISAS_TARGET_11
+ 
+ void a64_translate_init(void);
+ void gen_a64_update_pc(DisasContext *s, int64_t diff);

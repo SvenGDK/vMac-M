@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="Current" DefaultTargets="Build" InitialTargets="VMacMInstalled">
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{$guid1$}</ProjectGuid>
+    <!-- What builds in macOS: an Xcode project or workspace, or the folder of a Swift package (.) -->
+    <MacProject>$macproject$</MacProject>
+    <MacScheme>$macscheme$</MacScheme>
+    <!-- mac, simulator:NAME-OR-ID, device:ID, generic:iOS -->
+    <MacDestination>$macdestination$</MacDestination>
+  </PropertyGroup>
+  <PropertyGroup>
+    <VMacMMSBuild Condition="'$(VMacMMSBuild)' == ''">$([MSBuild]::GetRegistryValue('HKEY_CURRENT_USER\Software\vMac-M', 'MSBuild'))</VMacMMSBuild>
+  </PropertyGroup>
+  <Import Project="$(VMacMMSBuild)\vMac-M.Mac.props" Condition="Exists('$(VMacMMSBuild)\vMac-M.Mac.props')" />
+  <Import Project="$(VMacMMSBuild)\vMac-M.Mac.targets" Condition="Exists('$(VMacMMSBuild)\vMac-M.Mac.targets')" />
+  <!-- Runs before any target: without vMac-M there is nothing to build with. -->
+  <Target Name="VMacMInstalled">
+    <Error Condition="!Exists('$(VMacMMSBuild)\vMac-M.Mac.targets')"
+           Text="This project builds in vMac-M's macOS. vMac-M's developer tools are not set up for this Windows user: run Install.cmd -DeveloperTools of vMac-M, or turn them on in vMac-M's Control Center, Settings > Developer tools." />
+  </Target>
+</Project>

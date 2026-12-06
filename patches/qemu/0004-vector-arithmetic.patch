@@ -1,0 +1,498 @@
+Arithmetic on vectors of numbers, which graphics and machine learning use.
+
+- The PC's vector unit computes all numbers of a vector at once. QEMU computes one at a time only
+  where the result or its flags could differ.
+- The state of the floating-point unit survives a switch between threads.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/host/include/generic/host/fpu/vec-accel.h b/host/include/generic/host/fpu/vec-accel.h
+new file mode 100644
+index 0000000..ae24ed2
+--- /dev/null
++++ b/host/include/generic/host/fpu/vec-accel.h
+@@ -0,0 +1,26 @@
++/*
++ * No host specific floating point on vectors.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef GENERIC_HOST_FPU_VEC_ACCEL_H
++#define GENERIC_HOST_FPU_VEC_ACCEL_H
++
++static inline bool float32x4_accel(VecFPOp op, float32 *d, const float32 *a,
++                                   const float32 *b, intptr_t idx,
++                                   const float32 *c, float_status *s)
++{
++    return false;
++}
++
++static inline bool float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
++                                   const float64 *b, intptr_t idx,
++                                   const float64 *c, float_status *s)
++{
++    return false;
++}
++
++#endif /* GENERIC_HOST_FPU_VEC_ACCEL_H */
+diff --git a/host/include/x86_64/host/cpuinfo.h b/host/include/x86_64/host/cpuinfo.h
+index 93d029d..f2e1a4e 100644
+--- a/host/include/x86_64/host/cpuinfo.h
++++ b/host/include/x86_64/host/cpuinfo.h
+@@ -28,6 +28,7 @@
+ #define CPUINFO_AES             (1u << 18)
+ #define CPUINFO_PCLMUL          (1u << 19)
+ #define CPUINFO_GFNI            (1u << 20)
++#define CPUINFO_FMA             (1u << 21)
+ 
+ /* Initialized with a constructor. */
+ extern unsigned cpuinfo;
+diff --git a/host/include/x86_64/host/fpu/vec-accel.h b/host/include/x86_64/host/fpu/vec-accel.h
+new file mode 100644
+index 0000000..2a353b0
+--- /dev/null
++++ b/host/include/x86_64/host/fpu/vec-accel.h
+@@ -0,0 +1,152 @@
++/*
++ * x86 specific floating point on vectors.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef X86_HOST_FPU_VEC_ACCEL_H
++#define X86_HOST_FPU_VEC_ACCEL_H
++
++#include "host/cpuinfo.h"
++#include <immintrin.h>
++#include <float.h>
++
++/* A thread's MXCSR: rounding to nearest, denormals, and no exception raised. */
++#define VEC_FP_MXCSR    _MM_MASK_MASK
++
++/* Compute, and see which exceptions have been raised since they were cleared. */
++#define VEC_FP_INSN(INSN, OUT)                                          \
++    asm(INSN " %[y], %[x], %[r]\n\tvstmxcsr %[csr]"                     \
++        : [r] OUT (r), [csr] "=m" (csr) : [x] "x" (x), [y] "x" (y))
++
++static QEMU_ALWAYS_INLINE inline bool vec_fp_accel_start(const float_status *s)
++{
++    if (!(cpuinfo & CPUINFO_FMA) ||
++        s->float_rounding_mode != float_round_nearest_even ||
++        s->flush_to_zero || s->flush_inputs_to_zero ||
++        !s->tininess_before_rounding) {
++        return false;
++    }
++    if (unlikely(!(s->float_exception_flags & float_flag_inexact))) {
++        /* See whether this is. */
++        _mm_setcsr(VEC_FP_MXCSR);
++    }
++    return true;
++}
++
++/*
++ * Whether the result is the guest's as well, and an inexact one all that there
++ * is to note.  @odd: it has a NaN, which hosts choose in their own way, or the
++ * smallest normal number, which may be tiny before rounding alone.
++ */
++static QEMU_ALWAYS_INLINE inline bool
++vec_fp_accel_end(float_status *s, uint32_t csr, int odd)
++{
++    if (unlikely((csr & ~_MM_EXCEPT_INEXACT) != VEC_FP_MXCSR || odd)) {
++        _mm_setcsr(VEC_FP_MXCSR);
++        return false;
++    }
++    if (unlikely(!(s->float_exception_flags & float_flag_inexact)) &&
++        (csr & _MM_EXCEPT_INEXACT)) {
++        s->float_exception_flags |= float_flag_inexact;
++    }
++    return true;
++}
++
++static QEMU_ALWAYS_INLINE inline bool
++float32x4_accel(VecFPOp op, float32 *d, const float32 *a,
++                const float32 *b, intptr_t idx, const float32 *c,
++                float_status *s)
++{
++    const __m128 abs = _mm_castsi128_ps(_mm_set1_epi32(INT32_MAX));
++    const __m128 min = _mm_set1_ps(FLT_MIN);
++    __m128 x, y, r, odd;
++    uint32_t csr;
++
++    if (!vec_fp_accel_start(s)) {
++        return false;
++    }
++    x = _mm_loadu_ps((const float *)a);
++    y = idx < 0 ? _mm_loadu_ps((const float *)b)
++                : _mm_set1_ps(*((const float *)b + idx));
++    switch (op) {
++    case VEC_FP_ADD:
++        VEC_FP_INSN("vaddps", "=x");
++        break;
++    case VEC_FP_SUB:
++        VEC_FP_INSN("vsubps", "=x");
++        break;
++    case VEC_FP_MUL:
++        VEC_FP_INSN("vmulps", "=x");
++        break;
++    case VEC_FP_MULADD:
++        r = _mm_loadu_ps((const float *)c);
++        VEC_FP_INSN("vfmadd231ps", "+x");
++        break;
++    case VEC_FP_MULSUB:
++        r = _mm_loadu_ps((const float *)c);
++        VEC_FP_INSN("vfnmadd231ps", "+x");
++        break;
++    default:
++        g_assert_not_reached();
++    }
++    odd = _mm_and_ps(r, abs);
++    odd = _mm_or_ps(_mm_cmpunord_ps(r, r), _mm_cmpeq_ps(odd, min));
++    if (!vec_fp_accel_end(s, csr, _mm_movemask_ps(odd))) {
++        return false;
++    }
++    _mm_storeu_ps((float *)d, r);
++    return true;
++}
++
++static QEMU_ALWAYS_INLINE inline bool
++float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
++                const float64 *b, intptr_t idx, const float64 *c,
++                float_status *s)
++{
++    const __m128d abs = _mm_castsi128_pd(_mm_set1_epi64x(INT64_MAX));
++    const __m128d min = _mm_set1_pd(DBL_MIN);
++    __m128d x, y, r, odd;
++    uint32_t csr;
++
++    if (!vec_fp_accel_start(s)) {
++        return false;
++    }
++    x = _mm_loadu_pd((const double *)a);
++    y = idx < 0 ? _mm_loadu_pd((const double *)b)
++                : _mm_set1_pd(*((const double *)b + idx));
++    switch (op) {
++    case VEC_FP_ADD:
++        VEC_FP_INSN("vaddpd", "=x");
++        break;
++    case VEC_FP_SUB:
++        VEC_FP_INSN("vsubpd", "=x");
++        break;
++    case VEC_FP_MUL:
++        VEC_FP_INSN("vmulpd", "=x");
++        break;
++    case VEC_FP_MULADD:
++        r = _mm_loadu_pd((const double *)c);
++        VEC_FP_INSN("vfmadd231pd", "+x");
++        break;
++    case VEC_FP_MULSUB:
++        r = _mm_loadu_pd((const double *)c);
++        VEC_FP_INSN("vfnmadd231pd", "+x");
++        break;
++    default:
++        g_assert_not_reached();
++    }
++    odd = _mm_and_pd(r, abs);
++    odd = _mm_or_pd(_mm_cmpunord_pd(r, r), _mm_cmpeq_pd(odd, min));
++    if (!vec_fp_accel_end(s, csr, _mm_movemask_pd(odd))) {
++        return false;
++    }
++    _mm_storeu_pd((double *)d, r);
++    return true;
++}
++
++#undef VEC_FP_INSN
++
++#endif /* X86_HOST_FPU_VEC_ACCEL_H */
+diff --git a/include/fpu/vec-accel.h b/include/fpu/vec-accel.h
+new file mode 100644
+index 0000000..857381b
+--- /dev/null
++++ b/include/fpu/vec-accel.h
+@@ -0,0 +1,32 @@
++/*
++ * Floating point on vectors with the host's vector unit.
++ *
++ * vMac-M by SvenGDK
++ * Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef FPU_VEC_ACCEL_H
++#define FPU_VEC_ACCEL_H
++
++#include "fpu/softfloat-types.h"
++
++typedef enum {
++    VEC_FP_ADD,         /* a + b */
++    VEC_FP_SUB,         /* a - b */
++    VEC_FP_MUL,         /* a * b */
++    VEC_FP_MULADD,      /* c + a * b, rounded once */
++    VEC_FP_MULSUB,      /* c - a * b, rounded once */
++} VecFPOp;
++
++/*
++ * float32x4_accel, float64x2_accel: compute @op for all elements of a vector of
++ * 16 bytes.  @idx is the element of @b to use for all of them, or -1 for each
++ * its own, and @op a constant.
++ *
++ * They return false, and write nothing, where they can't tell that softfloat
++ * would come to the same result and raise the same flags: it has to do it then.
++ */
++#include "host/fpu/vec-accel.h"
++
++#endif /* FPU_VEC_ACCEL_H */
+diff --git a/include/qemu/cpuid.h b/include/qemu/cpuid.h
+index de7a900..a5be39e 100644
+--- a/include/qemu/cpuid.h
++++ b/include/qemu/cpuid.h
+@@ -37,6 +37,9 @@
+ #ifndef bit_OSXSAVE
+ #define bit_OSXSAVE     (1 << 27)
+ #endif
++#ifndef bit_FMA
++#define bit_FMA         (1 << 12)
++#endif
+ #ifndef bit_AVX
+ #define bit_AVX         (1 << 28)
+ #endif
+diff --git a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+index 8dd840e..66ebd0f 100644
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -23,6 +23,7 @@
+ #include "tcg/tcg-gvec-desc.h"
+ #include "fpu/softfloat.h"
+ #include "fpu/softfloat-parts.h"
++#include "fpu/vec-accel.h"
+ #include "qemu/int128.h"
+ #include "crypto/clmul.h"
+ #include "vec_internal.h"
+@@ -1456,22 +1457,38 @@ static float32 float32_rsqrts_nf(float32 op1, float32 op2, float_status *stat)
+     return float32_div(op1, float32_two, stat);
+ }
+ 
++/* As DO_3OP, with the host's vector unit where it can. */
++#define DO_3OP_ACCEL(NAME, FUNC, TYPE, N, OP)                              \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    TYPE *d = vd, *n = vn, *m = vm;                                        \
++    if (oprsz != 16 ||                                                     \
++        !TYPE##x##N##_accel(OP, d, n, m, -1, NULL, stat)) {                \
++        for (i = 0; i < oprsz / sizeof(TYPE); i++) {                       \
++            d[i] = FUNC(n[i], m[i], stat);                                 \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_3OP(gvec_fadd_b16, bfloat16_add, float16)
+ DO_3OP(gvec_fadd_h, float16_add, float16)
+-DO_3OP(gvec_fadd_s, float32_add, float32)
+-DO_3OP(gvec_fadd_d, float64_add, float64)
++DO_3OP_ACCEL(gvec_fadd_s, float32_add, float32, 4, VEC_FP_ADD)
++DO_3OP_ACCEL(gvec_fadd_d, float64_add, float64, 2, VEC_FP_ADD)
+ DO_3OP(gvec_bfadd, bfloat16_add, bfloat16)
+ 
+ DO_3OP(gvec_fsub_b16, bfloat16_sub, float16)
+ DO_3OP(gvec_fsub_h, float16_sub, float16)
+-DO_3OP(gvec_fsub_s, float32_sub, float32)
+-DO_3OP(gvec_fsub_d, float64_sub, float64)
++DO_3OP_ACCEL(gvec_fsub_s, float32_sub, float32, 4, VEC_FP_SUB)
++DO_3OP_ACCEL(gvec_fsub_d, float64_sub, float64, 2, VEC_FP_SUB)
+ DO_3OP(gvec_bfsub, bfloat16_sub, bfloat16)
+ 
+ DO_3OP(gvec_fmul_b16, bfloat16_mul, float16)
+ DO_3OP(gvec_fmul_h, float16_mul, float16)
+-DO_3OP(gvec_fmul_s, float32_mul, float32)
+-DO_3OP(gvec_fmul_d, float64_mul, float64)
++DO_3OP_ACCEL(gvec_fmul_s, float32_mul, float32, 4, VEC_FP_MUL)
++DO_3OP_ACCEL(gvec_fmul_d, float64_mul, float64, 2, VEC_FP_MUL)
+ 
+ DO_3OP(gvec_ftsmul_h, float16_ftsmul, float16)
+ DO_3OP(gvec_ftsmul_s, float32_ftsmul, float32)
+@@ -1637,6 +1654,22 @@ void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/* As DO_MULADD, with the host's vector unit where it can. */
++#define DO_MULADD_ACCEL(NAME, FUNC, TYPE, N, OP)                           \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    TYPE *d = vd, *n = vn, *m = vm;                                        \
++    if (oprsz != 16 ||                                                     \
++        !TYPE##x##N##_accel(OP, d, n, m, -1, d, stat)) {                   \
++        for (i = 0; i < oprsz / sizeof(TYPE); i++) {                       \
++            d[i] = FUNC(d[i], n[i], m[i], stat);                           \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_MULADD(gvec_fmla_nf_h, float16_muladd_nf, float16)
+ DO_MULADD(gvec_fmla_nf_s, float32_muladd_nf, float32)
+ 
+@@ -1644,13 +1677,13 @@ DO_MULADD(gvec_fmls_nf_h, float16_mulsub_nf, float16)
+ DO_MULADD(gvec_fmls_nf_s, float32_mulsub_nf, float32)
+ 
+ DO_MULADD(gvec_vfma_h, float16_muladd_f, float16)
+-DO_MULADD(gvec_vfma_s, float32_muladd_f, float32)
+-DO_MULADD(gvec_vfma_d, float64_muladd_f, float64)
++DO_MULADD_ACCEL(gvec_vfma_s, float32_muladd_f, float32, 4, VEC_FP_MULADD)
++DO_MULADD_ACCEL(gvec_vfma_d, float64_muladd_f, float64, 2, VEC_FP_MULADD)
+ DO_MULADD(gvec_bfmla, bfloat16_muladd_f, bfloat16)
+ 
+ DO_MULADD(gvec_vfms_h, float16_mulsub_f, float16)
+-DO_MULADD(gvec_vfms_s, float32_mulsub_f, float32)
+-DO_MULADD(gvec_vfms_d, float64_mulsub_f, float64)
++DO_MULADD_ACCEL(gvec_vfms_s, float32_mulsub_f, float32, 4, VEC_FP_MULSUB)
++DO_MULADD_ACCEL(gvec_vfms_d, float64_mulsub_f, float64, 2, VEC_FP_MULSUB)
+ DO_MULADD(gvec_bfmls, bfloat16_mulsub_f, bfloat16)
+ 
+ DO_MULADD(gvec_ah_vfms_h, float16_ah_mulsub_f, float16)
+@@ -1659,6 +1692,7 @@ DO_MULADD(gvec_ah_vfms_d, float64_ah_mulsub_f, float64)
+ DO_MULADD(gvec_ah_bfmls, bfloat16_ah_mulsub_f, bfloat16)
+ 
+ #undef DO_MULADD
++#undef DO_MULADD_ACCEL
+ 
+ /* For the indexed ops, SVE applies the index per 128-bit vector segment.
+  * For AdvSIMD, there is of course only one such vector segment.
+@@ -1716,8 +1750,32 @@ DO_MLA_IDX(gvec_mls_idx_d, uint64_t, -, H8)
+ 
+ DO_FMUL_IDX(gvec_fmul_idx_b16, nop, bfloat16_mul, float16, H2)
+ DO_FMUL_IDX(gvec_fmul_idx_h, nop, float16_mul, float16, H2)
+-DO_FMUL_IDX(gvec_fmul_idx_s, nop, float32_mul, float32, H4)
+-DO_FMUL_IDX(gvec_fmul_idx_d, nop, float64_mul, float64, H8)
++
++/* As DO_FMUL_IDX, with the host's vector unit where it can. */
++#define DO_FMUL_IDX_ACCEL(NAME, MUL, TYPE, N, H)                           \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, j, oprsz = simd_oprsz(desc);                               \
++    intptr_t segment = MIN(16, oprsz) / sizeof(TYPE);                      \
++    intptr_t idx = simd_data(desc);                                        \
++    TYPE *d = vd, *n = vn, *m = vm;                                        \
++    if (oprsz != 16 ||                                                     \
++        !TYPE##x##N##_accel(VEC_FP_MUL, d, n, m, H(idx), NULL, stat)) {    \
++        for (i = 0; i < oprsz / sizeof(TYPE); i += segment) {              \
++            TYPE mm = m[H(i + idx)];                                       \
++            for (j = 0; j < segment; j++) {                                \
++                d[i + j] = MUL(n[i + j], mm, stat);                        \
++            }                                                              \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
++DO_FMUL_IDX_ACCEL(gvec_fmul_idx_s, float32_mul, float32, 4, H4)
++DO_FMUL_IDX_ACCEL(gvec_fmul_idx_d, float64_mul, float64, 2, H8)
++
++#undef DO_FMUL_IDX_ACCEL
+ 
+ #undef nop
+ 
+@@ -1748,14 +1806,36 @@ void HELPER(NAME)(void *vd, void *vn, void *vm, void *va,                  \
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/* As DO_FMLA_IDX, with the host's vector unit where it can. */
++#define DO_FMLA_IDX_ACCEL(NAME, TYPE, N, H, NEGX, OP)                      \
++void HELPER(NAME)(void *vd, void *vn, void *vm, void *va,                  \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, j, oprsz = simd_oprsz(desc);                               \
++    intptr_t segment = MIN(16, oprsz) / sizeof(TYPE);                      \
++    intptr_t idx = simd_data(desc);                                        \
++    TYPE *d = vd, *n = vn, *m = vm, *a = va;                               \
++    if (oprsz != 16 ||                                                     \
++        !TYPE##x##N##_accel(OP, d, n, m, H(idx), a, stat)) {               \
++        for (i = 0; i < oprsz / sizeof(TYPE); i += segment) {              \
++            TYPE mm = m[H(i + idx)];                                       \
++            for (j = 0; j < segment; j++) {                                \
++                d[i + j] = TYPE##_muladd(n[i + j] ^ NEGX, mm,              \
++                                         a[i + j], 0, stat);               \
++            }                                                              \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_FMLA_IDX(gvec_fmla_idx_h, float16, H2, 0, 0)
+-DO_FMLA_IDX(gvec_fmla_idx_s, float32, H4, 0, 0)
+-DO_FMLA_IDX(gvec_fmla_idx_d, float64, H8, 0, 0)
++DO_FMLA_IDX_ACCEL(gvec_fmla_idx_s, float32, 4, H4, 0, VEC_FP_MULADD)
++DO_FMLA_IDX_ACCEL(gvec_fmla_idx_d, float64, 2, H8, 0, VEC_FP_MULADD)
+ DO_FMLA_IDX(gvec_bfmla_idx, bfloat16, H2, 0, 0)
+ 
+ DO_FMLA_IDX(gvec_fmls_idx_h, float16, H2, INT16_MIN, 0)
+-DO_FMLA_IDX(gvec_fmls_idx_s, float32, H4, INT32_MIN, 0)
+-DO_FMLA_IDX(gvec_fmls_idx_d, float64, H8, INT64_MIN, 0)
++DO_FMLA_IDX_ACCEL(gvec_fmls_idx_s, float32, 4, H4, INT32_MIN, VEC_FP_MULSUB)
++DO_FMLA_IDX_ACCEL(gvec_fmls_idx_d, float64, 2, H8, INT64_MIN, VEC_FP_MULSUB)
+ DO_FMLA_IDX(gvec_bfmls_idx, bfloat16, H2, INT16_MIN, 0)
+ 
+ DO_FMLA_IDX(gvec_ah_fmls_idx_h, float16, H2, 0, float_muladd_negate_product)
+@@ -1764,6 +1844,7 @@ DO_FMLA_IDX(gvec_ah_fmls_idx_d, float64, H8, 0, float_muladd_negate_product)
+ DO_FMLA_IDX(gvec_ah_bfmls_idx, bfloat16, H2, 0, float_muladd_negate_product)
+ 
+ #undef DO_FMLA_IDX
++#undef DO_FMLA_IDX_ACCEL
+ 
+ #define DO_SAT(NAME, WTYPE, TYPEN, TYPEM, OP, MIN, MAX) \
+ void HELPER(NAME)(void *vd, void *vq, void *vn, void *vm, uint32_t desc)   \
+diff --git a/target/arm/tcg/vfp_helper.c b/target/arm/tcg/vfp_helper.c
+index 8d3f6e3..9e183a2 100644
+--- a/target/arm/tcg/vfp_helper.c
++++ b/target/arm/tcg/vfp_helper.c
+@@ -146,15 +146,21 @@ void vfp_clear_float_status_exc_flags(CPUARMState *env)
+      * Clear out all the exception-flag information in the float_status
+      * values. The caller should have arranged for env->vfp.fpsr to
+      * be the architecturally up-to-date exception flag information first.
++     *
++     * An inexact result it knows of stays, as softfloat is several times
++     * faster where one more makes no difference: a guest sets the FPSR
++     * whenever it switches threads.
+      */
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_A32]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_A64]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_A32_F16]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_A64_F16]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_STD]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_STD_F16]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_AH]);
+-    set_float_exception_flags(0, &env->vfp.fp_status[FPST_AH_F16]);
++    int flags = env->vfp.fpsr & FPSR_IXC ? float_flag_inexact : 0;
++
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_A32]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_A64]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_A32_F16]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_A64_F16]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_STD]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_STD_F16]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_AH]);
++    set_float_exception_flags(flags, &env->vfp.fp_status[FPST_AH_F16]);
+ }
+ 
+ static void vfp_sync_and_clear_float_status_exc_flags(CPUARMState *env)
+diff --git a/util/cpuinfo-i386.c b/util/cpuinfo-i386.c
+index f4c5b6f..41a12c3 100644
+--- a/util/cpuinfo-i386.c
++++ b/util/cpuinfo-i386.c
+@@ -49,6 +49,7 @@ unsigned __attribute__((constructor)) cpuinfo_init(void)
+ 
+             if ((bv & 6) == 6) {
+                 info |= CPUINFO_AVX1;
++                info |= (c & bit_FMA ? CPUINFO_FMA : 0);
+                 info |= (b7 & bit_AVX2 ? CPUINFO_AVX2 : 0);
+                 info |= (c7 & bit_GFNI ? CPUINFO_GFNI : 0);
+ 
