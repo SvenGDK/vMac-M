@@ -1,0 +1,228 @@
+No cursor in a picture another program shows.
+
+vMac-M's Coherence hides the VM's window (DWM's cloak) and shows each macOS window in a window of
+its own, a live picture of a part of the VM's window. It moves macOS's cursor through the VM's
+monitor, with no pointer event of the VM's window, and shows Windows' pointer over its windows. The
+window took that as the guest leading its cursor and drew the cursor into the picture: a second
+pointer that trailed Windows' pointer by macOS's delay, and stayed in a macOS window once the
+pointer had left it. The window now draws no cursor while it is cloaked (Window::set_shown_elsewhere,
+from the "vMac-M.Window" message), and draws it again once it shows itself.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index b654d74..18751c8 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -297,6 +297,9 @@ pub struct Window {
+     frames_asked: AtomicU64,
+     /// Set at the window's first frame presented ([`Window::shown`]).
+     shown: AtomicBool,
++    /// Another program shows the window's picture in windows of its own, with the host's pointer
++    /// over them ([`Window::set_shown_elsewhere`]).
++    shown_elsewhere: AtomicBool,
+     /// What the render thread draws with.
+     surface: Surface,
+     /// What it posts to the UI thread.
+@@ -342,6 +345,7 @@ impl Window {
+             cursor_posted: AtomicBool::new(false),
+             frames_asked: AtomicU64::new(0),
+             shown: AtomicBool::new(false),
++            shown_elsewhere: AtomicBool::new(false),
+             surface: Surface::new(),
+             posts,
+         })
+@@ -407,6 +411,31 @@ impl Window {
+         self.shown.store(true, Ordering::Release);
+     }
+ 
++    /// Another program shows the window's picture in windows of its own while the window itself
++    /// is off the screen (vMac-M's Coherence, on Windows: `native::sdl_thread::shutdown`), or no
++    /// longer does. That program moves the guest's cursor through the VM's monitor, with no
++    /// pointer event of the window's, and shows the host's pointer over its windows: the guest
++    /// seems to lead its cursor, and a cursor the window drew into the picture would trail the
++    /// host's pointer by the guest's delay, and stay behind where the pointer leaves. So the
++    /// window draws none meanwhile ([`Window::drawn_cursor`]).
++    pub fn set_shown_elsewhere(&self, elsewhere: bool) {
++        if self.shown_elsewhere.swap(elsewhere, Ordering::AcqRel) != elsewhere {
++            log::debug!(
++                target: "reims_vgpu_window",
++                "the window's picture shows {}",
++                if elsewhere { "elsewhere: the window draws no cursor" } else { "in the window again" }
++            );
++            // A cursor in the picture goes, or comes back.
++            self.surface.request_draw();
++        }
++    }
++
++    /// Whether the window draws the guest's cursor where the guest leads it: not while another
++    /// program shows the picture ([`Window::set_shown_elsewhere`]).
++    fn draws_cursor(&self) -> bool {
++        !self.shown_elsewhere.load(Ordering::Acquire)
++    }
++
+     /// The display offers the guest `width` by `height` first: the window opens sized for it
+     /// until the guest sets a mode. It sizes a window that has opened already for nothing.
+     pub fn offered_mode(&self, width: u16, height: u16) {
+@@ -433,7 +462,7 @@ impl Window {
+                 hot_spot,
+                 rgba: rgba.to_vec(),
+             }));
+-            guest.lead.guest_leads()
++            guest.lead.guest_leads() && self.draws_cursor()
+         };
+         self.post_cursor_refresh();
+         if drawn {
+@@ -452,7 +481,7 @@ impl Window {
+                     if show { "shows" } else { "hides" }
+                 );
+             }
+-            guest.lead.guest_leads()
++            guest.lead.guest_leads() && self.draws_cursor()
+         };
+         self.post_cursor_refresh();
+         if drawn {
+@@ -470,7 +499,7 @@ impl Window {
+             let Some(changed) = guest.lead.guest_at(native::now(), at) else {
+                 return;
+             };
+-            (changed, guest.lead.guest_leads())
++            (changed, guest.lead.guest_leads() && self.draws_cursor())
+         };
+         if changed {
+             log::debug!(
+@@ -606,9 +635,13 @@ impl Window {
+     }
+ 
+     /// The cursor the render thread has the sink draw into the image: the guest's, where the
+-    /// guest moves it on its own and shows it, once it has a glyph and a mode; else none. Public
+-    /// for the display's tests, which check what the window draws from the guest's cursor.
++    /// guest moves it on its own and shows it, once it has a glyph and a mode; else none, as
++    /// while another program shows the picture ([`Window::set_shown_elsewhere`]). Public for the
++    /// display's tests, which check what the window draws from the guest's cursor.
+     pub fn drawn_cursor(&self) -> Option<DrawnCursor> {
++        if !self.draws_cursor() {
++            return None;
++        }
+         let guest = self.guest.lock();
+         if !(guest.lead.guest_leads() && guest.cursor_visible) {
+             return None;
+@@ -902,6 +935,28 @@ mod tests {
+         window.close();
+     }
+ 
++    /// While another program shows the window's picture (vMac-M's Coherence), the window draws no
++    /// cursor into it, though the guest moves its cursor with no pointer event of the window's;
++    /// back in the window, it draws the cursor again
++    #[test]
++    fn a_picture_shown_elsewhere_has_no_cursor_drawn_into_it() {
++        let window = Window::new(WindowConfig::default(), 0, title(0));
++        let g = glyph(4);
++        window.cursor_glyph(g.width, g.height, g.hot_spot, &g.rgba);
++        window.guest_mode(800, 600);
++        window.cursor_show(true);
++        window.cursor_at((10, 20));
++        window.cursor_at((11, 20));
++        assert_eq!(window.drawn_cursor().unwrap().at, (11, 20));
++        window.set_shown_elsewhere(true);
++        assert!(window.drawn_cursor().is_none());
++        window.cursor_at((30, 40));
++        assert!(window.drawn_cursor().is_none(), "nor where the guest moves it");
++        window.set_shown_elsewhere(false);
++        assert_eq!(window.drawn_cursor().unwrap().at, (30, 40));
++        window.close();
++    }
++
+     /// Where the guest hides its cursor, the host's hides over the image too, until the pointer
+     /// moves; one that the guest hides all the same goes after a while, and the next hide is one
+     /// of its own
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+index 47d8fde..ce69ebb 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/sdl.rs
+@@ -233,7 +233,7 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) ->
+     // SAFETY: as above.
+     #[cfg(target_os = "windows")]
+     unsafe {
+-        super::shutdown::hold(sdl)
++        super::shutdown::hold(sdl, window)
+     };
+     window.surface().set_target(Target(sdl));
+     window.surface().set_visible(true);
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+index d3e7ff1..afe5d3d 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+@@ -8,12 +8,14 @@
+ //! The same window procedure takes vMac-M's message ("vMac-M.Window"): with wParam 1 the window
+ //! leaves the screen, the taskbar's previews and Alt+Tab while macOS draws on in it, as DWM's
+ //! cloak keeps it composed; vMac-M then shows macOS's windows one by one, each a thumbnail of a part
+-//! of it (Coherence). wParam 0 brings the window back. `REIMS_VGPU_ICON`, an .ico file, is the
+-//! window's icon in the taskbar.
++//! of it (Coherence), with Windows' pointer over them, so the window draws no cursor of the guest's
++//! into its picture meanwhile ([`Window::set_shown_elsewhere`]). wParam 0 brings the window back.
++//! `REIMS_VGPU_ICON`, an .ico file, is the window's icon in the taskbar.
+ 
+ use std::ffi::c_void;
+ use std::os::windows::ffi::OsStrExt;
+ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
++use std::sync::{Arc, Mutex, Weak};
+ 
+ use sdl3_sys::everything::SDL_Window;
+ use windows_sys::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, WPARAM};
+@@ -25,6 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
+ };
+ use windows_sys::core::{BOOL, PCWSTR, w};
+ 
++use crate::handle::Window;
++
+ #[link(name = "user32")]
+ unsafe extern "system" {
+     fn ShutdownBlockReasonCreate(hwnd: HWND, reason: PCWSTR) -> BOOL;
+@@ -47,17 +51,34 @@ const REASON: PCWSTR = w!("macOS is running. Shut it down first, or it loses wha
+ /// SDL's window procedure, the same for each of its windows, which [`window_proc`] calls.
+ static SDL_PROC: AtomicIsize = AtomicIsize::new(0);
+ 
+-/// Has SDL's window `window` hold Windows' shutdown while it is open (the module doc).
++/// Each window held, by its handle: vMac-M's message tells the window of the handle it came to
++/// ([`window_proc`]). A window that ended is dropped as the next one is held.
++static HELD: Mutex<Vec<(isize, Weak<Window>)>> = Mutex::new(Vec::new());
++
++/// The window of handle `hwnd`, while it lives.
++fn held(hwnd: HWND) -> Option<Arc<Window>> {
++    let held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    held.iter()
++        .find(|(handle, _)| *handle == hwnd as isize)
++        .and_then(|(_, window)| window.upgrade())
++}
++
++/// Has SDL's window `window`, `of`'s, hold Windows' shutdown while it is open (the module doc).
+ ///
+ /// # Safety
+ ///
+ /// On the UI thread, which made `window`, a window SDL has open.
+-pub(super) unsafe fn hold(window: *mut SDL_Window) {
++pub(super) unsafe fn hold(window: *mut SDL_Window, of: &Arc<Window>) {
+     // SAFETY: as this function's.
+     let hwnd = unsafe { super::super::windows::handle_of(window) };
+     if hwnd.is_null() {
+         return;
+     }
++    {
++        let mut held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++        held.retain(|(handle, window)| *handle != hwnd as isize && window.strong_count() > 0);
++        held.push((hwnd as isize, Arc::downgrade(of)));
++    }
+     let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = window_proc;
+     // SAFETY: the window's handle, on the thread that made it and takes its messages, so none comes
+     // between; the procedure passes every message on to the one it replaces.
+@@ -131,6 +152,9 @@ unsafe extern "system" fn window_proc(
+                 size_of::<BOOL>() as u32,
+             )
+         };
++        if let Some(window) = held(hwnd) {
++            window.set_shown_elsewhere(wparam != 0 && result >= 0);
++        }
+         return LRESULT::from(result >= 0);
+     }
+     // SAFETY: SDL's procedure, which [`hold`] read before it set this one, or none, which is an

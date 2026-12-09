@@ -124,6 +124,27 @@ namespace VMacM
 )
 ";
 
+        /// <summary>
+        /// load DOMAIN LABEL PLIST: has launchd take a service anew, from its new files. launchd lets go
+        /// of a service it boots out a moment after it said so, and refuses the service meanwhile
+        /// ("Bootstrap failed: 5: Input/output error"), so this waits until the service is gone and asks
+        /// again where launchd still refuses. A service launchd does not take now loads at the next start
+        /// of macOS, or sign-in: the installation goes on.
+        /// </summary>
+        const string Load = @"load() {
+  launchctl bootout ""$1/$2"" 2>/dev/null || true
+  i=0
+  while launchctl print ""$1/$2"" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  i=0
+  until launchctl bootstrap ""$1"" ""$3"" 2>/dev/null; do
+    launchctl print ""$1/$2"" >/dev/null 2>&1 && return 0
+    i=$((i + 1))
+    [ $i -lt 20 ] || { echo ""launchd does not take $2 now: it loads at the next start"" >&2; return 0; }
+    sleep 0.25
+  done
+}
+";
+
         /// <summary>Puts the tools into macOS, or their newer version, and starts them.</summary>
         public static void Install(QgaClient qga, Action<string> status = null)
         {
@@ -170,17 +191,15 @@ namespace VMacM
             script.Append("rm -f \"$d/vmac-agent\" \"$d/vmac-agent.new\" \"$d/vmac-shares\" \"$d/mount-shares.sh\"\n");
             script.Append($"chown -R root:wheel \"$d\" {AgentPlist} {SharesPlist} {DockerPlist}\n");
             script.Append($"chmod 644 {AgentPlist} {SharesPlist} {DockerPlist}\n");
-            script.Append("launchctl bootout system/com.vmac-m.shares 2>/dev/null || true\n");
-            script.Append($"launchctl bootstrap system {SharesPlist} || launchctl kickstart -k system/com.vmac-m.shares\n");
-            script.Append("launchctl bootout system/com.vmac-m.docker 2>/dev/null || true\n");
-            script.Append($"launchctl bootstrap system {DockerPlist} || true\n");
+            script.Append(Load);
+            script.Append($"load system com.vmac-m.shares {SharesPlist}\n");
+            script.Append($"load system com.vmac-m.docker {DockerPlist}\n");
             // The person at the screen gets the agent now; everyone else as they sign in. At the
             // login window and in macOS's setup the screen is a system account's, whose session
             // takes no agents: the agent starts there once a person signs in.
             script.Append("u=$(stat -f %u /dev/console)\n");
             script.Append("if [ \"$u\" -ge 501 ] 2>/dev/null; then\n");
-            script.Append("  launchctl bootout gui/$u/com.vmac-m.agent 2>/dev/null || true\n");
-            script.Append($"  launchctl bootstrap gui/$u {AgentPlist} 2>/dev/null || launchctl kickstart -k gui/$u/com.vmac-m.agent 2>/dev/null || true\n");
+            script.Append($"  load gui/$u com.vmac-m.agent {AgentPlist}\n");
             script.Append("fi\n");
             script.Append($"echo {QgaClient.ShellQuote(version)} > \"$d/version\"\n");
             qga.MustShell(script.ToString(), "Starting vMac-M's tools");

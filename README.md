@@ -78,8 +78,9 @@ vMac-M runs in the notification area of the taskbar. Click its icon for the **Co
 | Press the Command key | Press the Windows key |
 | Copy and paste | As usual: what one copies, the other pastes |
 | Open a folder of Windows in macOS | Share it in the VM's settings, then find it in Finder under its name |
-| Connect your iPhone | Double-click `iPhone.cmd` |
+| Connect your iPhone or iPad | **USB devices** in the VM's menu of the Control Center, or `vmacmctl usb-connect macos iPhone` |
 | Change memory, processors, displays | The VM's **Settings**, or `vmacmctl set macos --memsize 24576` |
+| Smoother or calmer motion | **Settings > Hardware > Pictures a second**: 60 by default, also on a faster screen |
 
 macOS follows the size of its window. When you close the window, it asks whether to turn macOS off. That's like pulling the plug, so shut macOS down first.
 
@@ -87,7 +88,7 @@ At each start, macOS waits at its login window until you sign in; vMac-M's agent
 
 ## Coherence: macOS apps on the Windows desktop
 
-In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, Messages and the others sit next to your Windows programs, each with its own button on the taskbar and its own icon. macOS's menu bar shows at the top of the screen while one of its windows is in front.
+In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, Messages and the others sit next to your Windows programs, each with its own button on the taskbar and its own icon, and with the rounded corners it has in macOS. macOS's menu bar shows at the top of the screen while one of its windows is in front.
 
 | To do this | Do that |
 |---|---|
@@ -95,6 +96,7 @@ In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, 
 | Start a VM in Coherence | The VM's **Settings > General > Starts: In Coherence**, or `vmacmctl start macos --view coherence` |
 | Pin a macOS app to the taskbar | Right-click its button and choose **Pin to taskbar**. The pinned button opens the app, and starts the VM first where it is off. |
 | Close a window | Its own close button, or **Close window** on its taskbar button |
+| Keep macOS's menu bar on screen | **Settings > Always show Finder's menu bar in Coherence** in the Control Center, or `vmacmsrvctl set --coherence-menu-bar always`. With no macOS window open, Finder's menus, the Apple menu and Spotlight stay in reach, and Windows keeps its own windows below the bar. |
 | Leave Coherence | **Window** in the Control Center, or `vmacmctl window macos` |
 
 The Windows key works as Command in macOS while one of its windows is in front. **Alt+Tab** and **Ctrl+Esc** stay with Windows, as do the volume keys.
@@ -134,9 +136,11 @@ The mouse wheel and the touchpad scroll as in Windows: vMac-M turns macOS's **Na
 
 **USB devices.** A running macOS can have a USB device of your PC: a USB drive, a camera, a game controller, a disc drive, a board such as the Raspberry Pi Pico. Choose **USB devices** in the VM's menu of the Control Center, or `vmacmctl usb-connect macos DEVICE`. A checked device goes to macOS at each start, and as you plug it in while the VM runs. Windows can't use a device while macOS has it, and gets it back as you disconnect it or the VM stops. vMac-M passes the devices on through [usbipd-win](https://github.com/dorssel/usbipd-win), which it installs at the first use, with your approval.
 
-<p align="center"><img src="docs/images/usb-devices.png" width="640" alt="The USB devices of a VM: the Raspberry Pi Pico goes to macOS at each start; the iPhone goes through iPhone.cmd"></p>
+<p align="center"><img src="docs/images/usb-devices.png" width="640" alt="The USB devices of a VM: macOS has an iPhone; a second one, unplugged, is kept for it"></p>
 
-A USB drive that Windows has a drive letter of goes to macOS once Windows lets go of its volumes; while programs of Windows have files open on it, vMac-M says so and waits for you to close them. The mouse and keyboard you use on Windows stay Windows'. The iPhone connects through `iPhone.cmd` ([Xcode and your iPhone](#xcode-and-your-iphone)).
+A USB drive that Windows has a drive letter of goes to macOS once Windows lets go of its volumes; while programs of Windows have files open on it, vMac-M says so and waits for you to close them. The mouse and keyboard you use on Windows stay Windows'.
+
+An iPhone or iPad connects the same way, several at once too ([Xcode and your iPhone](#xcode-and-your-iphone)). It gets drivers of its own for macOS the first time, which Windows asks administrator rights for, and keeps them until you give it back: Windows' apps, such as Apple Devices and iTunes, see it again after **Give back to Windows** in the same window, or `vmacmctl usb-unshare iPhone`.
 
 **Drives.** A drive of your PC can be macOS's own internal disk while the VM runs: an SSD formatted for a Mac (APFS), or any other drive. Check it in the VM's **Settings > Devices**. At each start of the VM, Windows asks for administrator rights, takes the drive offline and gives it to macOS; when the VM stops, the drive is Windows' again. The drive Windows starts from, and the drive with vMac-M's VMs, stay Windows'. While programs of Windows have files open on the drive, the VM doesn't start, and says so.
 
@@ -181,13 +185,13 @@ vmacmctl stop macos
 | Microphone | Not tested with an app | macOS finds the microphone that Windows uses. |
 | Camera | Yes, by USB | A USB camera goes to macOS as a USB device. A 4K webcam delivered 1080p at about 30 frames a second. |
 | Internet | Yes | macOS uses the connection of your PC and shows it as Ethernet. |
-| Wi-Fi, Bluetooth, AirDrop, AirPlay, Handoff | No | macOS has no Wi-Fi card and no Bluetooth. It doesn't need them for the internet. |
+| Wi-Fi, Bluetooth, AirDrop, AirPlay, Handoff | No | macOS for Apple silicon has drivers for Apple's own Wi-Fi and Bluetooth chips only. A PC's Wi-Fi card can't go into a VM, and its Bluetooth adapter, given to macOS as a USB device, shows up there and stays unused: macOS keeps a Bluetooth of its own that is switched off. It needs neither for the internet: it uses the connection Windows has. |
 | Clipboard with Windows | Yes | |
 | Shared folders | Yes | |
 | Drives of the PC | Yes | APFS too |
 | Smart cards and security keys | Yes | |
 | SSH from Windows to macOS | Yes | |
-| iPhone by USB | Yes | Xcode installs apps on it and runs them. |
+| iPhone and iPad by USB | Yes | As USB devices of the VM, several at once. Xcode installs apps on them and runs them; its debugger attaches, Instruments records, and Device Hub shows their screen and takes screenshots. |
 | Other USB devices | Yes | Through usbipd-win: USB drives, cameras, game controllers, disc drives, boards such as the Raspberry Pi Pico |
 | Xcode 27, Swift, Homebrew | Yes | |
 | iOS and watchOS Simulator | Yes, slowly | The first start of a simulated iPhone takes about 8 minutes, later ones 3. A real iPhone is the better choice. |
@@ -211,16 +215,17 @@ sh signing.sh
 
 It guides you through Apple's developer website, puts the certificate and the profile where Xcode finds them, and says what to set in Xcode. Run it again when they expire after a year.
 
-To connect your iPhone:
+To connect your iPhone or iPad:
 
 1. Start macOS.
-2. Close the app Apple Devices if it is open.
-3. Plug in the iPhone and unlock it.
-4. Double-click `iPhone.cmd` and approve the Windows prompt. The first time, it downloads 125 MB of tools.
+2. Plug in the iPhone and unlock it.
+3. Choose **USB devices** in the VM's menu of the Control Center, select the iPhone and choose **Connect**. Or run `vmacmctl usb-connect macos iPhone`.
+4. Approve the Windows prompt. It comes once for each iPhone: vMac-M puts a driver on that iPhone alone, which it downloads before the first one (1 MB).
+5. On the iPhone, choose **Trust** the first time.
 
-Keep its window open while you work. **Ctrl+C** gives the iPhone back to Windows. Start `iPhone.cmd` again after you unplugged or restarted the iPhone.
+Check the iPhone in the list, and macOS takes it at each start and as you plug it in. Several iPhones and iPads connect at the same time. macOS switches an iPhone to the mode its developer tools need by itself; the iPhone leaves for a second and is back.
 
-Windows needs Apple's driver for the iPhone. The app [Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k) from the Microsoft Store brings it.
+While an iPhone is set up for macOS, Windows' apps don't see it, also while no VM runs. **Give back to Windows** in the same window, or `vmacmctl usb-unshare iPhone`, gives it back to them.
 
 ## Visual Studio
 
@@ -267,7 +272,7 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 | `0004-vector-arithmetic` | The vector unit of your PC computes what macOS computes with vectors. | Multiply and add four numbers | 16 to 61 ns | 3.2 ns |
 | `0005-virtual-mac` | The processor offers what an M1 has, with memory pages of 16 KB. macOS no longer hangs at the start with sound devices. | Start macOS | 161 s | 44 s |
 | `0006-mouse` | macOS gets the next movement of the mouse once it followed the one before. Fast mice used to leave the pointer seconds behind. | Longest stop of the pointer while websites load | Seconds | 0.06 s |
-| `0007-windows` | Each processor of macOS has a core of its own, the fast cores first. Windows no longer slows QEMU down to save power. Sound starts without a pause, and the microphone can change while macOS runs. | Delay of a timer | Up to 2 ms | None |
+| `0007-windows` | Each processor of macOS has a core of its own, the fast cores first. Windows no longer slows QEMU down to save power. Sound starts without a pause, and the microphone can change while macOS runs. | How late a short sleep ends | Up to 2 ms | 0.4 ms |
 | `0008-disk-images` | What macOS deletes gives its room back to Windows. Disk images copy and convert without their empty parts. A VM's disk can read through a shared one, as a linked clone's does. | Room a deleted 2 GB file takes on Windows | 2,055 MB | 9 MB |
 | `0009-shared-folders` | Folders of Windows in macOS, through virtio-fs, which macOS supports itself: owners, permissions, links, extended attributes, and files mapped to memory. | Read a large file | | 55 MB/s |
 | `0010-disks-and-smart-cards` | macOS 27 sees disks given to it as internal ones. The card of a reader of the PC goes into macOS's smart card reader. | | | |
@@ -294,6 +299,9 @@ The changes are in `patches\reims`.
 | `0007-shared-pool` | On Windows, macOS's processes kept their graphics data in a fixed region of the graphics card, and the graphics driver kept copies of the window surfaces it could not hand to the card, which the emulated processor made. | They take their data from the graphics card's shared pool, as on Linux and on a Mac, and the card keeps every surface itself: pictures reach the GPU almost eight times as fast, 2,400 MB/s instead of 315. |
 | `0008-refill-after-copy` | When macOS gave a window's memory to the graphics card again, the card could take the window's pixels from before the GPU's last drawing reached that memory, and show them. | It takes them once the GPU's drawing is there. |
 | `0009-tile-landing` | A picture that macOS decodes as a grid of tiles, such as a HEIC photo, showed its first tile in the top left corner and green everywhere else, as in the preview of System Settings' Appearance pane: Reims read the keys of each tile's place under other names than macOS sends. | Each tile lands where macOS asks. |
+| `0010-no-cursor-in-coherence` | In Coherence, a second pointer followed Windows' pointer over a macOS window with a delay, and stayed in the window once the pointer had left it: the VM's hidden window drew macOS's pointer into its picture. | The hidden window draws no pointer. Windows' pointer is the only one. |
+| `0011-display-rate-limit` | macOS's display ran as fast as the PC's screen. macOS draws a picture for each refresh while anything moves: on a 240 Hz screen that kept one of its processors busy all the time and still gave 75 pictures a second, so the pointer and windows moved unevenly. | The display runs at 60 pictures a second, or at what a VM's **Pictures a second** says: the screen's rate divided by a whole number, so each picture shows equally long. |
+| `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. With Xcode's Shader Validation turned on, shaders read zeros from every buffer, and nothing said why. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. Shader Validation needs shaders that Apple's compiler prepares, and the PC's graphics card compiles them here: an app that runs with it gets an error that says to turn it off. |
 
 ### Ambrosia, the firmware that starts macOS
 
@@ -336,7 +344,9 @@ The changes are in `patches\ambrosia`. vMac-M builds Ambrosia from its source co
 | `vmacmctl` is not found | Open a new terminal. `Install.cmd` puts it on the PATH of new ones. |
 | Tab doesn't complete `vmacmctl` in Windows PowerShell | Windows PowerShell runs no scripts until you allow them: `Set-ExecutionPolicy RemoteSigned CurrentUser`. PowerShell 7 completes it as it is. |
 | macOS stands still and the drive is full | Free some space, then run `vmacmctl resume macos`. |
-| The iPhone doesn't show up in Xcode | Unplug it, plug it in again, unlock it and start `iPhone.cmd` again. |
+| The iPhone doesn't show up in Xcode | Unlock it, and look for it in the VM's **USB devices**: it shows **macOS in this VM** while macOS has it. Where it shows **Windows**, connect it. Where Windows has it without its drivers for macOS after an update of Windows or iOS, connecting it sets it up again. |
+| The first debug session with an iPhone takes minutes to start | The debugger needs the symbols of the iPhone's system. Xcode copies them once for each version of iOS, and says so in its Devices window; let that finish. A debugger without the copy reads every system library from the iPhone as it attaches, which took 6.5 minutes here. |
+| An app that Xcode runs draws nothing, and its error starts with "Shader validation is on" | Turn off **Shader Validation** in Xcode: **Product > Scheme > Edit Scheme > Run > Diagnostics**. It needs shaders that Apple's compiler prepares for a Mac's graphics chip, and your PC's graphics card compiles them here. **API Validation** in the same place works. |
 | You want to report a problem | `.\vMac report` packs the logs into a ZIP file in your Downloads folder. |
 
 ## A newer macOS, or removing it
@@ -358,7 +368,6 @@ To remove vMac-M: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl ser
 |---|---|
 | `Install.cmd` | Installs vMac-M and macOS, and updates them |
 | `vMac.cmd` | Starts macOS, as in earlier versions. `vMac help` lists what else it does. |
-| `iPhone.cmd` | Connects your iPhone |
 | `dist` | The finished programs: `programs.zip` (QEMU, Reims, Ambrosia) and `tools.zip` (vMac-M's programs for Windows, its extension of Visual Studio and its tools for macOS) |
 | [`docs\GUIDE.md`](docs/GUIDE.md) | Each feature in detail |
 | [`docs\CLI.md`](docs/CLI.md) | The commands of `vmacmctl` and `vmacmsrvctl` |
@@ -368,7 +377,7 @@ To remove vMac-M: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl ser
 | `patches` | The changes to QEMU, Reims and Ambrosia |
 | `tools` | The source code of vMac-M's programs for Windows: the Control Center, `vmacmctl`, `vmacmsrvctl`, the service, the extension of Visual Studio and its MSBuild files |
 | `guest` | The source code of vMac-M's tools for macOS |
-| `scripts`, `iphone` | What the files above run |
+| `scripts` | What the files above run |
 | `macos` | Scripts that run in macOS |
 | `data` | macOS itself, once you installed it |
 

@@ -79,6 +79,7 @@ namespace VMacM.Vmacmctl
                 .Opt("memsize", ValueKind.Number, "memory in MB", valueName: "MB")
                 .Opt("displays", ValueKind.Number, "displays, 1 to 4, each in a window", valueName: "N")
                 .Opt("resolution", ValueKind.Text, "the size each window opens at, such as 1920x1080", valueName: "WxH")
+                .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
                 .Opt("autostart", help: "start with Windows: at sign-in (user-logon), as Windows starts (start-host), or not", choices: new[] { "off", "user-logon", "start-host" })
@@ -292,6 +293,7 @@ namespace VMacM.Vmacmctl
                 ["memoryMB"] = vm.MemoryMiB,
                 ["displays"] = vm.Displays,
                 ["resolution"] = vm.Resolution ?? "",
+                ["displayRefresh"] = s.DisplayRefresh,
                 ["disk"] = vm.DiskFile,
                 ["diskFormat"] = vm.DiskIsQcow2 ? "qcow2" : "raw",
                 ["diskBytesOnWindows"] = DiskBytes(vm),
@@ -333,7 +335,8 @@ namespace VMacM.Vmacmctl
                 Line("Created", s.Created.Replace('T', ' ') + (string.IsNullOrEmpty(s.CreatedFrom) ? "" : ", from " + s.CreatedFrom));
             Line("Processors", vm.Cpus);
             Line("Memory", vm.MemoryMiB + " MB");
-            Line("Displays", vm.Displays + (string.IsNullOrEmpty(vm.Resolution) ? "" : ", " + vm.Resolution));
+            Line("Displays", vm.Displays + (string.IsNullOrEmpty(vm.Resolution) ? "" : ", " + vm.Resolution) +
+                (s.DisplayRefresh > 0 ? $", {s.DisplayRefresh} Hz at most" : ", as fast as the PC's screen"));
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
             Line("Startup view", s.StartupView);
@@ -347,7 +350,10 @@ namespace VMacM.Vmacmctl
                 Console.WriteLine($"  {f.Name} = {f.Path} ({(f.ReadOnly ? "read only" : "read and write")})");
             Line("Smart card readers", s.SmartCardReaders.Count == 0 ? "none" : string.Join(", ", s.SmartCardReaders) + (s.SmartCardExclusive ? " (macOS's alone)" : ""));
             Line("Physical drives", s.PhysicalDisks.Count == 0 ? "none" : string.Join(", ", s.PhysicalDisks.Select(d => $"{d.Name} ({Output.Bytes(d.Size)})")));
-            Line("USB devices", s.UsbDevices.Count == 0 ? "none at its start" : string.Join(", ", s.UsbDevices.Select(d => $"{d.Name} ({d.VidPid})")) + " at each start");
+            // Devices of one name, as two iPhones, show the ends of their IDs, which name them in --usb-del and usb-disconnect --forget.
+            List<string> usbNames = Usb.UsbDevices.NamesAtStart(s.UsbDevices);
+            Line("USB devices", s.UsbDevices.Count == 0 ? "none at its start" :
+                string.Join(", ", s.UsbDevices.Select((d, n) => $"{usbNames[n]} ({d.VidPid})")) + " at each start");
             if (!vm.IsTemplate && vm.IsRunning)
                 foreach (var c in Usb.UsbDevices.Connections(vm))
                     Console.WriteLine($"  has {c.Name} ({c.VidPid}) since {c.Since.Replace('T', ' ')}");
@@ -522,6 +528,20 @@ namespace VMacM.Vmacmctl
                 reims.AddRange(new[] { "--resolution", r });
                 hardware = true;
             }
+            if (a.Has("display-refresh"))
+            {
+                string r = a.Get("display-refresh").Trim();
+                if (r.Equals("screen", StringComparison.OrdinalIgnoreCase))
+                    s.DisplayRefresh = 0;
+                else if (int.TryParse(r, NumberStyles.None, CultureInfo.InvariantCulture, out int hz) && hz >= 24 && hz <= 480)
+                    s.DisplayRefresh = hz;
+                else
+                    throw new UsageException("--display-refresh takes a number from 24 to 480, such as 60, or screen.");
+                hardware = true;
+                if (s.DisplayRefresh == 0 || s.DisplayRefresh > 75)
+                    notes.Add("macOS draws a picture for each refresh while anything on its screen moves: more than 60 a second take its " +
+                              "emulated processor longer than there is time, and windows follow the mouse later. 60 suits most PCs.");
+            }
             if (a.Has("ssh-port"))
             {
                 int port = a.Int("ssh-port", 0, 0, 65535);
@@ -643,7 +663,7 @@ namespace VMacM.Vmacmctl
                 if (d.Refusal != null)
                     throw new VMacException($"No VM can have {d.Name}: {d.Refusal}.");
                 if (!s.UsbDevices.Any(e => string.Equals(e.InstanceId, d.InstanceId, StringComparison.OrdinalIgnoreCase)))
-                    s.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.Name });
+                    s.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.BareName ?? d.Name });
                 Usb.UsbDevices.Share(d, t => Console.WriteLine(t + "..."));
                 notes.Add($"{vm.DisplayName} takes {d.Name} at each start, and as it is plugged in while the VM runs. Windows can't use it meanwhile.");
                 if (d.Warning != null)
@@ -652,10 +672,13 @@ namespace VMacM.Vmacmctl
             if (a.Has("usb-del"))
             {
                 string key = a.Get("usb-del");
-                if (s.UsbDevices.RemoveAll(e => string.Equals(e.InstanceId, key, StringComparison.OrdinalIgnoreCase) ||
-                                                string.Equals(e.VidPid, key, StringComparison.OrdinalIgnoreCase) ||
-                                                (e.Name ?? "").IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0) == 0)
-                    throw new VMacException($"{vm.DisplayName} takes no USB device {key} at its start.");
+                // One device of the VM's list, named as usb-list names it where this PC still knows it: where the
+                // name fits several, as with two iPhones, the error says how to name each.
+                List<Usb.UsbDevice> atStart = Usb.UsbDevices.AtStart(s.UsbDevices, Usb.UsbDevices.ListOrNone());
+                Usb.UsbDevice named = Usb.UsbDevices.TryFind(atStart, key, $"USB devices that {vm.DisplayName} takes at its start")
+                    ?? throw new VMacException($"{vm.DisplayName} takes no USB device {key} at its start.");
+                s.UsbDevices.RemoveAt(atStart.IndexOf(named));
+                notes.Add($"{vm.DisplayName} no longer takes {named.Name} at its start.");
             }
 
             // physical drives
@@ -841,6 +864,8 @@ namespace VMacM.Vmacmctl
                 o.Write(r.Output, 0, r.Output.Length);
             using (Stream e = Console.OpenStandardError())
                 e.Write(r.Errors, 0, r.Errors.Length);
+            if (r.Cut)
+                Console.Error.WriteLine("The command printed more than 1 GB: what came after that is left out. Have it write a file instead.");
             if (r.TimedOut)
             {
                 Console.Error.WriteLine($"The command ran longer than {timeout} seconds and was stopped.");

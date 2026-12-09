@@ -28,13 +28,19 @@ if [ -f "$agent" ] && [ "$user" -ge 501 ] 2>/dev/null; then
   fi
 fi
 
-# The setup of macOS's first account turns the download of updates on again, which the installation had turned off:
-# macOS can't install them in the VM. Once that setup has ended, with someone signed in, they go off again, once.
+# The setup of each account of macOS turns the download of updates on again, which the installation had turned
+# off: macOS can't install them in the VM. Once an account's setup has ended, with it signed in, they go off again,
+# once for that account: the file lists the accounts this was done for, so a choice made later in System Settings stays.
 done="/Library/Application Support/vMac-M/updates-off"
-if [ ! -e "$done" ] && [ -e /var/db/.AppleSetupDone ] && [ "$user" -ge 501 ] 2>/dev/null &&
-  ! pgrep -x 'Setup Assistant' >/dev/null 2>&1; then
-  defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false &&
-    defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false &&
-    touch "$done" && echo "turned the download of macOS updates off"
+if [ -e /var/db/.AppleSetupDone ] && [ "$user" -ge 501 ] 2>/dev/null &&
+  ! grep -qx "$user" "$done" 2>/dev/null && ! pgrep -x 'Setup Assistant' >/dev/null 2>&1; then
+  # An empty file is the mark of vMac-M's tools before these, which turned them off for the first account alone.
+  if [ -e "$done" ] && [ ! -s "$done" ] && [ "$user" -eq 501 ]; then
+    echo "$user" >>"$done"
+  else
+    defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false &&
+      defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false &&
+      echo "$user" >>"$done" && echo "turned the download of macOS updates off after the setup of user $user"
+  fi
 fi
 exit 0

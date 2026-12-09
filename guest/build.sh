@@ -49,7 +49,7 @@ stub "$SDK/usr/lib/libSystem.tbd" /usr/lib/libSystem.B.dylib \
   _pipe _dup2 _chmod _chdir _stat _fork _setsid _execve _execvp __exit _kill _killpg _geteuid \
   _setuid _setgid _initgroups _getpwuid _getpwnam _socket _setsockopt _bind _listen _accept _connect \
   _shutdown _arc4random_buf _confstr _setenv _strerror _strtol _sleep _localtime_r _strftime \
-  _clock_gettime _dlopen _dlsym
+  _clock_gettime _dlopen _dlsym _sysctlbyname
 stub "$SDK/usr/lib/libobjc.tbd" /usr/lib/libobjc.A.dylib \
   _objc_msgSend _objc_getClass _objc_retain _objc_release _objc_autorelease \
   _objc_autoreleasePoolPush _objc_autoreleasePoolPop _objc_retainAutoreleasedReturnValue \
@@ -67,7 +67,8 @@ framework CoreGraphics A \
   _CGWindowListCopyWindowInfo _CGRectMakeWithDictionaryRepresentation _CGMainDisplayID \
   _CGDisplayBounds _CGDisplayCopyDisplayMode _CGDisplayModeGetPixelWidth \
   _CGDisplayModeGetPixelHeight _CGDisplayModeRelease _CGSessionCopyCurrentDictionary \
-  _CGPreflightScreenCaptureAccess _CGRequestScreenCaptureAccess _CGImageGetWidth _CGImageGetHeight
+  _CGPreflightScreenCaptureAccess _CGRequestScreenCaptureAccess _CGImageGetWidth _CGImageGetHeight \
+  _CGEventSourceSecondsSinceLastEventType
 framework ApplicationServices A \
   _AXUIElementCreateApplication _AXUIElementCopyElementAtPosition \
   _AXUIElementCopyAttributeValue _AXUIElementSetAttributeValue \

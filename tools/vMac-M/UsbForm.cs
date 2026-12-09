@@ -26,6 +26,7 @@ namespace VMacM.App
         readonly Label note = new Label { Dock = DockStyle.Top, AutoSize = false, Height = 54, Padding = new Padding(8, 8, 8, 4) };
         readonly Button connect = new Button { Text = "Connect", AutoSize = true };
         readonly Button disconnect = new Button { Text = "Disconnect", AutoSize = true };
+        readonly Button giveBack = new Button { Text = "Give back to Windows", AutoSize = true };
         readonly Button refresh = new Button { Text = "Refresh", AutoSize = true };
         readonly Button install = new Button { Text = "Install usbipd-win", AutoSize = true };
         readonly Button close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
@@ -38,21 +39,35 @@ namespace VMacM.App
             Text = "USB devices of " + vm.DisplayName;
             ClientSize = new Size(760, 420);
             list.Columns.Add("At start", LogicalToDeviceUnits(70));
-            list.Columns.Add("Device", LogicalToDeviceUnits(300));
-            list.Columns.Add("VID:PID", LogicalToDeviceUnits(90));
+            // Wide enough for Windows' name of an iPhone that is not plugged in, with the ID that tells two of them apart
+            list.Columns.Add("Device", LogicalToDeviceUnits(314));
+            list.Columns.Add("VID:PID", LogicalToDeviceUnits(76));
             list.Columns.Add("Where", LogicalToDeviceUnits(270));
             list.ItemChecked += (s, e) => { if (!filling) AppHost.Guard(() => SetAtStart(e.Item)); };
             list.SelectedIndexChanged += (s, e) => UpdateButtons();
             list.DoubleClick += (s, e) => AppHost.Guard(Connect);
             connect.Click += (s, e) => AppHost.Guard(Connect);
             disconnect.Click += (s, e) => AppHost.Guard(Disconnect);
+            giveBack.Click += (s, e) => AppHost.Guard(GiveBack);
             refresh.Click += (s, e) => Fill();
             install.Click += (s, e) => AppHost.Guard(Install);
             Controls.Add(list);
             Controls.Add(note);
-            Controls.Add(Buttons(close, refresh, disconnect, connect, install));
+            Controls.Add(Buttons(close, refresh, giveBack, disconnect, connect, install));
             CancelButton = close;
+            note.TextChanged += (s, e) => FitNote();
+            note.Resize += (s, e) => FitNote();
             Shown += (s, e) => Fill();
+        }
+
+        /// <summary>The note takes the height its words need at the window's width: with an iPhone in the list it runs longer.</summary>
+        void FitNote()
+        {
+            int width = note.ClientSize.Width - note.Padding.Horizontal;
+            if (width <= 0)
+                return;
+            Size words = TextRenderer.MeasureText(note.Text, note.Font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak);
+            note.Height = words.Height + note.Padding.Vertical + 2;
         }
 
         Vm Current
@@ -75,6 +90,9 @@ namespace VMacM.App
             bool running = vm.IsRunning;
             connect.Enabled = have && running && d != null && d.Refusal == null && d.Vm == null && d.Client == null && d.Present;
             disconnect.Enabled = have && d != null && d.Vm == vm.Name;
+            // An iPhone or iPad that is shared is kept from Windows' apps, with no VM too.
+            giveBack.Visible = have && devices.Any(x => x.AppleMobile && x.Shared);
+            giveBack.Enabled = have && d != null && d.AppleMobile && d.Shared && d.Vm == null && d.Client == null;
             refresh.Enabled = have;
         }
 
@@ -90,8 +108,7 @@ namespace VMacM.App
                 UpdateButtons();
                 return;
             }
-            note.Text = "macOS has a device while the VM runs, and Windows can't use it meanwhile. Windows gets it back as you disconnect it " +
-                        "or the VM stops. Checked devices go to macOS at each start, and as you plug them in while the VM runs.";
+            note.Text = UsbNote;
             refresh.Enabled = false;
             var t = new Thread(() =>
             {
@@ -122,9 +139,17 @@ namespace VMacM.App
             t.Start();
         }
 
+        const string UsbNote = "macOS has a device while the VM runs, and Windows can't use it meanwhile. Windows gets it back as you disconnect it " +
+                            "or the VM stops. Checked devices go to macOS at each start, and as you plug them in while the VM runs.";
+
+        /// <summary>An iPhone or iPad has drivers of its own while it is shared: Windows' apps have it again only once it is given back.</summary>
+        const string AppleNote = " An iPhone or iPad that a VM takes at its start stays kept for macOS between starts: " +
+                                 "Apple Devices and iTunes on Windows see it again once you give it back to Windows.";
+
         new void Show()
         {
             filling = true;
+            note.Text = UsbNote + (devices.Any(x => x.AppleMobile && x.Present) ? AppleNote : "");
             string selected = Selected?.InstanceId;
             list.BeginUpdate();
             list.Items.Clear();
@@ -134,7 +159,8 @@ namespace VMacM.App
                 string where = d.Refusal != null ? "Windows; no VM can have it: " + d.Refusal :
                     d.Vm == vm.Name ? "macOS in this VM" :
                     d.Vm != null ? "the VM " + d.Vm :
-                    d.Client != null ? "a USB/IP client at " + d.Client : "Windows";
+                    d.Client != null ? "a USB/IP client at " + d.Client :
+                    d.AppleMobile && d.Shared ? "kept for macOS; not Windows' until given back" : "Windows";
                 var item = new ListViewItem(new[] { "", d.Name, d.VidPid, where })
                 {
                     Tag = d,
@@ -175,7 +201,7 @@ namespace VMacM.App
                     filling = false;
                     return;
                 }
-                current.Settings.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.Name });
+                current.Settings.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.BareName ?? d.Name });
                 current.Save();
                 // Shared now, so that the start needs no administrator rights; connected now where the VM runs.
                 ProgressForm.Run(this, "USB devices", (p, c) =>
@@ -207,7 +233,18 @@ namespace VMacM.App
             UsbDevice d = Selected;
             if (d == null || d.Vm != vm.Name)
                 return;
-            ProgressForm.Run(this, "Disconnecting " + d.Name, (p, c) => UsbDevices.Disconnect(vm, d.InstanceId), false, Fill);
+            ProgressForm.Run(this, "Disconnecting " + d.Name, (p, c) => UsbDevices.GiveBack(vm, d.InstanceId, t => p(t, -1)), false, Fill);
+        }
+
+        void GiveBack()
+        {
+            UsbDevice d = Selected;
+            if (d == null || !giveBack.Enabled)
+                return;
+            if (UsbDevices.Listed(d.InstanceId) &&
+                !Actions.Confirm(this, $"A VM takes {d.Name} at each start. Windows' apps get it back now; the VM takes it again once you connect it here."))
+                return;
+            ProgressForm.Run(this, "Giving back " + d.Name, (p, c) => UsbDevices.Unshare(d, t => p(t, -1)), false, Fill);
         }
 
         void Install()

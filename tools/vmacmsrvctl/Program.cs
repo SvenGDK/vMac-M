@@ -54,11 +54,12 @@ namespace VMacM.Vmacmsrvctl
 
             p.Add("info", "[-j]", "Shows vMac-M's state on this PC.", Info).Opt("json", help: "JSON", shortName: "j");
 
-            p.Add("set", "[--backup-folder FOLDER] [--start-with-windows on|off] [--coherence-menu-bar on|off] [--developer-tools on|off]",
+            p.Add("set", "[--backup-folder FOLDER] [--start-with-windows on|off] [--coherence-menu-bar on|off|always] [--developer-tools on|off]",
                     "Changes vMac-M's settings.", Set)
                 .Opt("backup-folder", ValueKind.Folder, "where backups of VMs go (vMac-M Backups in your user folder)", valueName: "FOLDER")
                 .Opt("start-with-windows", ValueKind.OnOff, "the vMac-M app starts as you sign in, and starts the VMs set to user-logon")
-                .Opt("coherence-menu-bar", ValueKind.OnOff, "Coherence shows macOS's menu bar at the top of the screen")
+                .Opt("coherence-menu-bar", help: "Coherence shows macOS's menu bar at the top of the screen: while a window of macOS is in front (on), all the time (always), or never (off)",
+                    choices: new[] { "on", "off", "always" })
                 .Opt("developer-tools", ValueKind.OnOff, "Visual Studio's extension, and Xcode in the VMs for it and vmacmctl's xcode commands");
 
             p.Add("disk-list", "[-j]", "Lists this PC's drives and whether a VM can have each.", DiskList).Opt("json", help: "JSON", shortName: "j");
@@ -114,7 +115,8 @@ namespace VMacM.Vmacmsrvctl
                     ", through which USB devices of this PC reach macOS. Windows asks for administrator rights.", UsbSetup);
 
             p.Add("disk-helper", "VM", "", DiskHelper, ValueKind.Vm).Hidden = true;
-            p.Add("usb-helper", "install MSI | share BUSID | unshare BUSID", "", UsbHelper, ValueKind.Text, ValueKind.Text).Hidden = true;
+            p.Add("usb-helper", "install MSI | share BUSID | share-apple BUSID | replug BUSID | unshare BUSID | unshare-apple BUSID | cleanup", "",
+                UsbHelper, ValueKind.Text, ValueKind.Text).Hidden = true;
             return p;
         }
 
@@ -226,10 +228,11 @@ namespace VMacM.Vmacmsrvctl
                 Backups.EnsureLibrary(folder);
                 Console.WriteLine($"Backups go to {folder}. The ones in the folder before stay there.");
             }
-            if (a.Switch("coherence-menu-bar") is bool bar)
+            if (a.Get("coherence-menu-bar") is string bar)
             {
                 g = Json.Load<GlobalSettings>(Paths.Settings);
-                g.CoherenceMenuBar = bar;
+                g.CoherenceMenuBarAlways = string.Equals(bar, "always", StringComparison.OrdinalIgnoreCase);
+                g.CoherenceMenuBar = g.CoherenceMenuBarAlways || string.Equals(bar, "on", StringComparison.OrdinalIgnoreCase);
                 Json.Save(Paths.Settings, g);
             }
             if (a.Switch("start-with-windows") is bool start)
@@ -518,7 +521,7 @@ namespace VMacM.Vmacmsrvctl
                 Console.WriteLine("vmacmctl and vmacmsrvctl are off the PATH, their Tab completion and the app's shortcut are gone.");
                 return 0;
             }
-            foreach (string note in VMacM.Setup.Install(!a.Has("no-autostart")))
+            foreach (string note in VMacM.Setup.Install(!a.Has("no-autostart"), s => Console.WriteLine(s + "...")))
                 Console.WriteLine(note);
             Console.WriteLine("vmacmctl and vmacmsrvctl are on the PATH of new terminals, with Tab completion.");
             return 0;
@@ -549,22 +552,34 @@ namespace VMacM.Vmacmsrvctl
         static int UsbHelper(Args a)
         {
             string what = a.Arg(0, "install, share or unshare");
-            string value = a.Arg(1, what == "install" ? "MSI" : "BUSID");
+            string value = what == "cleanup" ? null : a.Arg(1, what == "install" ? "MSI" : "BUSID");
             if (!Native.IsElevated())
-                return Elevated(new[] { "usb-helper", what, value });
+                return Elevated(value == null ? new[] { "usb-helper", what } : new[] { "usb-helper", what, value });
             switch (what)
             {
+                case "cleanup":
+                    Usb.OldIphoneTool.Recover();
+                    break;
                 case "install":
                     Usb.UsbDevices.InstallElevated(value);
                     break;
                 case "share":
                     Usb.UsbDevices.ShareElevated(value, true);
                     break;
+                case "share-apple":
+                    Usb.AppleUsb.ShareElevated(value);
+                    break;
+                case "replug":
+                    Usb.UsbDevices.ReplugElevated(value);
+                    break;
                 case "unshare":
                     Usb.UsbDevices.ShareElevated(value, false);
                     break;
+                case "unshare-apple":
+                    Usb.AppleUsb.UnshareElevated(value);
+                    break;
                 default:
-                    throw new UsageException("install, share or unshare.");
+                    throw new UsageException("install, share, share-apple, replug, unshare, unshare-apple or cleanup.");
             }
             return 0;
         }

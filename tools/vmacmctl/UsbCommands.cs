@@ -23,6 +23,9 @@ namespace VMacM.Vmacmctl
                 .Opt("always", help: "the VM also takes it at each start, and as it is plugged in");
             p.Add("usb-disconnect", "VM DEVICE [--forget]", "Gives a USB device back to Windows.", Disconnect, ValueKind.Vm, ValueKind.Usb)
                 .Opt("forget", help: "the VM no longer takes it at its start");
+            p.Add("usb-unshare", "DEVICE", "Ends the sharing of a USB device with vMac-M's VMs: no VM takes it until it is connected again. " +
+                    "An iPhone or iPad is Windows' again only then. A device that is not plugged in goes by its name, or by the end of its ID.",
+                    Unshare, ValueKind.Usb);
             p.Add("usb-bridge", "VM BUSID", "", Bridge, ValueKind.Vm, ValueKind.Text).Hidden = true;
             // Install.cmd's: every device goes back to Windows before the programs it runs from are replaced.
             p.Add("usb-release", "", "", Release).Hidden = true;
@@ -31,7 +34,7 @@ namespace VMacM.Vmacmctl
         static string State(UsbDevice d) =>
             d.Vm != null ? "VM " + d.Vm :
             d.Client != null ? "USB/IP client " + d.Client :
-            d.Shared ? "Windows (shared)" : "Windows";
+            d.Shared ? (d.AppleMobile ? "shared, kept for macOS" : "Windows (shared)") : "Windows";
 
         static string Note(UsbDevice d) =>
             d.Refusal != null ? "no VM can have it: " + d.Refusal :
@@ -69,6 +72,8 @@ namespace VMacM.Vmacmctl
                 devices.Select(d => (IList<string>)new[] { d.BusId ?? "-", d.VidPid, d.Name, State(d), Note(d) }));
             Console.WriteLine();
             Console.WriteLine("vmacmctl usb-connect VM DEVICE gives a running VM a device; --always also at each start.");
+            if (devices.FirstOrDefault(d => d.IdEnd != null) is UsbDevice unplugged)
+                Console.WriteLine($"A device that is not plugged in goes by the ID in its name, as in: vmacmctl usb-unshare {unplugged.IdEnd}");
             return 0;
         }
 
@@ -86,7 +91,8 @@ namespace VMacM.Vmacmctl
                 vm.Reload();
                 if (!vm.Settings.UsbDevices.Any(e => string.Equals(e.InstanceId, d.InstanceId, StringComparison.OrdinalIgnoreCase)))
                 {
-                    vm.Settings.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.Name });
+                    // The name alone: the port that tells it apart today is another one tomorrow.
+                    vm.Settings.UsbDevices.Add(new UsbDeviceEntry { InstanceId = d.InstanceId, VidPid = d.VidPid, Name = d.BareName ?? d.Name });
                     vm.Save();
                 }
                 Console.WriteLine($"{vm.DisplayName} takes {d.Name} at each start, and as it is plugged in while the VM runs.");
@@ -107,30 +113,62 @@ namespace VMacM.Vmacmctl
         {
             Vm vm = Vm.Get(a.Arg(0, "VM"));
             string key = a.Arg(1, "DEVICE");
-            UsbDevices.Connection c = UsbDevices.Connections(vm).FirstOrDefault(x =>
-                string.Equals(x.BusId, key, StringComparison.OrdinalIgnoreCase) || string.Equals(x.InstanceId, key, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(x.VidPid, key, StringComparison.OrdinalIgnoreCase) || (x.Name ?? "").IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0);
-            bool forgot = false;
+            // This PC's devices, where usbipd-win lists them: their ports, and the names that tell those of one name apart.
+            List<UsbDevice> listed = UsbDevices.ListOrNone();
+            // One device: of the ones the VM has now, or for --forget alone, of the ones it takes at its start.
+            UsbDevice d = UsbDevices.TryFind(UsbDevices.Held(vm, listed), key, $"USB devices of {vm.DisplayName}");
+            string forgot = null;
             if (a.Has("forget"))
             {
                 vm.Reload();
-                forgot = vm.Settings.UsbDevices.RemoveAll(e => string.Equals(e.InstanceId, c?.InstanceId ?? key, StringComparison.OrdinalIgnoreCase) ||
-                                                               string.Equals(e.VidPid, key, StringComparison.OrdinalIgnoreCase) ||
-                                                               (e.Name ?? "").IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0) > 0;
-                if (forgot)
-                    vm.Save();
-            }
-            if (c == null)
-            {
-                if (forgot)
+                List<UsbDeviceEntry> entries = vm.Settings.UsbDevices;
+                UsbDeviceEntry entry;
+                if (d != null)
                 {
-                    Console.WriteLine($"{vm.DisplayName} no longer takes that device at its start.");
+                    entry = UsbDevices.EntryOf(entries, d, listed);
+                    forgot = entry != null ? d.Name : null;
+                }
+                else
+                {
+                    List<UsbDevice> atStart = UsbDevices.AtStart(entries, listed);
+                    UsbDevice named = UsbDevices.TryFind(atStart, key, $"USB devices that {vm.DisplayName} takes at its start");
+                    entry = named != null ? entries[atStart.IndexOf(named)] : null;
+                    forgot = named?.Name;
+                }
+                if (entry != null)
+                {
+                    entries.Remove(entry);
+                    vm.Save();
+                }
+            }
+            if (d == null)
+            {
+                if (forgot != null)
+                {
+                    Console.WriteLine($"{vm.DisplayName} no longer takes {forgot} at its start.");
                     return 0;
                 }
                 throw new VMacException($"{vm.DisplayName} does not have a USB device {key}. \"vmacmctl usb-list {vm.Name}\" lists its devices.");
             }
-            UsbDevices.Disconnect(vm, c.InstanceId);
-            Console.WriteLine($"Windows has {c.Name} again." + (forgot ? $" {vm.DisplayName} no longer takes it at its start." : ""));
+            bool back = UsbDevices.GiveBack(vm, d.InstanceId, s => Console.WriteLine(s + "..."));
+            Console.WriteLine(back
+                ? $"Windows has {d.Name} again." + (forgot != null ? $" {vm.DisplayName} no longer takes it at its start." : "")
+                : $"{vm.DisplayName} no longer has {d.Name}. It stays shared, as a VM takes it at its start: Windows' apps can't use it. " +
+                  $"\"vmacmctl usb-unshare {d.BusId}\" gives it back to them.");
+            return 0;
+        }
+
+        static int Unshare(Args a)
+        {
+            UsbDevice d = UsbDevices.Find(UsbDevices.List(), a.Arg(0, "DEVICE"));
+            if (!d.Shared)
+            {
+                Console.WriteLine($"{d.Name} is not shared: it is Windows'.");
+                return 0;
+            }
+            UsbDevices.Unshare(d, s => Console.WriteLine(s + "..."));
+            Console.WriteLine($"Windows has {d.Name} again." +
+                (UsbDevices.Listed(d.InstanceId) ? " The VMs that take it at their start share it again the next time it is connected to one from here." : ""));
             return 0;
         }
 

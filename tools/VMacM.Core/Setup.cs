@@ -36,9 +36,10 @@ namespace VMacM
             yield return Path.Combine(docs, "PowerShell", "profile.ps1");
         }
 
-        public static List<string> Install(bool autostart = true)
+        public static List<string> Install(bool autostart = true, Action<string> status = null)
         {
             var notes = new List<string>();
+            ClearOldIphoneTool(notes, status);
             AddToPath();
             WriteCompletionScripts();
             foreach (string profile in Profiles())
@@ -66,6 +67,36 @@ namespace VMacM
             }
             Log.Info("set up: PATH, Tab completion, shortcut" + (DeveloperTools.On ? ", Visual Studio" : ""));
             return notes;
+        }
+
+        /// <summary>
+        /// iPhones are USB devices of a VM like any other now. What vMac-M's first connection to them
+        /// (iPhone.cmd) left goes: the tools it downloaded, and its driver setup in Windows, which
+        /// Windows asks administrator rights for, once. Declined, that part goes the next time an
+        /// iPhone is connected to a VM or given back to Windows.
+        /// </summary>
+        static void ClearOldIphoneTool(List<string> notes, Action<string> status)
+        {
+            if (Usb.OldIphoneTool.RemoveFiles() is string kept)
+                notes.Add(kept);
+            if (!Usb.OldIphoneTool.LeftDrivers)
+                return;
+            var g = Json.Load<GlobalSettings>(Paths.Settings);
+            if (g.OldIphoneToolAsked)
+                return;
+            g.OldIphoneToolAsked = true;
+            Json.Save(Paths.Settings, g);
+            status?.Invoke("Removing the driver setup of the earlier iPhone connection from Windows (Windows asks for administrator rights)");
+            try
+            {
+                Elevation.Srvctl("usb-helper", "cleanup");
+                notes.Add("iPhones connect like other USB devices now: the VM's USB devices list them. The driver setup of the earlier connection is removed.");
+            }
+            catch (VMacException e)
+            {
+                notes.Add("The earlier iPhone connection left its driver setup in Windows, and it stays for now: " + e.Message +
+                          " It goes the next time an iPhone is connected to a VM or given back to Windows.");
+            }
         }
 
         /// <summary>Takes all of it away again; says what did not go.</summary>

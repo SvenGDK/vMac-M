@@ -77,7 +77,7 @@ namespace VMacM.Usb
     /// vhci-hcd speaks it: it imports one device a server exports, and passes transfers to it.
     /// usbipd-win is the server on Windows. All numbers on the wire are big-endian.
     /// </summary>
-    public sealed class UsbIpClient : IDisposable
+    public sealed class UsbIpClient : IUsbTransport
     {
         public const int Port = 3240;
         const ushort Version = 0x0111;
@@ -102,6 +102,11 @@ namespace VMacM.Usb
 
         /// <summary>Raised once, as the connection ends: the device left, the server stopped, or this client closed.</summary>
         public event Action<Exception> Closed;
+
+        public bool Isochronous => true;
+
+        /// <summary>usbipd-win resets no port for a client: the device keeps its configuration.</summary>
+        public bool Reset() => false;
 
         UsbIpClient(TcpClient tcp, UsbIpDevice device)
         {

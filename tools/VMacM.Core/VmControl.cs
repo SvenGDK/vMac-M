@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -251,6 +252,9 @@ namespace VMacM
             args.AddRange(new[] { "--env", "TEMP=" + temp, "--env", "TMP=" + temp });
             args.AddRange(new[] { "--env", "REIMS_VGPU_TITLE=" + vm.DisplayName });
             args.AddRange(new[] { "--env", "REIMS_VGPU_ICON=" + (vm.IconFile ?? DefaultIcon() ?? "") });
+            // With no value, the display runs as fast as the PC's screen.
+            int refresh = vm.Settings.DisplayRefresh;
+            args.AddRange(new[] { "--env", "REIMS_VGPU_WINDOW_REFRESH=" + (refresh > 0 ? refresh.ToString(CultureInfo.InvariantCulture) : "") });
             Reims.Must(args.ToArray());
             status?.Invoke($"Starting {vm.DisplayName}");
             var start = new List<string> { "start", vm.Name };

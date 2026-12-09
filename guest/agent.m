@@ -762,9 +762,14 @@ static void ReceiveClipboard(Message *m)
 
 static bool g_coherence;
 static uint64_t g_last_windows;
+static uint64_t g_last_windows_change;  /* when the list last differed from the one before */
 static uint64_t g_last_cursor;
 static id g_last_windows_json;
 static NSUInteger g_last_cursor_hash;
+static bool g_cursor_known;             /* the pointer's look was read since Coherence began */
+static int g_last_cursor_seed;
+static pid_t g_front_pid;
+static uint64_t g_front_at;
 static id g_apps;               /* pid -> { bundle, name } */
 id g_activity;                  /* keeps App Nap away while the agent runs */
 static long long g_windows_seq;
@@ -1001,13 +1006,217 @@ static bool ContentFrame(pid_t pid, CGRect window, CGRect *content)
     return found;
 }
 
-/* Tells vMac-M where macOS's windows are, front to back, where that changed. */
-static void CheckWindows(bool force)
+/*
+ * What macOS's window server knows of a window, through SkyLight, its private framework, with no
+ * permission of the person's:
+ * - the radii of the window's corners (macOS 26 and later), which Windows rounds its window by;
+ * - the part of a window that takes the mouse. A menu, a popover or an alert lies in a window with
+ *   room for its shadow around it, where macOS's desktop shows through; the part that takes the
+ *   mouse is the menu or alert itself. An app's own window takes it a little beyond its frame, where
+ *   it is resized.
+ * The calls are looked up once, by name: a macOS without one of them leaves that part out.
+ */
+static struct {
+    bool looked;
+    int (*connection)(void);
+    CFTypeRef (*query)(int, CFArrayRef, uint32_t);
+    CFTypeRef (*windows)(CFTypeRef);
+    bool (*advance)(CFTypeRef);
+    CFArrayRef (*radii)(CFTypeRef);
+    int (*shape)(int, uint32_t, int, CFTypeRef *);
+    int (*bounds)(CFTypeRef, CGRect *);
+    int (*cursor_seed)(void);
+} g_server;
+
+#define EVENT_SHAPE 9
+
+static void LookUpServer(void)
 {
-    if (!g_coherence || (!force && NowMs() - g_last_windows < 100)) {
+    if (g_server.looked) {
         return;
     }
-    g_last_windows = NowMs();
+    g_server.looked = true;
+    if (!dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)) {
+        Log("no SkyLight: windows get no corner radii, menus their frames through Accessibility");
+        return;
+    }
+    g_server.connection = (int (*)(void))dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
+    g_server.query = (CFTypeRef (*)(int, CFArrayRef, uint32_t))dlsym(RTLD_DEFAULT, "SLSWindowQueryWindows");
+    g_server.windows = (CFTypeRef (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowQueryResultCopyWindows");
+    g_server.advance = (bool (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowIteratorAdvance");
+    g_server.radii = (CFArrayRef (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetCornerRadii");
+    g_server.shape = (int (*)(int, uint32_t, int, CFTypeRef *))dlsym(RTLD_DEFAULT, "SLSCopySpecifiedWindowShape");
+    g_server.bounds = (int (*)(CFTypeRef, CGRect *))dlsym(RTLD_DEFAULT, "CGSGetRegionBounds");
+    g_server.cursor_seed = (int (*)(void))dlsym(RTLD_DEFAULT, "SLSCurrentCursorSeed");
+    if (!g_server.cursor_seed) {
+        g_server.cursor_seed = (int (*)(void))dlsym(RTLD_DEFAULT, "CGSCurrentCursorSeed");
+    }
+    Log("the window server tells corner radii: %s, the parts of windows that take the mouse: %s, "
+        "changes of the pointer's look: %s",
+        g_server.connection && g_server.query && g_server.windows && g_server.advance && g_server.radii ? "yes" : "no",
+        g_server.connection && g_server.shape && g_server.bounds ? "yes" : "no",
+        g_server.cursor_seed ? "yes" : "no");
+}
+
+/* What the window server said of a window, kept while the window keeps its size: asked again after a second. */
+#define SERVER_FACTS 128
+static struct {
+    CGWindowID wid;
+    uint64_t at;
+    float w, h;
+    bool has_radii, has_part;
+    float radii[4];
+    CGRect part;       /* in the window's own coordinates */
+} g_facts[SERVER_FACTS];
+
+static int FactsOf(CGWindowID wid, CGRect r)
+{
+    uint64_t now = NowMs();
+    int i, slot = -1, oldest = 0;
+
+    for (i = 0; i < SERVER_FACTS; i++) {
+        if (g_facts[i].wid == wid) {
+            slot = i;
+            break;
+        }
+        if (g_facts[i].at < g_facts[oldest].at) {
+            oldest = i;
+        }
+    }
+    if (slot >= 0 && now - g_facts[slot].at < 1000 && g_facts[slot].w == (float)r.size.width &&
+        g_facts[slot].h == (float)r.size.height) {
+        return slot;
+    }
+    if (slot < 0) {
+        slot = oldest;
+    }
+    g_facts[slot].wid = wid;
+    g_facts[slot].at = now;
+    g_facts[slot].w = (float)r.size.width;
+    g_facts[slot].h = (float)r.size.height;
+    g_facts[slot].has_radii = g_facts[slot].has_part = false;
+    LookUpServer();
+    if (g_server.connection && g_server.query && g_server.windows && g_server.advance && g_server.radii) {
+        id ids = [Cls("NSArray") arrayWithObject:Num(wid)];
+        CFTypeRef q = g_server.query(g_server.connection(), (__bridge CFArrayRef)ids, 0);
+        CFTypeRef it = q ? g_server.windows(q) : NULL;
+        if (it && g_server.advance(it)) {
+            CFArrayRef radii = g_server.radii(it); /* ours to release */
+            if (radii && CFGetTypeID(radii) == CFArrayGetTypeID() && CFArrayGetCount(radii) == 4) {
+                for (i = 0; i < 4; i++) {
+                    CFNumberRef n = CFArrayGetValueAtIndex(radii, i);
+                    double v = 0;
+                    if (n && CFGetTypeID(n) == CFNumberGetTypeID()) {
+                        CFNumberGetValue(n, kCFNumberDoubleType, &v);
+                    }
+                    g_facts[slot].radii[i] = v > 0 && v < 1000 ? (float)v : 0;
+                }
+                g_facts[slot].has_radii = true;
+            }
+            if (radii) {
+                CFRelease(radii);
+            }
+        }
+        if (it) {
+            CFRelease(it);
+        }
+        if (q) {
+            CFRelease(q);
+        }
+    }
+    if (g_server.connection && g_server.shape && g_server.bounds) {
+        CFTypeRef region = NULL;
+        CGRect b = { { 0, 0 }, { 0, 0 } };
+        if (g_server.shape(g_server.connection(), wid, EVENT_SHAPE, &region) == 0 && region &&
+            g_server.bounds(region, &b) == 0 && b.size.width >= 1 && b.size.height >= 1) {
+            g_facts[slot].part = b;
+            g_facts[slot].has_part = true;
+        }
+        if (region) {
+            CFRelease(region);
+        }
+    }
+    return slot;
+}
+
+/* The part of window @wid at @r that takes the mouse, on the screen, where it is smaller than the
+   window: what a window above the apps' shows, without its shadow's room. */
+static bool ServerContentFrame(CGWindowID wid, CGRect r, CGRect *content)
+{
+    int slot = FactsOf(wid, r);
+    double x0, y0, x1, y1;
+
+    if (!g_facts[slot].has_part) {
+        return false;
+    }
+    x0 = r.origin.x + g_facts[slot].part.origin.x;
+    y0 = r.origin.y + g_facts[slot].part.origin.y;
+    x1 = x0 + g_facts[slot].part.size.width;
+    y1 = y0 + g_facts[slot].part.size.height;
+    if (x0 < r.origin.x) {
+        x0 = r.origin.x;
+    }
+    if (y0 < r.origin.y) {
+        y0 = r.origin.y;
+    }
+    if (x1 > r.origin.x + r.size.width) {
+        x1 = r.origin.x + r.size.width;
+    }
+    if (y1 > r.origin.y + r.size.height) {
+        y1 = r.origin.y + r.size.height;
+    }
+    if (x1 - x0 < 1 || y1 - y0 < 1) {
+        return false;
+    }
+    content->origin.x = x0;
+    content->origin.y = y0;
+    content->size.width = x1 - x0;
+    content->size.height = y1 - y0;
+    return true;
+}
+
+/* macOS's major version (27), or -1 where it does not tell. */
+static int OsMajor(void)
+{
+    static int major;
+    if (!major) {
+        char version[32] = "";
+        size_t n = sizeof(version) - 1;
+        major = sysctlbyname("kern.osproductversion", version, &n, NULL, 0) == 0 ? (int)strtol(version, NULL, 10) : -1;
+        if (major <= 0) {
+            major = -1;
+        }
+    }
+    return major;
+}
+
+/* The radius, in points, of the corners of what a window above the apps' shows inside its shadow's room:
+   macOS draws a menu or an alert into its window itself, so the window server has no radius for it.
+   Measured in macOS 27.2, whose look came with macOS 26: a menu (kCGPopUpMenuWindowLevel) has 11
+   points, an alert (kCGModalPanelWindowLevel) 26. 0 where it is not known: the corners stay square. */
+static double OverlayRadius(long long layer)
+{
+    if (OsMajor() < 26) {
+        return 0;
+    }
+    return layer == 101 ? 11 : layer == 8 ? 26 : 0;
+}
+
+/* Tells vMac-M where macOS's windows are, front to back, where that changed. */
+/* The list of windows is read ten times a second while something happens: for two seconds after
+ * it changed, and after the person last used the mouse or the keyboard, which vMac-M passes on.
+ * Else twice a second: a window that an app opens on its own shows within half a second. Reading
+ * the list takes the agent some milliseconds of an emulated processor each time. */
+static void CheckWindows(bool force)
+{
+    uint64_t now = NowMs();
+    bool lively = now - g_last_windows_change < 2000 ||
+                  CGEventSourceSecondsSinceLastEventType(0, ~(uint32_t)0) < 2.0;
+
+    if (!g_coherence || (!force && now - g_last_windows < (lively ? 100 : 500))) {
+        return;
+    }
+    g_last_windows = now;
     @autoreleasepool {
         CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly |
                                                      kCGWindowListExcludeDesktopElements,
@@ -1025,21 +1234,50 @@ static void CheckWindows(bool force)
                 continue;
             }
             /* A window above the apps' (a menu, an alert, a dialog of the system) holds its shadow,
-               over macOS's desktop: vMac-M shows what it holds alone. The menu bar's levels and
-               the pointer's are left as they are. */
+               over macOS's desktop: vMac-M shows what it holds alone, which the window server
+               knows, else Accessibility. The menu bar's levels and the pointer's are left as they
+               are. */
             long long layer = (long long)DictNumber(w, CFSTR("kCGWindowLayer"));
-            CGRect inner;
-            if (layer > 0 && layer < 1000 && layer != 24 && layer != 25 && trusted &&
-                ContentFrame(pid, r, &inner)) {
-                r = inner;
+            CGWindowID wid = (CGWindowID)DictNumber(w, CFSTR("kCGWindowNumber"));
+            CGRect whole = r, inner;
+            bool trimmed = false;
+            if (layer > 0 && layer < 1000 && layer != 24 && layer != 25) {
+                bool found = ServerContentFrame(wid, r, &inner) &&
+                             (inner.size.width < r.size.width - 1 || inner.size.height < r.size.height - 1);
+                if (!found && trusted) {
+                    found = ContentFrame(pid, r, &inner);
+                }
+                if (found) {
+                    trimmed = inner.size.width < r.size.width - 1 || inner.size.height < r.size.height - 1;
+                    r = inner;
+                }
             }
             id info = AppInfo(pid);
             id e = Dict();
             id title = DictString(w, CFSTR("kCGWindowName"));
-            if (![title length] && trusted && DictNumber(w, CFSTR("kCGWindowLayer")) == 0) {
-                title = AXTitleOf(pid, (CGWindowID)DictNumber(w, CFSTR("kCGWindowNumber")), r);
+            if (![title length] && trusted && layer == 0) {
+                title = AXTitleOf(pid, wid, r);
             }
-            [e setObject:Num((long long)DictNumber(w, CFSTR("kCGWindowNumber"))) forKey:@"id"];
+            /* The corners as the window server rounds them: top left, top right, bottom right, bottom left. */
+            if (layer >= 0 && layer < 1000 && layer != 24 && layer != 25) {
+                int facts = FactsOf(wid, whole);
+                if (g_facts[facts].has_radii && (g_facts[facts].radii[0] > 0 || g_facts[facts].radii[1] > 0 ||
+                                                 g_facts[facts].radii[2] > 0 || g_facts[facts].radii[3] > 0)) {
+                    id radii = Array();
+                    for (int c = 0; c < 4; c++) {
+                        [radii addObject:Dbl(g_facts[facts].radii[c])];
+                    }
+                    [e setObject:radii forKey:@"radii"];
+                } else if (trimmed && OverlayRadius(layer) > 0) {
+                    /* a menu or an alert, cut out of its window */
+                    id radii = Array();
+                    for (int c = 0; c < 4; c++) {
+                        [radii addObject:Dbl(OverlayRadius(layer))];
+                    }
+                    [e setObject:radii forKey:@"radii"];
+                }
+            }
+            [e setObject:Num((long long)wid) forKey:@"id"];
             [e setObject:Num(pid) forKey:@"pid"];
             [e setObject:DictString(w, CFSTR("kCGWindowOwnerName")) forKey:@"app"];
             [e setObject:title ? title : @"" forKey:@"title"];
@@ -1057,10 +1295,17 @@ static void CheckWindows(bool force)
         if (list) {
             CFRelease(list);
         }
-        id front = [[Cls("NSWorkspace") sharedWorkspace] frontmostApplication];
+        /* Which app is in front takes Launch Services a while to say: asked each time while
+           something happens, else twice a second. */
+        if (force || lively || now - g_front_at >= 500) {
+            id front = [[Cls("NSWorkspace") sharedWorkspace] frontmostApplication];
+
+            g_front_pid = front ? [front processIdentifier] : 0;
+            g_front_at = now;
+        }
         id m = Dict();
         [m setObject:windows forKey:@"windows"];
-        [m setObject:Num(front ? [front processIdentifier] : 0) forKey:@"front"];
+        [m setObject:Num(g_front_pid) forKey:@"front"];
         [m setObject:ScreenInfo() forKey:@"screen"];
         id json = [Cls("NSJSONSerialization") dataWithJSONObject:m
                                                          options:NSJSONWritingSortedKeys
@@ -1070,18 +1315,37 @@ static void CheckWindows(bool force)
             return;
         }
         g_last_windows_json = json;
+        g_last_windows_change = now;
         [m setObject:Num(++g_windows_seq) forKey:@"seq"];
         SendJson(MSG_WINDOWS, m);
     }
 }
 
-/* Sends the pointer's look, where it changed, so Windows shows the same. */
+/* Sends the pointer's look, where it changed, so Windows shows the same. The window server counts
+ * the changes: the look is read where the count moved, asked 25 times a second. Without the count,
+ * the look itself is read and compared, which takes several milliseconds of an emulated processor:
+ * four times a second then. */
 static void CheckCursor(void)
 {
-    if (!g_coherence || NowMs() - g_last_cursor < 100) {
+    uint64_t now = NowMs();
+
+    if (!g_coherence) {
         return;
     }
-    g_last_cursor = NowMs();
+    LookUpServer();
+    if (now - g_last_cursor < (g_server.cursor_seed ? 40 : 250)) {
+        return;
+    }
+    g_last_cursor = now;
+    if (g_server.cursor_seed) {
+        int seed = g_server.cursor_seed();
+
+        if (g_cursor_known && seed == g_last_cursor_seed) {
+            return;
+        }
+        g_last_cursor_seed = seed;
+    }
+    g_cursor_known = true;
     @autoreleasepool {
         id cursor = [Cls("NSCursor") currentSystemCursor];
         id image = [cursor image];
@@ -1413,6 +1677,7 @@ static void Configure(Message *m)
             g_coherence = coherence;
             g_last_windows_json = nil;
             g_last_cursor_hash = 0;
+            g_cursor_known = false;
             if (coherence) {
                 CheckWindows(true);
             }
@@ -1513,6 +1778,9 @@ int main(int argc, char **argv)
                 Handle(m);
                 FreeMessage(m);
             }
+            /* A message just handled set the time of the last ping or hello after `now` was read:
+               the differences below are of times that never run backwards. */
+            now = NowMs();
             if (g_fd >= 0) {
                 if (!g_configured && now - g_last_hello >= 2000) {
                     SendHello();

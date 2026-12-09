@@ -50,7 +50,15 @@ try {
     switch ($Command) {
         'start' { Start-Process "$bin\vMac-M.exe" -ArgumentList (@('start', $name) + $Options) }
         'stop' { Invoke-Tool vmacmctl.exe stop $name @Options }
-        'iphone' { & "$root\iphone\connect.ps1" $name }
+        'iphone' {
+            # iPhones and iPads are USB devices of the VM like any other: each one that is plugged in goes to macOS.
+            if (-not (Test-Path "$bin\vmacmctl.exe")) { throw "vMac-M's programs are not installed yet. Run Install.cmd first." }
+            $phones = @((& "$bin\vmacmctl.exe" usb-list -j | ConvertFrom-Json) | Where-Object { $_.busId -and $_.vidPid -match '^05ac:12[9a][0-9a-f]$' })
+            if (-not $phones) { throw 'No iPhone or iPad is plugged into this PC.' }
+            foreach ($phone in $phones) {
+                if ($phone.vm -ne $name) { Invoke-Tool vmacmctl.exe usb-connect $name $phone.busId }
+            }
+        }
         'disk' { Show-Disk $Options[0] }
         'backup' { Copy-Macos $Options[0] }
         'list' { Invoke-Tool vmacmctl.exe list -a }
@@ -59,7 +67,7 @@ try {
             Write-Host @'
 vMac                       starts macOS
 vMac stop                  shuts it down
-vMac iphone                connects the iPhone plugged into this PC
+vMac iphone                connects the iPhones and iPads plugged into this PC
 vMac set --memory 24G      changes the memory. Others: --cpus 8, --displays 2, --resolution 1920x1080
 vMac logs                  shows what went wrong
 vMac report                packs everything that helps to find an error into a ZIP file

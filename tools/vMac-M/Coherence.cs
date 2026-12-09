@@ -23,6 +23,11 @@ namespace VMacM.App
         public string App = "", Title = "", Bundle = "";
         public double X, Y, W, H, Alpha;
         public int Layer;
+        /// <summary>
+        /// The radii of its corners as macOS rounds them, in points: top left, top right, bottom right,
+        /// bottom left; null where the agent names none.
+        /// </summary>
+        public double[] Radii;
 
         static readonly HashSet<string> SystemBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -48,7 +53,28 @@ namespace VMacM.App
             H = d.Num("h"),
             Layer = (int)d.Long("layer"),
             Alpha = d.Num("alpha", 1),
+            Radii = RadiiOf(d),
         };
+
+        static double[] RadiiOf(Dictionary<string, object> d)
+        {
+            List<object> list = d.List("radii");
+            if (list == null || list.Count != 4)
+                return null;
+            var radii = new double[4];
+            for (int i = 0; i < 4; i++)
+            {
+                try
+                {
+                    radii[i] = Math.Max(0, Convert.ToDouble(list[i], CultureInfo.InvariantCulture));
+                }
+                catch (Exception e) when (e is FormatException || e is InvalidCastException || e is OverflowException)
+                {
+                    return null;
+                }
+            }
+            return radii.Any(r => r > 0) ? radii : null;
+        }
     }
 
     /// <summary>
@@ -81,6 +107,8 @@ namespace VMacM.App
         Rectangle area;
         double scale = 1, originX, originY;
         int clientW = 1, clientH = 1;
+        // Fires a moment after macOS's screen changed size: macOS's pointer is moved a step then.
+        readonly System.Windows.Forms.Timer settled = new System.Windows.Forms.Timer { Interval = 700 };
         public long FrontWindow { get; private set; }
         public int FrontPid { get; private set; }
 
@@ -91,6 +119,11 @@ namespace VMacM.App
         {
             this.host = host;
             Session = session;
+            settled.Tick += (s, e) =>
+            {
+                settled.Stop();
+                input?.Nudge();
+            };
         }
 
         // ------------------------------------------------------------ enter, leave
@@ -172,6 +205,9 @@ namespace VMacM.App
             forms.Clear();
             menuBar?.CloseNow();
             menuBar = null;
+            settled.Stop();
+            // The next Coherence takes macOS's screen as new.
+            screenW = screenH = 1;
             input?.Dispose();
             input = null;
             qmp?.Dispose();
@@ -271,6 +307,7 @@ namespace VMacM.App
         public void Dispose(bool resume)
         {
             Leave(resume);
+            settled.Dispose();
             foreach (Icon i in icons.Values)
                 i.Dispose();
             icons.Clear();
@@ -289,6 +326,16 @@ namespace VMacM.App
             var screen = json.Obj("screen");
             if (screen != null && screen.Num("w") > 0 && screen.Num("h") > 0)
             {
+                if (screenW != screen.Num("w") || screenH != screen.Num("h"))
+                {
+                    // macOS draws its pointer into its picture once its screen changed size, and
+                    // until the pointer moves: a second pointer that stands in a window while
+                    // Windows' pointer is elsewhere. A step of the pointer takes it out, now and
+                    // again once macOS has settled in its new size.
+                    input?.Nudge();
+                    settled.Stop();
+                    settled.Start();
+                }
                 screenW = screen.Num("w");
                 screenH = screen.Num("h");
             }
@@ -376,12 +423,18 @@ namespace VMacM.App
         public bool Owns(IntPtr hwnd) =>
             forms.Values.Any(f => f.IsHandleCreated && f.Handle == hwnd) || (menuBar != null && menuBar.IsHandleCreated && menuBar.Handle == hwnd);
 
-        /// <summary>macOS's menu bar at the top of the screen, while a macOS window is in front.</summary>
+        /// <summary>
+        /// macOS's menu bar at the top of the screen: while a macOS window is in front, or all the time
+        /// where the settings say so. All the time, Windows keeps its own windows below it, and it hides
+        /// while a program of Windows fills the screen.
+        /// </summary>
         public void UpdateMenuBar()
         {
             if (menuBar == null)
                 return;
-            bool show = host.Settings.CoherenceMenuBar && OwnsForeground();
+            bool always = host.Settings.CoherenceMenuBarAlways;
+            bool show = always ? !menuBar.FullScreenApp : host.Settings.CoherenceMenuBar && OwnsForeground();
+            menuBar.SetDocked(always);
             if (show)
             {
                 menuBar.Place();
@@ -498,6 +551,8 @@ namespace VMacM.App
 
         public double MenuBarHeight => menuBarHeight;
         public double ScreenWidth => screenW;
+        /// <summary>Pixels of Windows' screen for a point of macOS's.</summary>
+        public double Scale => scale;
         public IntPtr Source => source;
 
         /// <summary>A point on Windows' screen as the guest's absolute pointer takes it, 0 to 32767 on each axis.</summary>
@@ -568,7 +623,10 @@ namespace VMacM.App
     {
         readonly CoherenceController owner;
         public MacWindow Mac { get; private set; }
-        IntPtr thumbnail;
+        // The live picture: thumbnails of the VM's window, one for each band of the window's shape,
+        // with the part of the window and of the VM's window each shows now.
+        readonly List<IntPtr> thumbnails = new List<IntPtr>();
+        readonly List<Win32.RECT> shownTo = new List<Win32.RECT>(), shownFrom = new List<Win32.RECT>();
         bool closingNow;
         // Set while Place() moves it: what Windows moves otherwise goes to macOS, a moment after the last move.
         bool placing;
@@ -578,6 +636,11 @@ namespace VMacM.App
         // No app's window: an overlay, or a piece of macOS itself. No taskbar button, no focus of its own.
         readonly bool bare;
         string appIdSet;
+        // The window's shape as last set: its size, its corners' radii in pixels (none: a rectangle),
+        // and the bands these make.
+        Size shapedSize;
+        double[] shapedRadii;
+        List<Win32.RECT> bands;
 
         public CoherenceWindow(CoherenceController owner, MacWindow mac)
         {
@@ -589,7 +652,6 @@ namespace VMacM.App
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = !bare;
             TopMost = overlay;
-            BackColor = Color.Black;
             AutoScaleMode = AutoScaleMode.None;
             Text = TitleFor(mac);
             Icon = AppHost.AppIcon;
@@ -612,6 +674,9 @@ namespace VMacM.App
             {
                 var cp = base.CreateParams;
                 cp.Style = unchecked((int)0x80000000) | 0x00080000; // WS_POPUP | WS_SYSMENU: the taskbar's menu has Close
+                // WS_EX_NOREDIRECTIONBITMAP: the window draws nothing itself. All of it is the live
+                // picture, and where the picture leaves a round corner free, what lies behind shows.
+                cp.ExStyle |= 0x00200000;
                 if (bare)
                     cp.ExStyle |= 0x80 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
                 else
@@ -623,11 +688,110 @@ namespace VMacM.App
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            int round = bare ? 3 : 2; // DWMWCP_ROUNDSMALL for menus, DWMWCP_ROUND for windows
+            bands = null;
+            // Windows rounds the window a little and gives it its shadow: DWMWCP_ROUNDSMALL for menus,
+            // DWMWCP_ROUND for windows. macOS's own corners are rounder, and cut within these.
+            int round = bare ? 3 : 2;
             Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
-            if (Win32.DwmRegisterThumbnail(Handle, owner.Source, out thumbnail) != 0)
-                thumbnail = IntPtr.Zero;
+            UpdatePicture();
         }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            DropPicture();
+            base.OnHandleDestroyed(e);
+        }
+
+        void DropPicture()
+        {
+            foreach (IntPtr t in thumbnails)
+                Win32.DwmUnregisterThumbnail(t);
+            thumbnails.Clear();
+            shownTo.Clear();
+            shownFrom.Clear();
+        }
+
+        /// <summary>
+        /// Shows macOS's picture of the window, in macOS's shape of it: its corners rounded by the radii
+        /// macOS gives them. The picture is a rectangle of macOS's screen, with macOS's desktop in the
+        /// corners a rounded window leaves, and Windows cuts a thumbnail to no shape but a rectangle (a
+        /// window region leaves it whole). So a rounded window shows its picture in bands, each as wide
+        /// as macOS's shape is there, and what lies behind the window on Windows shows beside them. The
+        /// same shape takes the mouse. Bands fit only where a pixel of macOS is a pixel of Windows:
+        /// a picture Windows scales stays a rectangle, with Windows' own small corners.
+        /// </summary>
+        void UpdatePicture()
+        {
+            if (!IsHandleCreated)
+                return;
+            Win32.GetClientRect(Handle, out var client);
+            var size = new Size(client.Width, client.Height);
+            Win32.RECT source = owner.ToSource(Mac.X, Mac.Y, Mac.W, Mac.H);
+            double[] radii = null;
+            if (Mac.Radii != null && size.Width >= 2 && size.Height >= 2 && source.Width == size.Width && source.Height == size.Height)
+            {
+                radii = Mac.Radii.Select(r => Math.Max(0, r * owner.Scale)).ToArray();
+                if (radii.All(r => r < 0.5))
+                    radii = null;
+            }
+            if (bands == null || size != shapedSize || (radii == null ? shapedRadii != null : shapedRadii == null || !radii.SequenceEqual(shapedRadii)))
+            {
+                bool lineChanges = bands == null || (radii == null) != (shapedRadii == null);
+                shapedSize = size;
+                shapedRadii = radii;
+                bands = radii == null ? new List<Win32.RECT> { new Win32.RECT(0, 0, size.Width, size.Height) }
+                    : Win32.RoundedBands(size.Width, size.Height, radii);
+                IntPtr region = radii == null ? IntPtr.Zero : Win32.RegionOf(bands, size.Width, size.Height);
+                // Windows owns the region it took.
+                if (Win32.SetWindowRgn(Handle, region, true) == 0 && region != IntPtr.Zero)
+                    Win32.DeleteObject(region);
+                if (lineChanges)
+                {
+                    // Windows' line around the window follows Windows' corners: it would cross macOS's.
+                    int line = radii == null ? Win32.DWMWA_COLOR_DEFAULT : Win32.DWMWA_COLOR_NONE;
+                    Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_BORDER_COLOR, ref line, 4);
+                }
+            }
+            while (thumbnails.Count > bands.Count)
+            {
+                int last = thumbnails.Count - 1;
+                Win32.DwmUnregisterThumbnail(thumbnails[last]);
+                thumbnails.RemoveAt(last);
+                shownTo.RemoveAt(last);
+                shownFrom.RemoveAt(last);
+            }
+            while (thumbnails.Count < bands.Count)
+            {
+                if (Win32.DwmRegisterThumbnail(Handle, owner.Source, out IntPtr t) != 0 || t == IntPtr.Zero)
+                    break;
+                thumbnails.Add(t);
+                shownTo.Add(default(Win32.RECT));
+                shownFrom.Add(default(Win32.RECT));
+            }
+            for (int i = 0; i < thumbnails.Count; i++)
+            {
+                Win32.RECT to = bands[i];
+                Win32.RECT from = radii == null ? source
+                    : new Win32.RECT(source.Left + to.Left, source.Top + to.Top, source.Left + to.Right, source.Top + to.Bottom);
+                if (Same(to, shownTo[i]) && Same(from, shownFrom[i]))
+                    continue;
+                var p = new Win32.DWM_THUMBNAIL_PROPERTIES
+                {
+                    Flags = Win32.DWM_TNP_RECTDESTINATION | Win32.DWM_TNP_RECTSOURCE | Win32.DWM_TNP_VISIBLE | Win32.DWM_TNP_SOURCECLIENTAREAONLY | Win32.DWM_TNP_OPACITY,
+                    Destination = to,
+                    Source = from,
+                    Opacity = 255,
+                    Visible = true,
+                    SourceClientAreaOnly = true,
+                };
+                if (Win32.DwmUpdateThumbnailProperties(thumbnails[i], ref p) != 0)
+                    continue;
+                shownTo[i] = to;
+                shownFrom[i] = from;
+            }
+        }
+
+        static bool Same(Win32.RECT a, Win32.RECT b) => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
 
         public void ShowFirst(bool activate)
         {
@@ -642,7 +806,7 @@ namespace VMacM.App
                 Win32.ShowWindow(Handle, Win32.SW_SHOWNOACTIVATE);
                 Visible = true;
             }
-            UpdateThumbnail();
+            UpdatePicture();
         }
 
         public void BringForward()
@@ -659,7 +823,13 @@ namespace VMacM.App
             if (Text != title)
                 Text = title;
             if (WindowState == FormWindowState.Minimized)
-                return;
+            {
+                if (!bare)
+                    return;
+                // A menu or another piece of macOS has no taskbar button to come back by: a program that
+                // minimized every window (Win+D does not, but tools do) left a stub of it on the desktop.
+                Win32.ShowWindow(Handle, Win32.SW_SHOWNOACTIVATE);
+            }
             Rectangle r = owner.ToScreen(mac.X, mac.Y, mac.W, mac.H);
             if (Bounds != r)
             {
@@ -677,24 +847,7 @@ namespace VMacM.App
             }
             if (overlay)
                 Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-            UpdateThumbnail();
-        }
-
-        void UpdateThumbnail()
-        {
-            if (thumbnail == IntPtr.Zero || !IsHandleCreated)
-                return;
-            Win32.GetClientRect(Handle, out var client);
-            var p = new Win32.DWM_THUMBNAIL_PROPERTIES
-            {
-                Flags = Win32.DWM_TNP_RECTDESTINATION | Win32.DWM_TNP_RECTSOURCE | Win32.DWM_TNP_VISIBLE | Win32.DWM_TNP_SOURCECLIENTAREAONLY | Win32.DWM_TNP_OPACITY,
-                Destination = new Win32.RECT(0, 0, client.Width, client.Height),
-                Source = owner.ToSource(Mac.X, Mac.Y, Mac.W, Mac.H),
-                Opacity = 255,
-                Visible = true,
-                SourceClientAreaOnly = true,
-            };
-            Win32.DwmUpdateThumbnailProperties(thumbnail, ref p);
+            UpdatePicture();
         }
 
         public void SetIcon(Icon icon, string iconFile)
@@ -733,21 +886,19 @@ namespace VMacM.App
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            if (thumbnail != IntPtr.Zero)
-                Win32.DwmUnregisterThumbnail(thumbnail);
-            thumbnail = IntPtr.Zero;
+            DropPicture();
             base.OnFormClosed(e);
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            UpdateThumbnail();
+            UpdatePicture();
         }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            // The thumbnail covers it all.
+            // The window has nothing of its own to draw.
         }
 
         protected override void OnActivated(EventArgs e)
@@ -806,12 +957,22 @@ namespace VMacM.App
         }
     }
 
-    /// <summary>macOS's menu bar, along the top of the screen while a macOS window is in front.</summary>
+    /// <summary>
+    /// macOS's menu bar, along the top of the screen: while a macOS window is in front, or all the time,
+    /// docked like the taskbar (an appbar), so that Windows keeps its windows below it.
+    /// </summary>
     sealed class MenuBarStrip : Form
     {
+        static readonly uint AppBarMessage = Win32.RegisterWindowMessage("vMac-M.MenuBar");
+
         readonly CoherenceController owner;
         IntPtr thumbnail;
         bool closingNow;
+        bool docked;
+        Rectangle dockedAt;
+
+        /// <summary>A program of Windows fills the screen: a docked menu bar gives way to it.</summary>
+        public bool FullScreenApp { get; private set; }
 
         public MenuBarStrip(CoherenceController owner)
         {
@@ -833,7 +994,9 @@ namespace VMacM.App
             {
                 var cp = base.CreateParams;
                 cp.Style = unchecked((int)0x80000000);
-                cp.ExStyle |= 0x80 | 0x08000000; // tool window that does not take the keyboard
+                // A tool window: no taskbar button. It takes the keyboard only where a click asks for it
+                // while nothing of macOS is in front (WM_MOUSEACTIVATE below).
+                cp.ExStyle |= 0x80;
                 return cp;
             }
         }
@@ -852,9 +1015,48 @@ namespace VMacM.App
             Place();
         }
 
+        /// <summary>
+        /// Docks the strip as an appbar at the screen's top edge, or lets go of the edge: docked, Windows
+        /// keeps maximized windows below it, as below a taskbar at the top.
+        /// </summary>
+        public void SetDocked(bool on)
+        {
+            if (on == docked || !IsHandleCreated && !on)
+                return;
+            var data = new Win32.APPBARDATA { Size = Marshal.SizeOf(typeof(Win32.APPBARDATA)), Hwnd = Handle, CallbackMessage = AppBarMessage };
+            if (on)
+            {
+                if (Win32.SHAppBarMessage(Win32.ABM_NEW, ref data) == UIntPtr.Zero)
+                    return; // Windows takes no appbar now: the strip shows over the windows instead
+                docked = true;
+                dockedAt = Rectangle.Empty;
+            }
+            else
+            {
+                Win32.SHAppBarMessage(Win32.ABM_REMOVE, ref data);
+                docked = false;
+                FullScreenApp = false;
+            }
+        }
+
+        /// <summary>Tells Windows the edge's room the docked strip takes: macOS's menu bar, where macOS's screen has it.</summary>
+        void Reserve(Rectangle r)
+        {
+            if (!docked || r == dockedAt || r.Width <= 0 || r.Height <= 0)
+                return;
+            var data = new Win32.APPBARDATA
+            {
+                Size = Marshal.SizeOf(typeof(Win32.APPBARDATA)), Hwnd = Handle, Edge = Win32.ABE_TOP,
+                Rect = new Win32.RECT(r.Left, r.Top, r.Right, r.Bottom),
+            };
+            Win32.SHAppBarMessage(Win32.ABM_SETPOS, ref data);
+            dockedAt = r;
+        }
+
         public void Place()
         {
             Rectangle r = owner.ToScreen(0, 0, owner.ScreenWidth, owner.MenuBarHeight);
+            Reserve(r);
             if (Bounds != r)
                 Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Win32.SWP_NOACTIVATE);
             if (thumbnail == IntPtr.Zero)
@@ -873,6 +1075,7 @@ namespace VMacM.App
         public void CloseNow()
         {
             closingNow = true;
+            SetDocked(false);
             Close();
             Dispose();
         }
@@ -889,6 +1092,7 @@ namespace VMacM.App
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            SetDocked(false);
             if (thumbnail != IntPtr.Zero)
                 Win32.DwmUnregisterThumbnail(thumbnail);
             thumbnail = IntPtr.Zero;
@@ -899,11 +1103,48 @@ namespace VMacM.App
         {
         }
 
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            owner.Deactivated();
+        }
+
         protected override void WndProc(ref Message m)
         {
+            const int WM_MOUSEACTIVATE = 0x21, MA_ACTIVATE = 1, MA_NOACTIVATE = 3, WM_ACTIVATE = 0x6, WM_WINDOWPOSCHANGED = 0x47;
+            if (m.Msg == AppBarMessage && AppBarMessage != 0)
+            {
+                switch ((int)m.WParam)
+                {
+                    case Win32.ABN_FULLSCREENAPP:
+                        FullScreenApp = m.LParam != IntPtr.Zero;
+                        owner.UpdateMenuBar();
+                        break;
+                    case Win32.ABN_POSCHANGED:
+                        // Another bar came or went (the taskbar moved): the room is taken anew.
+                        dockedAt = Rectangle.Empty;
+                        if (Visible)
+                            Place();
+                        break;
+                }
+                return;
+            }
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                // While a window of macOS is in front, it keeps the keyboard. With none in front, the
+                // click brings the keyboard to macOS through the strip: Spotlight and the menus take keys.
+                m.Result = (IntPtr)(owner.OwnsForeground() ? MA_NOACTIVATE : MA_ACTIVATE);
+                return;
+            }
             if (Pointer.Handle(ref m, this, owner, 0))
                 return;
             base.WndProc(ref m);
+            if (docked && (m.Msg == WM_ACTIVATE || m.Msg == WM_WINDOWPOSCHANGED))
+            {
+                // An appbar tells Windows of these, which keeps its place among the bars by them.
+                var data = new Win32.APPBARDATA { Size = Marshal.SizeOf(typeof(Win32.APPBARDATA)), Hwnd = Handle };
+                Win32.SHAppBarMessage(m.Msg == WM_ACTIVATE ? 6u /* ABM_ACTIVATE */ : 9u /* ABM_WINDOWPOSCHANGED */, ref data);
+            }
         }
     }
 
@@ -1087,6 +1328,27 @@ namespace VMacM.App
             lastX = x;
             lastY = y;
             Send(Abs("x", x), Abs("y", y));
+        }
+
+        /// <summary>
+        /// Moves macOS's pointer a step aside and back, which has macOS draw it anew: no step while
+        /// a mouse button is down, as a drag's own moves do the same.
+        /// </summary>
+        public void Nudge()
+        {
+            Add(() =>
+            {
+                if (buttonsDown.Count > 0)
+                    return;
+                // Where the pointer was sent last; the screen's middle before any. A side of the
+                // screen has 32768 steps: 40 of them are more than a pixel of any screen macOS drives.
+                int x = lastX < 0 ? 16384 : lastX, y = lastY < 0 ? 16384 : lastY;
+                int aside = x + 40 <= 32767 ? x + 40 : x - 40;
+                Send(Abs("x", aside), Abs("y", y));
+                Send(Abs("x", x), Abs("y", y));
+                lastX = x;
+                lastY = y;
+            });
         }
 
         public void FrontChanged(long window)

@@ -111,7 +111,7 @@ The **Mac destination** box on the vMac-M toolbar sets where the startup project
 | Entry | Where |
 |---|---|
 | My Mac | macOS itself: Mac apps and command line programs |
-| A connected device | An iPhone or iPad that macOS reaches by USB (`iPhone.cmd`) |
+| A connected device | An iPhone or iPad that macOS has by USB (the VM's **USB devices**) |
 | Any iOS Device (build only) | Builds for devices without running |
 | Any iOS Simulator Device (build only) | Builds for the simulator without running |
 | A simulated device | An iPhone or iPad of Xcode's Simulator |

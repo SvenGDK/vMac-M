@@ -24,7 +24,21 @@ namespace VMacM.Usb
         public string BusId;
         /// <summary>Windows' device instance ID, which stays the same in any port for a device with a serial number.</summary>
         public string InstanceId;
+        /// <summary>The name, with what tells the device apart from others of its name: "iPhone (port 1-19)", "iPhone (ID A1B2)".</summary>
         public string Name;
+        /// <summary>The name alone, as the device or Windows gives it.</summary>
+        public string BareName;
+        /// <summary>
+        /// The end of the device's ID that its name shows ("A1B2" of "iPhone (ID A1B2)"), where it
+        /// shows one: for a device that is not plugged in and shares its name. It names the device in a command.
+        /// </summary>
+        public string IdEnd;
+        /// <summary>
+        /// For a device that is not plugged in: the name it reported itself when it last was
+        /// ("iPhone"), where Windows lists it under another. It names the device in a command as the
+        /// listed name does.
+        /// </summary>
+        public string OwnName;
         /// <summary>"2e8a:0003"</summary>
         public string VidPid;
         /// <summary>Shared in usbipd-win, so that a client of this PC can take it.</summary>
@@ -40,6 +54,24 @@ namespace VMacM.Usb
 
         public bool Present => BusId != null;
 
+        /// <summary>
+        /// An iPhone, iPad or iPod touch (Apple's product numbers 0x1290 to 0x12af), in its normal mode.
+        /// Windows' Apple Mobile Device Service opens each one as it is plugged in and keeps it, and
+        /// macOS needs a configuration of it that usbipd-win does not pass on: such a device is shared
+        /// with drivers of its own on it from the start (AppleUsb), and is Windows' again once it is
+        /// shared no longer.
+        /// </summary>
+        public bool AppleMobile
+        {
+            get
+            {
+                string[] parts = (VidPid ?? "").Split(':');
+                return parts.Length == 2 && parts[0] == "05ac" &&
+                       int.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber, null, out int product) &&
+                       product >= 0x1290 && product <= 0x12af;
+            }
+        }
+
         public override string ToString() => $"{Name} ({VidPid})";
     }
 
@@ -48,6 +80,7 @@ namespace VMacM.Usb
     /// device from Windows while a client has it, and gives it back as the client lets go; vMac-M is
     /// that client: "vmacmctl usb-bridge", a process for each device, imports it through usbipd-win's
     /// USB/IP server on this PC and passes it on to the VM's QEMU through usbredir (UsbRedirBridge).
+    /// An iPhone or iPad takes another way to the same bridge, which AppleUsb describes.
     /// </summary>
     public static class UsbDevices
     {
@@ -85,15 +118,38 @@ namespace VMacM.Usb
 
         // ------------------------------------------------------------- listing
 
-        /// <summary>The USB devices plugged into this PC, with what keeps a VM from having each, and the VM that has it.</summary>
+        /// <summary>
+        /// The USB devices plugged into this PC, and the shared ones that are not plugged in now, with
+        /// what keeps a VM from having each, and the VM that has it.
+        /// </summary>
         public static List<UsbDevice> List()
         {
             string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
             RunResult r = Run.Program(usbipd, new[] { "state" }, timeout: TimeSpan.FromSeconds(30));
             if (r.ExitCode != 0)
                 throw new VMacException("usbipd-win does not list the USB devices: " + r.All.Trim());
+            return FromState(r.Output);
+        }
+
+        /// <summary>The list where usbipd-win gives one; empty where it is not installed or does not answer.</summary>
+        public static List<UsbDevice> ListOrNone()
+        {
+            try
+            {
+                return Usbipd != null ? List() : new List<UsbDevice>();
+            }
+            catch (VMacException e)
+            {
+                Log.Info("USB: " + e.Message);
+                return new List<UsbDevice>();
+            }
+        }
+
+        /// <summary>The devices of what "usbipd state" prints, as List gives them.</summary>
+        internal static List<UsbDevice> FromState(string json)
+        {
             var list = new List<UsbDevice>();
-            if (!(Json.ParseAny(r.Output) is Dictionary<string, object> state) || !(state.Get("Devices") is object[] devices))
+            if (!(Json.ParseAny(json) is Dictionary<string, object> state) || !(state.Get("Devices") is object[] devices))
                 return list;
             foreach (object o in devices)
             {
@@ -101,19 +157,82 @@ namespace VMacM.Usb
                     continue;
                 string instance = d.Str("InstanceId") ?? "";
                 string busId = d.Str("BusId");
-                var device = new UsbDevice
+                string listed = (d.Str("Description") ?? "USB device").Trim();
+                string name = busId != null ? NameOf(instance, listed) : listed;
+                // One that is not plugged in keeps the name usbipd-win noted for it; what it calls itself names it too.
+                string own = busId == null ? ReportedName(instance) : null;
+                list.Add(new UsbDevice
                 {
                     BusId = busId,
                     InstanceId = instance,
-                    Name = busId != null ? NameOf(instance, (d.Str("Description") ?? "USB device").Trim()) : (d.Str("Description") ?? "USB device").Trim(),
+                    Name = name,
+                    BareName = name,
+                    OwnName = own != null && !string.Equals(own, name, StringComparison.OrdinalIgnoreCase) ? own : null,
                     VidPid = VidPidOf(instance),
                     Shared = d.Str("PersistedGuid") != null,
                     Client = d.Str("ClientIPAddress"),
-                };
-                list.Add(device);
+                });
             }
+            TellApart(list);
             Mark(list);
             return list;
+        }
+
+        /// <summary>
+        /// Tells devices of one name apart, as two iPhones: those plugged in by their ports
+        /// ("iPhone (port 1-19)"); those that are not by the ends of their IDs ("iPhone (ID A1B2)"),
+        /// which name them in a command as a bus ID names the others.
+        /// </summary>
+        internal static void TellApart(List<UsbDevice> list)
+        {
+            foreach (UsbDevice d in list)
+            {
+                d.BareName = d.BareName ?? d.Name ?? "USB device";
+                d.Name = d.BareName;
+                d.IdEnd = null;
+            }
+            foreach (var same in list.GroupBy(d => d.BareName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            {
+                var plugged = same.Where(d => d.Present).ToList();
+                if (plugged.Count > 1)
+                    foreach (UsbDevice d in plugged)
+                        d.Name = $"{d.BareName} (port {d.BusId})";
+                var unplugged = same.Where(d => !d.Present).ToList();
+                List<string> ends = IdEnds(unplugged.Select(d => d.InstanceId).ToList());
+                for (int i = 0; i < unplugged.Count; i++)
+                {
+                    if (ends[i].Length == 0)
+                        continue;
+                    unplugged[i].IdEnd = ends[i];
+                    unplugged[i].Name = $"{unplugged[i].BareName} (ID {ends[i]})";
+                }
+            }
+        }
+
+        /// <summary>
+        /// A device's own part of its instance ID, its letters and digits alone: its serial number,
+        /// which is an iPhone's identifier; for a device without one, what Windows made up for its port.
+        /// </summary>
+        internal static string IdOf(string instanceId)
+        {
+            string own = (instanceId ?? "").Substring((instanceId ?? "").LastIndexOf('\\') + 1);
+            return new string(own.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// The ends of the IDs of some devices that tell them apart: of each the last 4 characters, or
+        /// as many more as it takes; all of an ID that is shorter.
+        /// </summary>
+        internal static List<string> IdEnds(IList<string> instanceIds)
+        {
+            List<string> ids = instanceIds.Select(IdOf).ToList();
+            int longest = ids.Select(i => i.Length).DefaultIfEmpty(0).Max();
+            for (int length = 4; ; length++)
+            {
+                List<string> ends = ids.Select(i => i.Length > length ? i.Substring(i.Length - length) : i).ToList();
+                if (length >= longest || ends.Distinct(StringComparer.Ordinal).Count() == ends.Count)
+                    return ends;
+            }
         }
 
         static string VidPidOf(string instance)
@@ -140,10 +259,12 @@ namespace VMacM.Usb
             {
                 if (drives.TryGetValue(d.InstanceId, out string why))
                     d.Refusal = why;
-                // Windows' Apple Mobile Device Service keeps an iPhone busy for usbipd-win; iPhone.cmd
-                // hands it to macOS past that service, and refuses one usbipd-win shares.
-                else if (string.Equals(d.VidPid, "05ac:12a8", StringComparison.OrdinalIgnoreCase))
-                    d.Refusal = "iPhone.cmd connects it to macOS";
+                else if (d.AppleMobile)
+                {
+                    if (d.Present && !d.Shared)
+                        d.Warning = "Windows and its apps, such as Apple Devices and iTunes, can't use it while it is shared with macOS, " +
+                                    "also while no VM runs. \"Give back to Windows\" in the VM's USB devices, or \"vmacmctl usb-unshare\", gives it back to them.";
+                }
                 else if (d.Present && Role(d.InstanceId) is string role)
                     d.Warning = $"It is a {role} of Windows, which can't use it while macOS has it.";
                 else if (d.Present && d.Vm == null && Letters(VolumesOf(d.InstanceId)) is string letters)
@@ -360,6 +481,19 @@ namespace VMacM.Usb
             return Encoding.Unicode.GetString(buffer, 0, length).TrimEnd('\0').Trim();
         }
 
+        /// <summary>
+        /// The product name a device that is not plugged in reported when it last was: Windows keeps
+        /// it with its record of the device. Null where Windows has none.
+        /// </summary>
+        static string ReportedName(string instanceId)
+        {
+            const uint CM_LOCATE_DEVNODE_PHANTOM = 1;
+            if (CM_Locate_DevNodeW(out uint node, instanceId, CM_LOCATE_DEVNODE_PHANTOM) != 0)
+                return null;
+            string own = BusReported(node);
+            return string.IsNullOrWhiteSpace(own) ? null : own;
+        }
+
         /// <summary>The device nodes under a node: its interfaces, and what Windows made of them.</summary>
         static IEnumerable<uint> Descendants(uint node, int depth = 0)
         {
@@ -379,6 +513,8 @@ namespace VMacM.Usb
         static readonly string[] Generic =
         {
             "USB Mass Storage Device", "USB Composite Device", "USB Input Device", "USB Device", "Unknown USB Device", "USB-Massenspeichergerät",
+            // Windows' name for every iPhone, iPad and iPod touch; each reports which of them it is.
+            "Apple Mobile Device USB Composite Device",
         };
 
         /// <summary>
@@ -429,26 +565,95 @@ namespace VMacM.Usb
         }
 
         /// <summary>
-        /// The device that @key names: its bus ID, its instance ID, VID:PID, or a part of its name.
-        /// The VM's own list of devices passes its entries (an instance ID and VID:PID) as keys too.
+        /// The device of this PC that @key names: its bus ID, its instance ID, VID:PID, its name, a
+        /// part of its name, or the end of its ID. An error where none matches, or several: that one
+        /// says how to name each of them.
         /// </summary>
-        public static UsbDevice Find(List<UsbDevice> devices, string key)
+        public static UsbDevice Find(List<UsbDevice> devices, string key) =>
+            TryFind(devices, key) ?? throw new VMacException($"No USB device of this PC matches {key.Trim()}. vmacmctl usb-list lists them.");
+
+        /// <summary>
+        /// The one of @devices that @key names, as Find reads it; null where none does. @which says
+        /// what the devices are, for the error where several match.
+        /// </summary>
+        public static UsbDevice TryFind(IList<UsbDevice> devices, string key, string which = "USB devices")
         {
             if (string.IsNullOrWhiteSpace(key))
                 throw new VMacException("Name the USB device: its bus ID, VID:PID or name, as vmacmctl usb-list shows it.");
             key = key.Trim();
-            UsbDevice one(IEnumerable<UsbDevice> found, string what)
+            List<UsbDevice> found = Matches(devices, key);
+            if (found.Count > 1)
+                throw new VMacException($"{found.Count} {which} match {key}: {HowToName(found, devices)}.");
+            return found.FirstOrDefault();
+        }
+
+        /// <summary>
+        /// The devices that @key names in the first way that finds any: by bus ID, by instance ID, by
+        /// VID:PID, by the whole name, then by a part of the name or the end of the ID.
+        /// </summary>
+        static List<UsbDevice> Matches(IList<UsbDevice> devices, string key)
+        {
+            bool Is(string value) => string.Equals(value, key, StringComparison.OrdinalIgnoreCase);
+            var ways = new Func<UsbDevice, bool>[]
             {
-                var all = found.ToList();
-                if (all.Count > 1)
-                    throw new VMacException($"{all.Count} USB devices match {what}: name one by its bus ID ({string.Join(", ", all.Select(d => d.BusId))}).");
-                return all.FirstOrDefault();
+                d => Is(d.BusId),
+                d => Is(d.InstanceId),
+                d => Is(d.VidPid),
+                // "iPhone" is the iPhone, not also the "iPhone Dock"; two iPhones both have that name.
+                d => Is(d.BareName ?? d.Name) || Is(d.OwnName),
+                d => HasInName(d, key) || HasIdEnd(d, key),
+            };
+            foreach (Func<UsbDevice, bool> way in ways)
+            {
+                List<UsbDevice> found = devices.Where(way).ToList();
+                if (found.Count > 0)
+                    return found;
             }
-            return one(devices.Where(d => string.Equals(d.BusId, key, StringComparison.OrdinalIgnoreCase)), key)
-                ?? one(devices.Where(d => string.Equals(d.InstanceId, key, StringComparison.OrdinalIgnoreCase)), key)
-                ?? one(devices.Where(d => string.Equals(d.VidPid, key, StringComparison.OrdinalIgnoreCase)), key)
-                ?? one(devices.Where(d => d.Name.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0), key)
-                ?? throw new VMacException($"No USB device of this PC matches {key}. vmacmctl usb-list lists them.");
+            return new List<UsbDevice>();
+        }
+
+        static bool HasInName(UsbDevice d, string key) =>
+            (d.Name ?? "").IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0 || (d.OwnName ?? "").IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>
+        /// Whether the device's ID ends with @key: 4 of its letters and digits or more, as a name
+        /// shows them ("A1B2"), up to the whole serial number, with dashes or without, as Finder and
+        /// Xcode show an iPhone's identifier.
+        /// </summary>
+        static bool HasIdEnd(UsbDevice d, string key)
+        {
+            string end = new string(key.Where(char.IsLetterOrDigit).ToArray());
+            return end.Length >= 4 && IdOf(d.InstanceId).EndsWith(end, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// How to name one of several devices a key matched: each one's bus ID, and for one that is
+        /// not plugged in the end of its ID.
+        /// </summary>
+        static string HowToName(List<UsbDevice> found, IList<UsbDevice> devices)
+        {
+            bool plugged = found.Any(d => d.Present), unplugged = found.Any(d => !d.Present);
+            string how = !unplugged ? "name one by its bus ID" :
+                !plugged ? "name one by the end of its ID" :
+                "name one by its bus ID, or by the end of its ID where it is not plugged in";
+            return $"{how} ({string.Join(", ", found.Select(d => d.BusId ?? IdEndOf(d, devices)))})";
+        }
+
+        /// <summary>
+        /// The shortest end of a device's ID, from 4 characters on, that names it alone among
+        /// @devices; its whole instance ID where no end does.
+        /// </summary>
+        static string IdEndOf(UsbDevice d, IList<UsbDevice> devices)
+        {
+            string id = IdOf(d.InstanceId);
+            for (int length = 4; length <= id.Length; length++)
+            {
+                string end = id.Substring(id.Length - length);
+                List<UsbDevice> named = Matches(devices, end);
+                if (named.Count == 1 && named[0] == d)
+                    return end;
+            }
+            return d.InstanceId;
         }
 
         // -------------------------------------------------- what each VM has
@@ -503,6 +708,97 @@ namespace VMacM.Usb
                     TryDelete(f);
             }
             return list;
+        }
+
+        /// <summary>
+        /// The devices the VM has now, to name one of them: each as @listed, the list of this PC's
+        /// devices, has it, with the name that tells it apart there; as its bridge noted it where the
+        /// list does not have it.
+        /// </summary>
+        public static List<UsbDevice> Held(Vm vm, IList<UsbDevice> listed)
+        {
+            var held = new List<UsbDevice>();
+            foreach (Connection c in Connections(vm))
+            {
+                UsbDevice d = listed.FirstOrDefault(x => string.Equals(x.InstanceId, c.InstanceId, StringComparison.OrdinalIgnoreCase));
+                held.Add(new UsbDevice
+                {
+                    // The port its bridge took it at: the list has none for a device that just left it.
+                    BusId = d?.BusId ?? c.BusId,
+                    InstanceId = c.InstanceId ?? "",
+                    Name = d?.Name ?? c.Name ?? "USB device",
+                    BareName = d?.BareName ?? c.Name ?? "USB device",
+                    OwnName = d?.OwnName,
+                    VidPid = d?.VidPid ?? c.VidPid ?? "",
+                    Shared = d?.Shared ?? false,
+                    Vm = vm.Name,
+                });
+            }
+            return held;
+        }
+
+        /// <summary>
+        /// The devices the VM takes at its start, to name one of them, in the order of @entries: each
+        /// as @listed, the list of this PC's devices, has it, with its port and the name that tells
+        /// it apart there; as the entry noted it where this PC knows the device no longer. Those of
+        /// one name that no port tells apart, as two iPhones that are away, show the ends of their IDs.
+        /// </summary>
+        public static List<UsbDevice> AtStart(IList<UsbDeviceEntry> entries, IList<UsbDevice> listed)
+        {
+            var devices = new List<UsbDevice>();
+            foreach (UsbDeviceEntry e in entries)
+            {
+                UsbDevice d = listed.FirstOrDefault(x => string.Equals(x.InstanceId, e.InstanceId, StringComparison.OrdinalIgnoreCase));
+                string noted = e.Name ?? "USB device";
+                string own = d == null ? ReportedName(e.InstanceId ?? "") : null;
+                devices.Add(new UsbDevice
+                {
+                    BusId = d?.BusId,
+                    InstanceId = e.InstanceId ?? "",
+                    Name = d?.Name ?? noted,
+                    BareName = d?.BareName ?? noted,
+                    OwnName = d != null ? d.OwnName : own != null && !string.Equals(own, noted, StringComparison.OrdinalIgnoreCase) ? own : null,
+                    IdEnd = d?.IdEnd,
+                    VidPid = d?.VidPid ?? e.VidPid ?? "",
+                    Shared = d?.Shared ?? false,
+                });
+            }
+            foreach (var same in devices.GroupBy(d => d.BareName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            {
+                var plain = same.Where(d => !d.Present && d.Name == d.BareName).ToList();
+                List<string> ends = IdEnds(plain.Select(d => d.InstanceId).ToList());
+                for (int i = 0; i < plain.Count; i++)
+                {
+                    if (ends[i].Length == 0)
+                        continue;
+                    plain[i].IdEnd = ends[i];
+                    plain[i].Name = $"{plain[i].BareName} (ID {ends[i]})";
+                }
+            }
+            return devices;
+        }
+
+        /// <summary>
+        /// The names of the devices a VM takes at its start, in the order of @entries: those of one
+        /// name told apart by the ends of their IDs, which name them in a command.
+        /// </summary>
+        public static List<string> NamesAtStart(IList<UsbDeviceEntry> entries) =>
+            AtStart(entries, new List<UsbDevice>()).Select(d => d.Name).ToList();
+
+        /// <summary>
+        /// The entry of a VM's list that makes it take the device @d at its start: the one with its
+        /// instance ID. A device without a serial number has another instance ID in another port, and
+        /// its entry is then the one of its VID:PID whose own instance ID no device of @listed has,
+        /// where there is one such entry. Null where the VM does not take the device at its start.
+        /// </summary>
+        public static UsbDeviceEntry EntryOf(IList<UsbDeviceEntry> entries, UsbDevice d, IList<UsbDevice> listed)
+        {
+            UsbDeviceEntry own = entries.FirstOrDefault(e => string.Equals(e.InstanceId, d.InstanceId, StringComparison.OrdinalIgnoreCase));
+            if (own != null || string.IsNullOrEmpty(d.VidPid) || HasSerial(d.InstanceId))
+                return own;
+            List<UsbDeviceEntry> moved = entries.Where(e => string.Equals(e.VidPid, d.VidPid, StringComparison.OrdinalIgnoreCase) && !HasSerial(e.InstanceId) &&
+                                                            !listed.Any(x => string.Equals(x.InstanceId, e.InstanceId, StringComparison.OrdinalIgnoreCase))).ToList();
+            return moved.Count == 1 ? moved[0] : null;
         }
 
         static bool BridgeRuns(int pid)
@@ -581,31 +877,229 @@ namespace VMacM.Usb
         public static void Share(UsbDevice d, Action<string> status = null)
         {
             if (d.Shared)
+            {
+                // Shared, but Windows could not give it usbipd-win's driver while a program had it open.
+                if (d.Present && d.AppleMobile && !AppleUsb.Ready(d.InstanceId))
+                {
+                    AppleUsb.GetDriver(status);
+                    status?.Invoke($"Taking {d.Name} over from Windows (Windows asks for administrator rights)");
+                    Elevation.Srvctl("usb-helper", "share-apple", d.BusId);
+                }
+                else if (d.Present && WaitsForReplug(d.InstanceId))
+                {
+                    status?.Invoke($"Restarting the USB port of {d.Name} (Windows asks for administrator rights)");
+                    Elevation.Srvctl("usb-helper", "replug", d.BusId);
+                }
                 return;
+            }
             if (d.BusId == null)
                 throw new VMacException($"{d.Name} is not plugged in.");
+            if (d.AppleMobile)
+                AppleUsb.GetDriver(status);
             status?.Invoke($"Sharing {d.Name} with vMac-M's VMs (Windows asks for administrator rights)");
-            Elevation.Srvctl("usb-helper", "share", d.BusId);
+            if (d.AppleMobile)
+                Elevation.Srvctl("usb-helper", "share-apple", d.BusId);
+            else
+                Elevation.Srvctl("usb-helper", "share", d.BusId);
             d.Shared = true;
         }
 
-        /// <summary>Takes a device out of usbipd-win's sharing again.</summary>
-        public static void Unshare(UsbDevice d)
+        /// <summary>
+        /// Takes a device out of usbipd-win's sharing again, which Windows asks administrator rights
+        /// for: no VM takes it until it is shared again, and an iPhone or iPad is Windows' once more.
+        /// </summary>
+        public static void Unshare(UsbDevice d, Action<string> status = null)
         {
             if (!d.Shared)
                 return;
-            Elevation.Srvctl("usb-helper", "unshare", d.BusId ?? d.InstanceId);
+            if (d.Vm != null)
+                throw new VMacException($"The VM {d.Vm} has {d.Name}. Disconnect it there first.");
+            status?.Invoke($"Giving {d.Name} back to Windows (Windows asks for administrator rights)");
+            Elevation.Srvctl("usb-helper", d.AppleMobile ? "unshare-apple" : "unshare", d.BusId ?? d.InstanceId);
             d.Shared = false;
         }
+
+        /// <summary>Whether a VM takes the device at each of its starts.</summary>
+        public static bool Listed(string instanceId) =>
+            Vm.All(true).Any(v => v.Settings.UsbDevices.Any(e => string.Equals(e.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase)));
 
         /// <summary>The elevated part of sharing (vmacmsrvctl usb-helper share|unshare BUSID).</summary>
         public static void ShareElevated(string busId, bool share)
         {
             string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
-            RunResult r = Run.Program(usbipd, share ? new[] { "bind", "--busid", busId } : new[] { "unbind", "--busid", busId },
-                timeout: TimeSpan.FromMinutes(1));
+            RunResult r = Run.Program(usbipd, new[] { share ? "bind" : "unbind", "--busid", busId }, timeout: TimeSpan.FromMinutes(1));
             if (r.ExitCode != 0)
                 throw new VMacException($"usbipd-win did not {(share ? "share" : "stop sharing")} {busId}: {r.All.Trim()}");
+        }
+
+        /// <summary>
+        /// The elevated restart of a device's port (vmacmsrvctl usb-helper replug BUSID), for a device
+        /// that waits to be plugged in again before it gets usbipd-win's driver.
+        /// </summary>
+        public static void ReplugElevated(string busId)
+        {
+            string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
+            string instance = InstanceOf(usbipd, busId) ?? throw new VMacException($"There is no USB device {busId}.");
+            if (!CyclePort(instance))
+                throw new VMacException($"Windows did not restart the port of the USB device {busId} (error {Marshal.GetLastWin32Error()}). Unplug the device and plug it in again.");
+            for (int i = 0; i < 100 && WaitsForReplug(instance); i++)
+                Thread.Sleep(100);
+            Log.Info($"USB {busId}: its port was restarted");
+        }
+
+        /// <summary>The instance ID of the device at a bus ID, as usbipd-win knows it; null where there is none.</summary>
+        internal static string InstanceOf(string usbipd, string busId)
+        {
+            RunResult r = Run.Program(usbipd, new[] { "state" }, timeout: TimeSpan.FromSeconds(30));
+            if (r.ExitCode != 0 || !(Json.ParseAny(r.Output) is Dictionary<string, object> state) || !(state.Get("Devices") is object[] devices))
+                return null;
+            foreach (object o in devices)
+                if (o is Dictionary<string, object> d && d.Str("BusId") == busId)
+                    return d.Str("InstanceId");
+            return null;
+        }
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern int CM_Get_Device_Interface_List_SizeW(out int length, ref Guid interfaceClass, string deviceId, uint flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        static extern int CM_Get_Device_Interface_ListW(ref Guid interfaceClass, string deviceId, char[] buffer, int length, uint flags);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct UsbCyclePortParams
+        {
+            public uint ConnectionIndex;
+            public uint StatusReturned;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle device, uint code, ref UsbCyclePortParams input, int inputSize,
+            ref UsbCyclePortParams output, int outputSize, out int returned, IntPtr overlapped);
+
+        /// <summary>
+        /// Restarts the port of the hub a USB device is plugged into (IOCTL_USB_HUB_CYCLE_PORT), which
+        /// is to Windows as if the device were pulled and plugged in again: it leaves, whoever has it
+        /// open or not, and comes back with the driver Windows has for it now. Needs administrator
+        /// rights. False where Windows refuses.
+        /// </summary>
+        internal static bool CyclePort(string instanceId)
+        {
+            const uint IOCTL_USB_HUB_CYCLE_PORT = 0x220444;
+            using (SafeFileHandle h = OpenHub(instanceId, out uint port))
+            {
+                if (h == null)
+                    return false;
+                var p = new UsbCyclePortParams { ConnectionIndex = port };
+                return DeviceIoControl(h, IOCTL_USB_HUB_CYCLE_PORT, ref p, Marshal.SizeOf(typeof(UsbCyclePortParams)),
+                    ref p, Marshal.SizeOf(typeof(UsbCyclePortParams)), out _, IntPtr.Zero);
+            }
+        }
+
+        /// <summary>Opens the hub a device is plugged into, and says the number of the device's port on it. Null where Windows does not tell.</summary>
+        static SafeFileHandle OpenHub(string instanceId, out uint port)
+        {
+            port = 0;
+            var hubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8"); // GUID_DEVINTERFACE_USB_HUB
+            if (CM_Locate_DevNodeW(out uint node, instanceId, 0) != 0 || CM_Get_Parent(out uint hub, node, 0) != 0)
+                return null;
+            // The device's address on its hub is the number of its port (DEVPKEY_Device_Address, an int).
+            var key = new DevPropKey { Format = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Id = 30 };
+            var address = new byte[4];
+            int length = address.Length;
+            if (CM_Get_DevNode_PropertyBytes(node, ref key, out uint type, address, ref length, 0) != 0 || type != 0x07 || length != 4)
+                return null;
+            port = BitConverter.ToUInt32(address, 0);
+            var hubId = new StringBuilder(512);
+            if (port == 0 || CM_Get_Device_IDW(hub, hubId, hubId.Capacity, 0) != 0)
+                return null;
+            if (CM_Get_Device_Interface_List_SizeW(out int size, ref hubInterface, hubId.ToString(), 0) != 0 || size <= 1)
+                return null;
+            var paths = new char[size];
+            if (CM_Get_Device_Interface_ListW(ref hubInterface, hubId.ToString(), paths, size, 0) != 0)
+                return null;
+            string path = new string(paths).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (path == null)
+                return null;
+            SafeFileHandle h = Native.CreateFile(path, Native.GENERIC_WRITE, Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE,
+                IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero);
+            if (!h.IsInvalid)
+                return h;
+            h.Dispose();
+            return null;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "DeviceIoControl")]
+        static extern bool DeviceIoControlBytes(SafeFileHandle device, uint code, byte[] input, int inputSize, byte[] output, int outputSize,
+            out int returned, IntPtr overlapped);
+
+        /// <summary>
+        /// The speed a device runs at on its port, in USB/IP's numbers (1 low, 2 full, 3 high,
+        /// 5 SuperSpeed, 6 SuperSpeed Plus), as its hub knows it; high speed where the hub does not say.
+        /// </summary>
+        internal static uint SpeedOf(string instanceId)
+        {
+            const uint IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX = 0x220448, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 = 0x22045C;
+            using (SafeFileHandle h = OpenHub(instanceId, out uint port))
+            {
+                if (h == null)
+                    return 3;
+                // USB_NODE_CONNECTION_INFORMATION_EX_V2: the port, the structure's size, the protocols asked
+                // about (USB 1.1, 2.0 and 3.0), and the hub's flags for the connection. The older request
+                // knows no speed above high speed.
+                var v2 = new byte[16];
+                BitConverter.GetBytes(port).CopyTo(v2, 0);
+                BitConverter.GetBytes(v2.Length).CopyTo(v2, 4);
+                BitConverter.GetBytes(7).CopyTo(v2, 8);
+                if (DeviceIoControlBytes(h, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, v2, v2.Length, v2, v2.Length, out _, IntPtr.Zero))
+                {
+                    uint flags = BitConverter.ToUInt32(v2, 12);
+                    if ((flags & 4) != 0) // DeviceIsOperatingAtSuperSpeedPlusOrHigher
+                        return 6;
+                    if ((flags & 1) != 0) // DeviceIsOperatingAtSuperSpeedOrHigher
+                        return 5;
+                }
+                // USB_NODE_CONNECTION_INFORMATION_EX: the port, the device's descriptor (18 bytes), its configuration, its speed
+                var ex = new byte[1024];
+                BitConverter.GetBytes(port).CopyTo(ex, 0);
+                if (DeviceIoControlBytes(h, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, ex, ex.Length, ex, ex.Length, out _, IntPtr.Zero))
+                    return ex[23] == 0 ? 1u : ex[23] == 1 ? 2u : ex[23] == 3 ? 5u : 3u;
+            }
+            return 3;
+        }
+
+        /// <summary>
+        /// When Windows last started a device (DEVPKEY_Device_LastArrivalDate), which tells one
+        /// arrival of a device from its next one; 0 for a device that is not there.
+        /// </summary>
+        internal static long ArrivalOf(string instanceId)
+        {
+            if (CM_Locate_DevNodeW(out uint node, instanceId, 0) != 0)
+                return 0;
+            var key = new DevPropKey { Format = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), Id = 102 };
+            var time = new byte[8];
+            int length = time.Length;
+            // DEVPROP_TYPE_FILETIME (0x10)
+            return CM_Get_DevNode_PropertyBytes(node, ref key, out uint type, time, ref length, 0) == 0 && type == 0x10 && length == 8
+                ? BitConverter.ToInt64(time, 0) : 0;
+        }
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_DevNode_PropertyW")]
+        static extern int CM_Get_DevNode_PropertyBytes(uint node, ref DevPropKey key, out uint type, byte[] buffer, ref int length, uint flags);
+
+        /// <summary>
+        /// Whether Windows could not give the device its new driver while it was plugged in
+        /// (DEVPKEY_Device_IsRebootRequired): a program kept it open as usbipd-win's driver was to take
+        /// it. The device gets the driver as it is plugged in the next time.
+        /// </summary>
+        public static bool WaitsForReplug(string instanceId)
+        {
+            if (CM_Locate_DevNodeW(out uint node, instanceId, 0) != 0)
+                return false;
+            var key = new DevPropKey { Format = new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2"), Id = 16 };
+            var buffer = new byte[4];
+            int length = buffer.Length;
+            // DEVPROP_TYPE_BOOLEAN (0x11): one byte, 0xff for true
+            return CM_Get_DevNode_PropertyBytes(node, ref key, out uint type, buffer, ref length, 0) == 0 && type == 0x11 && length >= 1 && buffer[0] != 0;
         }
 
         // ----------------------------------------------------- connecting
@@ -631,6 +1125,16 @@ namespace VMacM.Usb
             if (d.Client != null)
                 throw new VMacException($"{d.Name} is attached to another USB/IP client ({d.Client}).");
             Share(d, status);
+            if (d.AppleMobile)
+            {
+                // Its port was restarted as it got its drivers: it is back within moments.
+                for (int i = 0; i < 50 && !AppleUsb.Ready(d.InstanceId); i++)
+                    Thread.Sleep(200);
+                if (!AppleUsb.Ready(d.InstanceId))
+                    throw new VMacException($"Windows has not started {d.Name} with the drivers that take it to macOS. Unplug it and plug it in again, then connect it once more.");
+            }
+            else if (WaitsForReplug(d.InstanceId))
+                throw new VMacException($"A program of Windows had {d.Name} open as vMac-M took it over. Unplug it and plug it in again, then connect it once more.");
             status?.Invoke($"Connecting {d.Name} to {vm.DisplayName}");
             // The bridge of the same build as this code, beside it; else the installed one.
             string ctl = Path.Combine(Path.GetDirectoryName(typeof(UsbDevices).Assembly.Location), "vmacmctl.exe");
@@ -686,6 +1190,23 @@ namespace VMacM.Usb
             catch (System.ComponentModel.Win32Exception)
             {
             }
+        }
+
+        /// <summary>
+        /// Takes a USB device from a VM and gives it back to Windows: Disconnect, and for an iPhone or
+        /// iPad that no VM takes at its start also the end of its sharing, without which Windows' apps
+        /// cannot use it. False where such a device stays shared, as a VM takes it at its start.
+        /// </summary>
+        public static bool GiveBack(Vm vm, string instanceId, Action<string> status = null)
+        {
+            Disconnect(vm, instanceId);
+            UsbDevice d = List().FirstOrDefault(x => string.Equals(x.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase));
+            if (d == null || !d.AppleMobile || !d.Shared)
+                return true;
+            if (Listed(instanceId))
+                return false;
+            Unshare(d, status);
+            return true;
         }
 
         /// <summary>Takes a USB device from a VM: QEMU unplugs it, its bridge ends, and Windows has it again.</summary>
@@ -824,10 +1345,13 @@ namespace VMacM.Usb
             foreach (UsbDeviceEntry entry in vm.Settings.UsbDevices)
             {
                 UsbDevice d = devices.FirstOrDefault(x => string.Equals(x.InstanceId, entry.InstanceId, StringComparison.OrdinalIgnoreCase));
-                // A device without a serial number has another instance ID in another port: its VID:PID finds it.
-                if (d == null && !string.IsNullOrEmpty(entry.VidPid))
+                // A device without a serial number has another instance ID in another port: its VID:PID finds it,
+                // among the devices the list names nowhere else. One with a serial number is itself in any
+                // port: a second iPhone does not stand in for the listed one that is away.
+                if (d == null && !string.IsNullOrEmpty(entry.VidPid) && !HasSerial(entry.InstanceId))
                 {
-                    var same = devices.Where(x => x.VidPid == entry.VidPid && x.Vm == null && x.Client == null).ToList();
+                    var same = devices.Where(x => x.VidPid == entry.VidPid && x.Vm == null && x.Client == null && !HasSerial(x.InstanceId) &&
+                                                  !vm.Settings.UsbDevices.Any(o => string.Equals(o.InstanceId, x.InstanceId, StringComparison.OrdinalIgnoreCase))).ToList();
                     if (same.Count == 1)
                         d = same[0];
                 }
@@ -836,6 +1360,12 @@ namespace VMacM.Usb
                 if (!d.Shared)
                 {
                     notes.Add($"{d.Name} is not shared any longer: connect it once from the VM's USB devices, which shares it again.");
+                    continue;
+                }
+                // Its setup needs administrator rights, which a start does not ask for.
+                if (d.AppleMobile && !AppleUsb.Ready(d.InstanceId))
+                {
+                    notes.Add($"Windows has {d.Name} without the drivers that take it to macOS: connect it once from the VM's USB devices, which sets it up again.");
                     continue;
                 }
                 try
@@ -853,24 +1383,115 @@ namespace VMacM.Usb
 
         // ----------------------------------------------------------- the bridge
 
+        /// <summary>How long a device that left Windows' USB has to come back, before its bridge gives it up.</summary>
+        static readonly TimeSpan ReturnWait = TimeSpan.FromSeconds(25);
+
+        /// <summary>Plugs a usb-redir device for the bridge into the VM's QEMU, and connects to its end of it.</summary>
+        static Socket PlugIn(Vm vm, string id, string socket)
+        {
+            if (File.Exists(socket))
+                File.Delete(socket);
+            using (var qmp = new QmpClient(vm.Socket("vmac-qmp")))
+            {
+                // What an earlier bridge of the device left
+                Unplug(qmp, id);
+                qmp.Execute("chardev-add", new Dictionary<string, object>
+                {
+                    ["id"] = id,
+                    ["backend"] = new Dictionary<string, object>
+                    {
+                        ["type"] = "socket",
+                        ["data"] = new Dictionary<string, object>
+                        {
+                            ["addr"] = new Dictionary<string, object> { ["type"] = "unix", ["data"] = new Dictionary<string, object> { ["path"] = socket } },
+                            ["server"] = true,
+                            ["wait"] = false,
+                        },
+                    },
+                });
+                qmp.Execute("device_add", new Dictionary<string, object>
+                {
+                    ["driver"] = "usb-redir",
+                    ["id"] = id,
+                    ["chardev"] = id,
+                    ["bus"] = "usb-bus.0",
+                });
+            }
+            return UnixEndPoint.Connect(socket, 10000);
+        }
+
         /// <summary>
-        /// vmacmctl usb-bridge VM BUSID: takes the device from Windows through usbipd-win, plugs a
-        /// usb-redir device into the VM's QEMU, and passes everything between them until the VM, the
-        /// device or a disconnect ends it. Says "ready" or "error: ..." on its output once QEMU has it.
+        /// Takes the bridge's device out of QEMU, and its chardev with it. QEMU lets go of the chardev
+        /// a moment after the device: asked again until it is gone.
+        /// </summary>
+        static void Unplug(QmpClient qmp, string id)
+        {
+            TryQmp(qmp, "device_del", id);
+            for (int i = 0; i < 30; i++)
+            {
+                try
+                {
+                    qmp.Execute("chardev-remove", new Dictionary<string, object> { ["id"] = id });
+                    return;
+                }
+                catch (VMacException e)
+                {
+                    // "Chardev 'ID' is busy" while the device still holds it; anything else: there is none.
+                    if (e.Message.IndexOf("busy", StringComparison.OrdinalIgnoreCase) < 0)
+                        return;
+                    Thread.Sleep(100);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Takes a device from Windows for its bridge: an iPhone or iPad through libusb0, which filters
+        /// it while it is shared (AppleUsb); any other through usbipd-win's USB/IP server.
+        /// </summary>
+        static IUsbTransport OpenDevice(UsbDevice d)
+        {
+            if (!d.AppleMobile)
+                return UsbIpClient.Import(d.BusId, attachedElsewhere: d.Client != null);
+            if (!AppleUsb.Ready(d.InstanceId))
+                throw new VMacException($"{d.Name} is not set up for macOS on this PC. Connect it from the VM's USB devices, which sets it up.");
+            // Windows starts a device's drivers a moment after the device.
+            for (int i = 0; ; i++)
+            {
+                try
+                {
+                    return Libusb0Transport.Open(d.InstanceId, d.BusId);
+                }
+                catch (VMacException) when (i < 20)
+                {
+                    Thread.Sleep(150);
+                }
+            }
+        }
+
+        /// <summary>
+        /// vmacmctl usb-bridge VM BUSID: takes the device from Windows, plugs a usb-redir device into
+        /// the VM's QEMU, and passes everything between them until the VM, the device or a
+        /// disconnect ends it. Says "ready" or "error: ..." on its output once QEMU has it.
+        ///
+        /// A device that leaves Windows' USB and comes back to its port within moments stays the
+        /// VM's: the bridge waits for it and plugs it into QEMU again, as the same port of a Mac
+        /// would see it leave and come. An iPhone does that when macOS switches it to the mode that
+        /// carries its network connection to the Mac, which Xcode's debugger, Instruments and Device
+        /// Hub talk through; other devices do it to start their firmware anew.
         /// </summary>
         public static int Bridge(string vmName, string busId)
         {
             TextWriter said = Console.Out;
             Vm vm;
             UsbDevice d;
-            UsbIpClient client;
+            IUsbTransport client;
             try
             {
                 vm = Vm.Get(vmName);
                 if (!vm.IsRunning)
                     throw new VMacException($"{vm.DisplayName} is not running.");
                 d = List().FirstOrDefault(x => x.BusId == busId) ?? throw new VMacException($"There is no USB device {busId}.");
-                client = UsbIpClient.Import(busId, attachedElsewhere: d.Client != null);
+                client = OpenDevice(d);
             }
             catch (VMacException e)
             {
@@ -886,36 +1507,7 @@ namespace VMacM.Usb
             Socket qemuSide = null;
             try
             {
-                if (File.Exists(socket))
-                    File.Delete(socket);
-                using (var qmp = new QmpClient(vm.Socket("vmac-qmp")))
-                {
-                    // What an earlier bridge of the device left
-                    TryQmp(qmp, "device_del", id);
-                    TryQmp(qmp, "chardev-remove", id);
-                    qmp.Execute("chardev-add", new Dictionary<string, object>
-                    {
-                        ["id"] = id,
-                        ["backend"] = new Dictionary<string, object>
-                        {
-                            ["type"] = "socket",
-                            ["data"] = new Dictionary<string, object>
-                            {
-                                ["addr"] = new Dictionary<string, object> { ["type"] = "unix", ["data"] = new Dictionary<string, object> { ["path"] = socket } },
-                                ["server"] = true,
-                                ["wait"] = false,
-                            },
-                        },
-                    });
-                    qmp.Execute("device_add", new Dictionary<string, object>
-                    {
-                        ["driver"] = "usb-redir",
-                        ["id"] = id,
-                        ["chardev"] = id,
-                        ["bus"] = "usb-bus.0",
-                    });
-                }
-                qemuSide = UnixEndPoint.Connect(socket, 10000);
+                qemuSide = PlugIn(vm, id, socket);
                 Json.Save(note, new Connection
                 {
                     InstanceId = d.InstanceId,
@@ -940,24 +1532,68 @@ namespace VMacM.Usb
             Console.SetOut(TextWriter.Null);
             Console.SetError(TextWriter.Null);
             string why;
+            int returns = 0;
             using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName(key)))
-            using (var stream = new NetworkStream(qemuSide, true))
             {
-                var bridge = new UsbRedirBridge(stream, client, m => Log.Info($"{vm.Name}: USB {d.Name}: {m}"));
-                bool asked = false;
-                var watcher = new Thread(() =>
+                for (;;)
                 {
-                    if (stop.WaitOne())
+                    UsbRedirBridge bridge;
+                    using (var stream = new NetworkStream(qemuSide, true))
                     {
-                        asked = true;
-                        bridge.Dispose();
+                        bridge = new UsbRedirBridge(stream, client, m => Log.Info($"{vm.Name}: USB {d.Name}: {m}"));
+                        var gone = new ManualResetEvent(false);
+                        var watcher = new Thread(() =>
+                        {
+                            if (WaitHandle.WaitAny(new WaitHandle[] { stop, gone }) == 0)
+                                bridge.Dispose();
+                        }) { IsBackground = true, Name = "USB stop" };
+                        watcher.Start();
+                        why = bridge.Run();
+                        gone.Set();
+                        watcher.Join();
+                        why += "; " + bridge.Statistics;
                     }
-                }) { IsBackground = true, Name = "USB stop" };
-                watcher.Start();
-                why = bridge.Run();
-                if (asked)
-                    why = "disconnected";
-                why += "; " + bridge.Statistics;
+                    if (stop.WaitOne(0))
+                    {
+                        why = "disconnected; " + bridge.Statistics;
+                        break;
+                    }
+                    if (!bridge.DeviceLeft || !vm.IsRunning)
+                        break;
+                    // The device left Windows' USB on its own. macOS sees it leave now, and come again if it does.
+                    Log.Info($"{vm.Name}: USB {d.Name} left ({why}); waiting for it to come back to its port");
+                    try
+                    {
+                        using (var qmp = new QmpClient(vm.Socket("vmac-qmp")))
+                            Unplug(qmp, id);
+                    }
+                    catch (Exception e) when (e is VMacException || e is IOException || e is SocketException)
+                    {
+                        why = e.Message;
+                        break;
+                    }
+                    client = OpenAgain(busId, d, stop, () => vm.IsRunning);
+                    if (client == null)
+                    {
+                        // An iPhone that is there without its drivers got Windows' own again as it came back.
+                        why = (d.AppleMobile && ArrivalOf(d.InstanceId) != 0 && !AppleUsb.Ready(d.InstanceId)
+                            ? "it came back with Windows' own drivers: connect it once more, which sets it up again; "
+                            : "it did not come back; ") + why;
+                        break;
+                    }
+                    try
+                    {
+                        qemuSide = PlugIn(vm, id, socket);
+                    }
+                    catch (Exception e) when (e is VMacException || e is IOException || e is SocketException || e is UnauthorizedAccessException)
+                    {
+                        client.Dispose();
+                        why = e.Message;
+                        break;
+                    }
+                    returns++;
+                    Log.Info($"{vm.Name}: USB {d.Name} is back, and macOS's again");
+                }
             }
             TryDelete(note);
             if (vm.IsRunning)
@@ -965,18 +1601,87 @@ namespace VMacM.Usb
                 try
                 {
                     using (var qmp = new QmpClient(vm.Socket("vmac-qmp")))
-                    {
-                        TryQmp(qmp, "device_del", id);
-                        TryQmp(qmp, "chardev-remove", id);
-                    }
+                        Unplug(qmp, id);
                 }
                 catch (Exception e) when (e is VMacException || e is IOException || e is SocketException)
                 {
                 }
             }
             TryDelete(socket);
-            Log.Info($"{vm.Name}: USB {d.Name} is Windows' again ({why})");
+            // An iPhone or iPad keeps its drivers for macOS until it is given back (AppleUsb).
+            Log.Info($"{vm.Name}: USB {d.Name} {(d.AppleMobile ? "left the VM and stays kept for macOS" : "is Windows' again")} " +
+                     $"({why}{(returns > 0 ? $"; it left and came back {returns} times" : "")})");
             return 0;
+        }
+
+        /// <summary>
+        /// Takes a device that left its port again once it is back: the same device (its instance ID,
+        /// which carries its serial number, or for a device without one its port and vendor), shared
+        /// as before. Null where it stays away for ReturnWait, the VM stops, or @stop is set.
+        /// </summary>
+        static IUsbTransport OpenAgain(string busId, UsbDevice was, WaitHandle stop, Func<bool> vmRuns)
+        {
+            DateTime until = DateTime.UtcNow + ReturnWait;
+            if (was.AppleMobile)
+            {
+                // The same iPhone, which its instance ID names, with the drivers Windows keeps for it.
+                while (DateTime.UtcNow < until)
+                {
+                    if (stop.WaitOne(100) || !vmRuns())
+                        return null;
+                    if (!AppleUsb.Ready(was.InstanceId))
+                        continue;
+                    try
+                    {
+                        return Libusb0Transport.Open(was.InstanceId, busId);
+                    }
+                    catch (VMacException)
+                    {
+                        // its drivers are still starting
+                    }
+                }
+                return null;
+            }
+            string vendor = (was.VidPid ?? "").Split(':')[0];
+            while (DateTime.UtcNow < until)
+            {
+                if (stop.WaitOne(300) || !vmRuns())
+                    return null;
+                UsbDevice now;
+                try
+                {
+                    now = List().FirstOrDefault(x => x.BusId == busId);
+                }
+                catch (VMacException)
+                {
+                    continue;
+                }
+                if (now == null || !now.Shared || now.Client != null)
+                    continue;
+                bool same = string.Equals(now.InstanceId, was.InstanceId, StringComparison.OrdinalIgnoreCase) ||
+                            (now.VidPid ?? "").StartsWith(vendor + ":", StringComparison.OrdinalIgnoreCase) && vendor.Length == 4 && !HasSerial(was.InstanceId);
+                if (!same)
+                    return null; // another device took the port
+                try
+                {
+                    return UsbIpClient.Import(busId);
+                }
+                catch (VMacException)
+                {
+                    // usbipd-win's driver is still starting on it
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Whether a device's instance ID ends in its own serial number: Windows makes up the last
+        /// part of the ID of a device without one from its port, and such a part has an ampersand.
+        /// </summary>
+        static bool HasSerial(string instanceId)
+        {
+            int last = (instanceId ?? "").LastIndexOf('\\');
+            return last >= 0 && instanceId.IndexOf('&', last) < 0;
         }
     }
 }

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -350,38 +351,147 @@ namespace VMacM
             public byte[] Output = new byte[0];
             public byte[] Errors = new byte[0];
             public bool TimedOut;
+            /// <summary>The program printed more than MaxOutput: Output or Errors end there.</summary>
+            public bool Cut;
             public string Text => Encoding.UTF8.GetString(Output);
             public string ErrorText => Encoding.UTF8.GetString(Errors);
+        }
+
+        /// <summary>The most a program's output or its errors may be: what fits one array.</summary>
+        public const long MaxOutput = 1L << 30;
+
+        /// <summary>
+        /// macOS's guest agent hands back what a program printed once the program ended. Of a program
+        /// that prints megabytes quickly it hands back pieces of 4 KiB in another order and leaves
+        /// some out (measured on macOS 27.2.1 with numbered lines: from 3 MB on, as a build's log
+        /// or a file through cat). So the program prints into two files in root's own folder
+        /// instead. A shell runs it so: $0 is the files' path without its ending, and what follows
+        /// is the program and its arguments. Output and errors of one piece each at most come back
+        /// with the agent's answer, each written once, and their files go at once; for more, the
+        /// shell says the files' path alone, and the agent reads them back piece by piece, in order.
+        ///
+        /// The shell is zsh, which stats, reads, writes and removes files itself (its modules files,
+        /// stat and system), and holds any byte in a variable: starting a program takes macOS 20 ms
+        /// here, and this way none starts but the one asked for. Without the modules, sh's programs do it.
+        /// </summary>
+        const string IntoFiles =
+            "if zmodload zsh/files zsh/stat zsh/system 2>/dev/null; then\n" +
+            "  \"$@\" > \"$0.out\" 2> \"$0.err\"; c=$?\n" +
+            "  zstat -A s +size -- \"$0.out\" \"$0.err\" 2>/dev/null\n" +
+            "  if (( ${s[1]:-9999} <= 4096 && ${s[2]:-9999} <= 4096 )); then\n" +
+            "    if (( s[1] > 0 )); then sysread -s 4096 b < \"$0.out\"; syswrite -- \"$b\"; fi\n" +
+            "    if (( s[2] > 0 )); then sysread -s 4096 b < \"$0.err\"; syswrite -o 2 -- \"$b\"; fi\n" +
+            "    rm -f -- \"$0.out\" \"$0.err\"\n" +
+            "  else\n" +
+            "    syswrite -o 2 -- \"$0\"\n" +
+            "  fi\n" +
+            "  exit $c\n" +
+            "fi\n" +
+            "exec /bin/sh -c '\n" +
+            "\"$@\" > \"$0.out\" 2> \"$0.err\"; c=$?\n" +
+            "set -- $(/usr/bin/stat -f %z \"$0.out\" \"$0.err\" 2>/dev/null)\n" +
+            "if [ \"${1:-9999}\" -le 4096 ] && [ \"${2:-9999}\" -le 4096 ]; then\n" +
+            "  [ \"$1\" -gt 0 ] && /bin/cat \"$0.out\"\n" +
+            "  [ \"$2\" -gt 0 ] && /bin/cat \"$0.err\" >&2\n" +
+            "  /bin/rm -f \"$0.out\" \"$0.err\"\n" +
+            "else\n" +
+            "  printf %s \"$0\" >&2\n" +
+            "fi\n" +
+            "exit $c' \"$0\" \"$@\"\n";
+
+        /// <summary>
+        /// How long to wait before the next look at a program that runs since @elapsedMs: 15 ms in its
+        /// first 300 ms, in which most commands end, then a quarter of the time it has run, half a second at most.
+        /// </summary>
+        static int NextWait(long elapsedMs) => elapsedMs < 300 ? 15 : (int)Math.Min(500, elapsedMs / 4);
+
+        /// <summary>The request that runs a program with its output in the files of @files.</summary>
+        static Dictionary<string, object> ExecRequest(string path, IEnumerable<string> args, byte[] input, out string files)
+        {
+            files = "/private/var/root/.vmac-m-exec-" + Guid.NewGuid().ToString("n");
+            // -f: none of zsh's startup files, which are the user's to write
+            var all = new List<string> { "-f", "-c", IntoFiles, files, path };
+            all.AddRange(args);
+            var a = new Dictionary<string, object> { ["path"] = "/bin/zsh", ["arg"] = all.ToArray(), ["capture-output"] = true };
+            if (input != null)
+                a["input-data"] = Convert.ToBase64String(input);
+            return a;
+        }
+
+        /// <summary>
+        /// The result of a program that ended: what came with the agent's answer, or, where the
+        /// shell names the program's files instead, what they hold; the files go then.
+        /// </summary>
+        ExecResult Collect(Dictionary<string, object> status, string files)
+        {
+            var r = new ExecResult { ExitCode = (int)status.Long("exitcode", -1) };
+            if (status.Str("out-data") is string o)
+                r.Output = Convert.FromBase64String(o);
+            if (status.Str("err-data") is string e)
+                r.Errors = Convert.FromBase64String(e);
+            if (r.Output.Length == 0 && Encoding.UTF8.GetString(r.Errors) == files)
+            {
+                r.Output = TakeFile(files + ".out", ref r.Cut);
+                r.Errors = TakeFile(files + ".err", ref r.Cut);
+                RemoveFiles(files);
+            }
+            return r;
+        }
+
+        byte[] TakeFile(string remote, ref bool cut)
+        {
+            try
+            {
+                return ReadFile(remote, MaxOutput, ref cut);
+            }
+            catch (VMacException)
+            {
+                return new byte[0]; // the shell could not make it
+            }
+        }
+
+        /// <summary>Removes a program's output files, which it may not have made.</summary>
+        void RemoveFiles(string files)
+        {
+            try
+            {
+                var started = Execute("guest-exec", new Dictionary<string, object>
+                {
+                    ["path"] = "/bin/rm", ["arg"] = new[] { "-f", files + ".out", files + ".err" }, ["capture-output"] = false,
+                }) as Dictionary<string, object>;
+                long pid = started.Long("pid");
+                // The agent keeps its record of a program until it was asked for the program's end.
+                for (int i = 0; i < 100; i++)
+                {
+                    var s = Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = pid }) as Dictionary<string, object>;
+                    if (s.Bool("exited"))
+                        return;
+                    Thread.Sleep(20);
+                }
+            }
+            catch (VMacException)
+            {
+            }
         }
 
         /// <summary>Runs a program in macOS as root and waits for it.</summary>
         public ExecResult Exec(string path, IEnumerable<string> args, byte[] input = null, int timeoutMs = 600000,
             Action<ExecResult> progress = null)
         {
-            var a = new Dictionary<string, object> { ["path"] = path, ["arg"] = args.ToArray(), ["capture-output"] = true };
-            if (input != null)
-                a["input-data"] = Convert.ToBase64String(input);
-            var started = Execute("guest-exec", a) as Dictionary<string, object>;
+            var started = Execute("guest-exec", ExecRequest(path, args, input, out string files)) as Dictionary<string, object>;
             long pid = started.Long("pid");
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            int delay = 50;
+            var running = Stopwatch.StartNew();
             while (true)
             {
-                Thread.Sleep(delay);
-                delay = Math.Min(500, delay * 2);
+                Thread.Sleep(NextWait(running.ElapsedMilliseconds));
                 var s = Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = pid }) as Dictionary<string, object>;
                 if (s.Bool("exited"))
-                {
-                    var r = new ExecResult { ExitCode = (int)s.Long("exitcode", -1) };
-                    if (s.Str("out-data") is string o)
-                        r.Output = Convert.FromBase64String(o);
-                    if (s.Str("err-data") is string e)
-                        r.Errors = Convert.FromBase64String(e);
-                    return r;
-                }
+                    return Collect(s, files);
                 if (DateTime.UtcNow > deadline)
                 {
                     EndProcessTree(pid);
+                    RemoveFiles(files);
                     return new ExecResult { TimedOut = true };
                 }
             }
@@ -443,35 +553,27 @@ namespace VMacM
         public static ExecResult ExecShared(Vm vm, string path, IEnumerable<string> args, byte[] input = null, int timeoutMs = 600000,
             CancellationToken cancel = default)
         {
-            var a = new Dictionary<string, object> { ["path"] = path, ["arg"] = args.ToArray(), ["capture-output"] = true };
-            if (input != null)
-                a["input-data"] = Convert.ToBase64String(input);
+            Dictionary<string, object> a = ExecRequest(path, args, input, out string files);
             long pid;
             using (var qga = new QgaClient(vm, 15000))
                 pid = (qga.Execute("guest-exec", a) as Dictionary<string, object>).Long("pid");
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            int delay = 50;
+            var running = Stopwatch.StartNew();
             while (true)
             {
-                bool stopped = cancel.WaitHandle.WaitOne(delay);
-                delay = Math.Min(500, delay * 2);
+                bool stopped = cancel.WaitHandle.WaitOne(NextWait(running.ElapsedMilliseconds));
                 using (var qga = new QgaClient(vm, 15000))
                 {
                     if (stopped || DateTime.UtcNow > deadline)
                     {
                         qga.EndProcessTree(pid);
+                        qga.RemoveFiles(files);
                         cancel.ThrowIfCancellationRequested();
                         return new ExecResult { TimedOut = true };
                     }
                     var s = qga.Execute("guest-exec-status", new Dictionary<string, object> { ["pid"] = pid }) as Dictionary<string, object>;
-                    if (!s.Bool("exited"))
-                        continue;
-                    var r = new ExecResult { ExitCode = (int)s.Long("exitcode", -1) };
-                    if (s.Str("out-data") is string o)
-                        r.Output = Convert.FromBase64String(o);
-                    if (s.Str("err-data") is string e)
-                        r.Errors = Convert.FromBase64String(e);
-                    return r;
+                    if (s.Bool("exited"))
+                        return qga.Collect(s, files);
                 }
             }
         }
@@ -528,13 +630,26 @@ namespace VMacM
 
         public byte[] ReadFile(string remote, long limit = 64 * 1024 * 1024)
         {
+            bool cut = false;
+            return ReadFile(remote, limit, ref cut);
+        }
+
+        /// <summary>Reads a file of macOS, up to @limit bytes; @cut becomes true where the file has more.</summary>
+        public byte[] ReadFile(string remote, long limit, ref bool cut)
+        {
             var h = Convert.ToInt64(Execute("guest-file-open", new Dictionary<string, object> { ["path"] = remote, ["mode"] = "r" }));
             var ms = new MemoryStream();
             try
             {
-                while (ms.Length < limit)
+                while (true)
                 {
-                    var r = Execute("guest-file-read", new Dictionary<string, object> { ["handle"] = h, ["count"] = 48 * 1024 }) as Dictionary<string, object>;
+                    if (ms.Length >= limit)
+                    {
+                        cut = true;
+                        break;
+                    }
+                    long want = Math.Min(48 * 1024, limit - ms.Length);
+                    var r = Execute("guest-file-read", new Dictionary<string, object> { ["handle"] = h, ["count"] = want }) as Dictionary<string, object>;
                     if (r.Str("buf-b64") is string b && b.Length > 0)
                     {
                         byte[] bytes = Convert.FromBase64String(b);

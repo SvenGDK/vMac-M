@@ -145,6 +145,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--memsize MB` | memory in MB |
 | `--displays N` | displays, 1 to 4, each in a window |
 | `--resolution WxH` | the size each window opens at, such as `1920x1080` |
+| `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
 | `--ssh-port NUMBER` | SSH from Windows: `localhost:NUMBER` leads to macOS's SSH; 0 for none |
 | `--startup-view window\|coherence\|headless` | how it starts |
 | `--autostart off\|user-logon\|start-host` | start with Windows: as you sign in, or as Windows starts (needs the service) |
@@ -163,7 +164,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--smart-card-del READER` | give macOS a reader's card no longer |
 | `--smart-card-exclusive on\|off` | Windows does not use the cards while macOS has them |
 | `--usb-add DEVICE` | macOS takes a USB device of this PC at each start, and as it is plugged in: its bus ID, `VID:PID` or name |
-| `--usb-del DEVICE` | macOS takes a USB device no longer |
+| `--usb-del DEVICE` | macOS takes a USB device no longer: named the same way, or by the end of its ID ([USB devices](#usb-list-usb-connect-usb-disconnect-usb-unshare)) |
 | `--device-add hdd --device N` | give macOS a whole drive of this PC: its number from `vmacmsrvctl disk-list` |
 | `--device-del N` | give a drive back to Windows |
 | `--qemu-args ARGS` | more QEMU arguments of your own, in one string quoted as a POSIX shell quotes; empty for none |
@@ -176,6 +177,8 @@ vmacmctl enter VM [--user NAME]
 ```
 
 `exec` runs a command in macOS and passes on what it prints and its exit code. One argument runs in the shell, so pipes and quotes work as in Terminal; more arguments run the program directly. It runs as root; `--user` runs it as that user, in a login shell with the user's PATH (Homebrew's too) and in the user's session of macOS, where the clipboard (`pbcopy`, `pbpaste`), `open` and the Simulator work as in Terminal.
+
+What the command prints arrives whole and in order, whatever its size up to 1 GB, binary data too. In a Command Prompt, `vmacmctl exec VM tar -cf - FOLDER > folder.tar` copies a folder out of macOS; Windows PowerShell 5 rewrites binary data on its way into a file, so run such a line through `cmd /c` there. Have a command with more than 1 GB to say write a file.
 
 What you pipe into `exec` goes to the command's input, once it ended. A script whose own input stays open, as on many CI systems and in background jobs, passes `-n`: the command gets no input, and `exec` doesn't wait for one. `--timeout` stops the command after that many seconds (3600). A stop, by `--timeout` or Ctrl+C, ends the command in macOS with every program it started.
 
@@ -225,17 +228,31 @@ vmacmctl installtools VM
 
 Puts vMac-M's tools into a running macOS again. vMac-M does that by itself where they are older than its own.
 
-### usb-list, usb-connect, usb-disconnect
+### usb-list, usb-connect, usb-disconnect, usb-unshare
 
 ```
 vmacmctl usb-list [VM] [-j]
 vmacmctl usb-connect VM DEVICE [--always]
 vmacmctl usb-disconnect VM DEVICE [--forget]
+vmacmctl usb-unshare DEVICE
 ```
 
-`usb-list` lists this PC's USB devices: their bus IDs, `VID:PID` and names, which VM has each, and why no VM can have some, such as the iPhone (`iPhone.cmd` connects it) or a device with the drive vMac-M runs from. `usb-connect` gives a running VM a device, by its bus ID, `VID:PID` or name; `--always` also at each start of the VM, and as it is plugged in. `usb-disconnect` gives it back to Windows; `--forget` also ends `--always`. They need [usbipd-win](https://github.com/dorssel/usbipd-win): `vmacmsrvctl usb-setup` installs it.
+`usb-list` lists this PC's USB devices: their bus IDs, `VID:PID` and names, which VM has each, and why no VM can have some, such as a device with the drive vMac-M runs from. `usb-connect` gives a running VM a device, by its bus ID, `VID:PID` or name; `--always` also at each start of the VM, and as it is plugged in. `usb-disconnect` gives it back to Windows; `--forget` also ends `--always`. They need [usbipd-win](https://github.com/dorssel/usbipd-win): `vmacmsrvctl usb-setup` installs it.
 
 A USB drive goes to macOS once Windows lets go of its volumes; while programs of Windows have files open on it, `usb-connect` says so and the drive stays with Windows.
+
+An iPhone or iPad gets drivers of its own for macOS as it is first connected, which Windows asks administrator rights for, and keeps them: while no VM has it, `usb-list` shows it as **shared, kept for macOS**, and Windows' apps don't see it. `usb-disconnect` gives it back to Windows where no VM takes it at its start; `usb-unshare` gives it back in any case, and ends the sharing of any other device too.
+
+A device that is not plugged in is listed under Windows' name for it, which for an iPhone is `Apple Mobile Device USB Composite Device`. The name the device gives itself, `iPhone`, names it all the same.
+
+Devices of one name, as two iPhones, take more than the name:
+
+| The device is | Name it by | `usb-list` shows it as |
+|---|---|---|
+| plugged in | its bus ID | `iPhone (port 1-19)` |
+| not plugged in | the end of its ID | `Apple Mobile Device USB Composite Device (ID A1B2)` |
+
+`vmacmctl usb-unshare A1B2` gives that second one back to Windows. The ID is the device's serial number, which for an iPhone is the identifier that Finder and Xcode show; more of it, or all of it, names the device too, plugged in or not. `vmacmctl list VM -i` shows the same IDs for two devices of one name that a VM takes at its start, for `usb-disconnect --forget` and `set --usb-del`. Where `DEVICE` fits several devices, the command changes nothing and says how to name each.
 
 ## Xcode
 
@@ -343,14 +360,14 @@ Shows vMac-M's state on this PC: its version, the data folder and its free space
 ### set
 
 ```
-vmacmsrvctl set [--backup-folder FOLDER] [--start-with-windows on|off] [--coherence-menu-bar on|off] [--developer-tools on|off]
+vmacmsrvctl set [--backup-folder FOLDER] [--start-with-windows on|off] [--coherence-menu-bar on|off|always] [--developer-tools on|off]
 ```
 
 | Option | |
 |---|---|
 | `--backup-folder FOLDER` | where backups of VMs go; the ones in the folder before stay there |
 | `--start-with-windows on\|off` | the vMac-M app starts as you sign in, and starts the VMs set to `user-logon` |
-| `--coherence-menu-bar on\|off` | Coherence shows macOS's menu bar at the top of the screen |
+| `--coherence-menu-bar on\|off\|always` | Coherence shows macOS's menu bar at the top of the screen: while a window of macOS is in front (`on`), all the time (`always`), or never (`off`) |
 | `--developer-tools on\|off` | vMac-M's extension in Visual Studio, and Xcode's build service in the VMs for it and the `xcode-...` commands. `on` puts them in, `off` takes them out again: the extension leaves Visual Studio, and the build service each running VM. |
 
 ### usb-setup

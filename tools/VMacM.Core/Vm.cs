@@ -53,6 +53,14 @@ namespace VMacM
         public bool ShareClipboard { get; set; } = true;
         /// <summary>window, coherence or headless</summary>
         public string StartupView { get; set; } = "window";
+        /// <summary>
+        /// The most pictures a second macOS's display shows, in hertz; 0: as many as the PC's screen.
+        /// macOS draws one for each refresh while anything on its screen moves, and its emulated
+        /// processor cannot draw the 144 or 240 a second of a fast screen: it spends a whole processor
+        /// on trying, and everything else in macOS waits behind it.
+        /// </summary>
+        public int DisplayRefresh { get; set; } = DefaultDisplayRefresh;
+        public const int DefaultDisplayRefresh = 60;
         public bool RollbackMode { get; set; }
         /// <summary>off, logon (when you sign in to Windows) or service (as Windows starts)</summary>
         public string Autostart { get; set; } = "off";

@@ -361,10 +361,17 @@ namespace VMacM
         public string BackupFolder { get; set; }
         public bool StartWithWindows { get; set; }
         public bool CoherenceMenuBar { get; set; } = true;
+        /// <summary>
+        /// Coherence shows macOS's menu bar all the time, also while no window of macOS is in front or open:
+        /// Finder's menus, the Apple menu and Spotlight stay in reach. Windows keeps its own windows below it.
+        /// </summary>
+        public bool CoherenceMenuBarAlways { get; set; }
         public string ControlCenterView { get; set; } = "tiles";
         /// <summary>Visual Studio's extension and Xcode in the VMs (DeveloperTools); null until decided.</summary>
         public bool? DeveloperTools { get; set; }
         /// <summary>vMac-M installed usbipd-win, and turned off the rule of Windows' firewall that lets the local network reach it.</summary>
         public bool UsbipdByVMacM { get; set; }
+        /// <summary>Setup asked for administrator rights once to remove what the first iPhone connection left in Windows (OldIphoneTool).</summary>
+        public bool OldIphoneToolAsked { get; set; }
     }
 }

@@ -62,6 +62,8 @@ In its window, macOS takes the mouse and the keyboard once you click into it. **
 
 At each start, macOS waits at its login window until you sign in. vMac-M's agent, and with it the clipboard and Coherence, starts as you sign in. **Automatically log in as** in macOS's System Settings > Users & Groups skips the login window.
 
+**Pictures a second.** macOS draws a picture for each refresh of its display while anything on it moves, and its emulated processor needs about 10 ms for one. So macOS's display runs at 60 pictures a second by default, also on a 144 or 240 Hz screen, where it used to keep one processor busy all the time and still reach only 75. **Settings > Hardware > Pictures a second** offers 120, and as many as the PC's screen shows; `vmacmctl set VM --display-refresh` takes any number from 24 to 480. On a screen whose rate is no multiple of the number, the display takes the nearest whole part of the screen's rate: 72 on a 144 Hz screen, 55 on 165 Hz. The setting counts from the VM's next start.
+
 ## Coherence
 
 In Coherence the VM's window stays, hidden from the screen and as large as the screen it was on, and macOS draws on in it. vMac-M shows each window of macOS in a window of Windows of the same size and place, with a live picture of that part of macOS's screen, and passes the mouse and the keyboard on to macOS.
@@ -70,7 +72,9 @@ In Coherence the VM's window stays, hidden from the screen and as large as the s
 
 - Each macOS window has its own button on the taskbar, with its app's icon. The buttons of one app group together, as Windows groups its own apps.
 - **Pin to taskbar** on such a button pins the macOS app. The pinned button opens the app, and starts the VM in Coherence first where it is off.
+- Each window has the rounded corners macOS gives it, in macOS's own shape, and Windows' shadow.
 - macOS's menu bar shows at the top of the screen while one of its windows is in front. **Settings > Show macOS's menu bar in Coherence** in the Control Center turns it off.
+- **Settings > Always show Finder's menu bar in Coherence** keeps the bar on screen all the time, also while no window of macOS is open or in front: Finder's menus, the Apple menu, Spotlight and the Control Center of macOS stay in reach without a Terminal. The bar then takes its row at the top of the screen as the taskbar takes its own at the bottom: Windows' maximized windows end below it. A program of Windows that fills the whole screen, such as a game or a video, covers it.
 - Menus, pop-ups and notifications of macOS show above the other windows, where macOS puts them.
 - The pointer takes macOS's look over macOS's windows.
 - **Close window** on a taskbar button closes the macOS window, as its close button does. Minimizing a Coherence window hides it on Windows; macOS keeps it where it is.
@@ -131,7 +135,7 @@ The connection reaches Docker Desktop only from the VM it belongs to: vMac-M acc
 
 ## SSH and the network
 
-macOS uses the internet connection of the PC and shows it as Ethernet. Windows reaches macOS only through what you open:
+macOS uses the internet connection of the PC, whichever Windows has, and shows it as Ethernet. It has no Wi-Fi and no Bluetooth of its own: macOS for Apple silicon drives Apple's chips alone, so it lists no Wi-Fi device, and its Bluetooth controller stays off. Windows reaches macOS only through what you open:
 
 - **SSH:** set a number in **Settings > Hardware > SSH from Windows**, such as 2222, and turn on **Remote Login** in macOS's System Settings > General > Sharing. `ssh -p 2222 you@localhost` then reaches macOS; `vmacmctl enter VM` opens the same shell. Each VM needs a number of its own: a clone gets none until you give it one.
 
@@ -220,6 +224,8 @@ A running macOS can have a USB device of the PC, as a Mac has a device plugged i
 2. Select a device and choose **Connect**, or `vmacmctl usb-connect VM DEVICE` with its bus ID, `VID:PID` or name from `vmacmctl usb-list`. **Disconnect** or `vmacmctl usb-disconnect` gives it back to Windows.
 3. Checked devices (`usb-connect --always`, `vmacmctl set VM --usb-add DEVICE`) go to the VM at each start, and as you plug them in while it runs.
 
+Two devices of one name, as two iPhones, show what tells them apart: their port while they are plugged in (`iPhone (port 1-19)`), the end of their ID while they are not (`(ID A1B2)`). Both name the device in a command ([vmacmctl](CLI.md#usb-list-usb-connect-usb-disconnect-usb-unshare)).
+
 <p align="center"><img src="images/usb-devices.png" width="640" alt="The USB devices of a VM"></p>
 
 | Device | |
@@ -230,9 +236,10 @@ A running macOS can have a USB device of the PC, as a Mac has a device plugged i
 | Disc drives | macOS takes them as its own: a Blu-ray writer showed in `drutil` as a BD, DVD and CD writer. |
 | Boards | A Raspberry Pi Pico in its boot mode shows in Finder as the drive `RPI-RP2`. |
 | The mouse and keyboard of Windows | Windows can't use them while macOS has them: vMac-M warns before. |
-| The iPhone | `iPhone.cmd` connects it, with Apple's own path for it ([README](../README.md#xcode-and-your-iphone)). |
+| iPhones and iPads | macOS has them as a Mac has them by cable, several at once: Xcode installs and runs apps, its debugger attaches, Instruments records, Device Hub shows the screen, and Finder sees the device. macOS switches an iPhone to the mode its developer tools need; the iPhone leaves USB for a second and is back. Each one gets drivers of its own for macOS the first time, which Windows asks administrator rights for, and keeps them until you choose **Give back to Windows** ([README](../README.md#xcode-and-your-iphone)). |
+| Bluetooth adapters | macOS for Apple silicon has no driver for them: the adapter shows on macOS's USB and stays unused. Leave it with Windows. |
 
-Windows can't use a device while macOS has it. A device goes back to Windows as you disconnect it, as the VM stops, and as vMac-M updates its programs; vMac-M gives a running VM its checked devices again after an update.
+Windows can't use a device while macOS has it. A device goes back to Windows as you disconnect it, as the VM stops, and as vMac-M updates its programs; vMac-M gives a running VM its checked devices again after an update. An iPhone or iPad that a VM takes at its start stays set up for macOS in between, and Windows' apps see it again once you give it back.
 
 ## Drives of the PC
 
@@ -315,7 +322,7 @@ macOS runs on an emulated Apple processor. A real Apple chip lets macOS run VMs 
 | Instead of | vMac-M offers |
 |---|---|
 | Docker Desktop for Mac | [Docker through Docker Desktop on Windows](#docker), in Hyper-V |
-| iOS and watchOS Simulators | They need no virtualization: they run, slowly. A real iPhone through `iPhone.cmd` is the better choice. |
+| iOS and watchOS Simulators | They need no virtualization: they run, slowly. A real iPhone, connected by USB, is the better choice. |
 | UTM | UTM's emulation without virtualization runs, very slowly |
 
 ## vMac-M's tools in macOS

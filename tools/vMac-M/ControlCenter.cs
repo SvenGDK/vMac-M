@@ -481,15 +481,28 @@ namespace VMacM.App
                 host.Refresh();
             });
             items.Add(autostart);
-            var bar = new ToolStripMenuItem("Show macOS's menu bar in Coherence") { Checked = host.Settings.CoherenceMenuBar };
+            var bar = new ToolStripMenuItem("Show macOS's menu bar in Coherence") { Checked = host.Settings.CoherenceMenuBar || host.Settings.CoherenceMenuBarAlways };
             bar.Click += (s, e) => Run(() =>
             {
                 var g = Json.Load<GlobalSettings>(Paths.Settings);
-                g.CoherenceMenuBar = !g.CoherenceMenuBar;
+                g.CoherenceMenuBar = !(g.CoherenceMenuBar || g.CoherenceMenuBarAlways);
+                g.CoherenceMenuBarAlways = false;
                 Json.Save(Paths.Settings, g);
                 host.Refresh();
             });
             items.Add(bar);
+            // With no window of macOS open or in front, its menu bar is the way to Finder's menus, the Apple menu and Spotlight.
+            var always = new ToolStripMenuItem("Always show Finder's menu bar in Coherence") { Checked = host.Settings.CoherenceMenuBarAlways };
+            always.Click += (s, e) => Run(() =>
+            {
+                var g = Json.Load<GlobalSettings>(Paths.Settings);
+                g.CoherenceMenuBarAlways = !g.CoherenceMenuBarAlways;
+                if (g.CoherenceMenuBarAlways)
+                    g.CoherenceMenuBar = true;
+                Json.Save(Paths.Settings, g);
+                host.Refresh();
+            });
+            items.Add(always);
             items.Add("Backup folder...", null, (s, e) => Run(() =>
             {
                 string chosen = FolderPicker.Pick(this, "Where backups of VMs go. File History keeps this folder.", Backups.Root);

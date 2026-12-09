@@ -132,6 +132,9 @@ uint64_t mach_absolute_time(void);
 #define RTLD_NOW 0x2
 void *dlopen(const char *path, int mode);
 void *dlsym(void *handle, const char *symbol);
+#define RTLD_DEFAULT ((void *)-2)
+int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
+long strtol(const char *s, char **end, int base);
 typedef struct { uint32_t numer; uint32_t denom; } mach_timebase_info_data_t;
 int mach_timebase_info(mach_timebase_info_data_t *info);
 
@@ -211,6 +214,9 @@ size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef m);
 size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef m);
 void CGDisplayModeRelease(CGDisplayModeRef m);
 CFDictionaryRef CGSessionCopyCurrentDictionary(void);
+/* Seconds since the session's last event of a kind: state 0 is the session's own and the hardware's
+ * together (kCGEventSourceStateCombinedSessionState), kind ~0 any input (kCGAnyInputEventType). */
+double CGEventSourceSecondsSinceLastEventType(int32_t state, uint32_t kind);
 bool CGPreflightScreenCaptureAccess(void);
 bool CGRequestScreenCaptureAccess(void);
 size_t CGImageGetWidth(CGImageRef i);

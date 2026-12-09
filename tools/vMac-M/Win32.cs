@@ -196,7 +196,138 @@ namespace VMacM.App
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_CLOAKED = 14;
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_BORDER_COLOR = 34, DWMWA_CLOAKED = 14;
+        /// <summary>Values of DWMWA_BORDER_COLOR: Windows' own line around a window, or none.</summary>
+        public const int DWMWA_COLOR_DEFAULT = unchecked((int)0xFFFFFFFF), DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+
+        // ------------------------------------------------------------------- regions
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr ExtCreateRegion(IntPtr transform, uint count, byte[] data);
+
+        /// <summary>
+        /// How far macOS's corner of radius @r cuts into the row whose middle lies @d below the window's
+        /// edge, in pixels from the window's side. macOS rounds with Apple's continuous corner, three
+        /// Bezier curves that begin 1.528665 radii from the corner and meet the sides without a jump in
+        /// curvature; a circle of the radius leaves a sliver of macOS's desktop at each corner's shoulders
+        /// (measured in macOS 27.2: 9 pixels in the first row of a window with 16 points at twice the size).
+        /// </summary>
+        static double ContinuousCorner(double r, double d)
+        {
+            const double reach = 1.528665, a = 1.08849296, b = 0.86840694, c = 0.63149379, e = 0.07491139, f = 0.37282383, g = 0.16905956;
+            if (r <= 0 || d >= reach * r)
+                return 0;
+            d = Math.Max(0, d) / r;
+            // Each curve as (x from the side, y from the top), in radii: y grows along all three.
+            double[][] curves =
+            {
+                new[] { reach, 0, a, 0, b, 0, c, e },
+                new[] { c, e, f, g, g, f, e, c },
+                new[] { e, c, 0, b, 0, a, 0, reach },
+            };
+            foreach (double[] k in curves)
+            {
+                if (d > k[7])
+                    continue;
+                double lo = 0, hi = 1;
+                for (int i = 0; i < 40; i++)
+                {
+                    double t = (lo + hi) / 2, u = 1 - t;
+                    double y = u * u * u * k[1] + 3 * u * u * t * k[3] + 3 * u * t * t * k[5] + t * t * t * k[7];
+                    if (y < d)
+                        lo = t;
+                    else
+                        hi = t;
+                }
+                double s = (lo + hi) / 2, v = 1 - s;
+                return r * (v * v * v * k[0] + 3 * v * v * s * k[2] + 3 * v * s * s * k[4] + s * s * s * k[6]);
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// macOS's shape of a window of @width by @height pixels whose corners it rounds by @radii (top
+        /// left, top right, bottom right, bottom left, in pixels), as rectangles from top to bottom: a
+        /// row of pixels where a corner cuts, rows of one width joined, and the rest between the corners.
+        /// A pixel belongs to the shape where its middle does.
+        /// </summary>
+        public static List<RECT> RoundedBands(int width, int height, double[] radii)
+        {
+            const double reach = 1.528665;
+            // A corner's curve takes 1.528665 radii of each side: two corners share a side.
+            double limit = Math.Min(width, height) / (2 * reach);
+            double tl = Math.Min(limit, Math.Max(0, radii[0])), tr = Math.Min(limit, Math.Max(0, radii[1]));
+            double br = Math.Min(limit, Math.Max(0, radii[2])), bl = Math.Min(limit, Math.Max(0, radii[3]));
+            int Inset(double r, double d) => Math.Max(0, (int)Math.Ceiling(ContinuousCorner(r, d)));
+            int top = Math.Min(height, (int)Math.Ceiling(reach * Math.Max(tl, tr)));
+            int bottom = Math.Min(height - top, (int)Math.Ceiling(reach * Math.Max(bl, br)));
+            var rects = new List<RECT>();
+            void Add(int left, int y, int right, int end)
+            {
+                if (right <= left || end <= y)
+                    return;
+                RECT last = rects.Count > 0 ? rects[rects.Count - 1] : default(RECT);
+                if (rects.Count > 0 && last.Left == left && last.Right == right && last.Bottom == y)
+                    rects[rects.Count - 1] = new RECT(left, last.Top, right, end);
+                else
+                    rects.Add(new RECT(left, y, right, end));
+            }
+            for (int y = 0; y < top; y++)
+                Add(Inset(tl, y + 0.5), y, width - Inset(tr, y + 0.5), y + 1);
+            Add(0, top, width, height - bottom);
+            for (int y = height - bottom; y < height; y++)
+                Add(Inset(bl, height - y - 0.5), y, width - Inset(br, height - y - 0.5), y + 1);
+            return rects;
+        }
+
+        /// <summary>
+        /// A region of @rects, which lie from top to bottom in a window of @width by @height pixels.
+        /// Windows owns the region once SetWindowRgn took it.
+        /// </summary>
+        public static IntPtr RegionOf(List<RECT> rects, int width, int height)
+        {
+            // RGNDATA: a header of 32 bytes (its size, RDH_RECTANGLES, the count, the rectangles' size, their bounds), then the rectangles.
+            var data = new byte[32 + rects.Count * 16];
+            void Put(int at, int value) => BitConverter.GetBytes(value).CopyTo(data, at);
+            Put(0, 32);
+            Put(4, 1);
+            Put(8, rects.Count);
+            Put(12, rects.Count * 16);
+            Put(16, 0);
+            Put(20, 0);
+            Put(24, width);
+            Put(28, height);
+            for (int i = 0; i < rects.Count; i++)
+            {
+                Put(32 + i * 16, rects[i].Left);
+                Put(36 + i * 16, rects[i].Top);
+                Put(40 + i * 16, rects[i].Right);
+                Put(44 + i * 16, rects[i].Bottom);
+            }
+            return ExtCreateRegion(IntPtr.Zero, (uint)data.Length, data);
+        }
+
+        // -------------------------------------------------------------------- appbars
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct APPBARDATA
+        {
+            public int Size;
+            public IntPtr Hwnd;
+            public uint CallbackMessage;
+            public uint Edge;
+            public RECT Rect;
+            public IntPtr LParam;
+        }
+
+        public const uint ABM_NEW = 0, ABM_REMOVE = 1, ABM_QUERYPOS = 2, ABM_SETPOS = 3, ABE_TOP = 1;
+        public const int ABN_POSCHANGED = 1, ABN_FULLSCREENAPP = 2;
+
+        [DllImport("shell32.dll")]
+        public static extern UIntPtr SHAppBarMessage(uint message, ref APPBARDATA data);
 
         // -------------------------------------------------------------------- cursors
 

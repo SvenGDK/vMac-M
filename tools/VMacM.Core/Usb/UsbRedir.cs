@@ -14,11 +14,12 @@ using VMacM.Cli;
 namespace VMacM.Usb
 {
     /// <summary>
-    /// The host's end of the usbredir protocol (usbredirproto.h, version 0.8), on top of a device that
-    /// usbipd-win exports: QEMU's usb-redir device talks to this as to usbredirhost, and this passes
-    /// each request on as a USB/IP transfer. It keeps the device's endpoints and interfaces, as the
-    /// descriptors of its current configuration and alternate settings describe them, streams the
-    /// isochronous and interrupt endpoints QEMU starts, and drops transfers QEMU cancels.
+    /// The host's end of the usbredir protocol (usbredirproto.h, version 0.8), on top of a device of
+    /// this PC (IUsbTransport: through usbipd-win, or through libusb0 for an iPhone): QEMU's usb-redir
+    /// device talks to this as to usbredirhost, and this passes each request on as a transfer. It
+    /// keeps the device's endpoints and interfaces, as the descriptors of its current configuration
+    /// and alternate settings describe them, streams the isochronous and interrupt endpoints QEMU
+    /// starts, and drops transfers QEMU cancels.
     /// </summary>
     public sealed class UsbRedirBridge : IDisposable
     {
@@ -40,7 +41,7 @@ namespace VMacM.Usb
         const int MaxPacket = 64 << 20;
 
         readonly Stream qemu;
-        readonly UsbIpClient device;
+        readonly IUsbTransport device;
         readonly Action<string> log;
         readonly object writeLock = new object();
         readonly object stateLock = new object();
@@ -56,6 +57,9 @@ namespace VMacM.Usb
         readonly Dictionary<byte, byte[]> configurations = new Dictionary<byte, byte[]>();
         byte configuration;
         volatile bool closing;
+
+        /// <summary>The bridge ended because the device left Windows' USB: unplugged, or starting anew as another kind of device.</summary>
+        public bool DeviceLeft { get; private set; }
 
         sealed class Endpoint
         {
@@ -106,7 +110,7 @@ namespace VMacM.Usb
                 Interlocked.Increment(ref failures);
         }
 
-        public UsbRedirBridge(Stream qemu, UsbIpClient device, Action<string> log)
+        public UsbRedirBridge(Stream qemu, IUsbTransport device, Action<string> log)
         {
             this.qemu = qemu;
             this.device = device;
@@ -114,7 +118,10 @@ namespace VMacM.Usb
             device.Closed += e =>
             {
                 if (!closing)
+                {
+                    DeviceLeft = true;
                     this.log("the device left Windows' USB: " + (e?.Message ?? "the connection ended"));
+                }
                 End(true);
             };
         }
@@ -713,8 +720,9 @@ namespace VMacM.Usb
         }
 
         /// <summary>
-        /// A reset of the device's port in the guest. usbipd-win cycles no port for a client, so the device
-        /// stays configured; what was in flight ends, and the guest sets its configuration again.
+        /// A reset of the device's port in the guest. Windows keeps the port as it is; what was in
+        /// flight ends, and the guest sets its configuration again. Whether the device keeps the one
+        /// it had until then is the transport's to say.
         /// </summary>
         void DeviceReset()
         {
@@ -727,6 +735,9 @@ namespace VMacM.Usb
             }
             foreach (UsbIpTransfer t in all)
                 device.Unlink(t);
+            if (device.Reset())
+                lock (stateLock)
+                    configuration = 0;
             Layout();
         }
 
@@ -740,6 +751,13 @@ namespace VMacM.Usb
             uint statusType = iso ? IsoStreamStatus : InterruptReceivingStatus;
             if (ep == null || ep.Type != (iso ? 1 : 3) || (!iso && (address & 0x80) == 0))
             {
+                Send(statusType, id, new[] { Inval, address });
+                return;
+            }
+            if (iso && !device.Isochronous)
+            {
+                // QEMU takes the refusal as an error of the stream and leaves the endpoint silent.
+                log($"endpoint {address:x2} stays silent: isochronous transfers do not reach this device from a VM");
                 Send(statusType, id, new[] { Inval, address });
                 return;
             }

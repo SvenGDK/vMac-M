@@ -1,0 +1,197 @@
+A limit for the rate of the guest's display.
+
+The display a window gives the guest ran at the rate of the host's screen: 144, 165 or 240 Hz on
+a gaming monitor. macOS draws a frame for each refresh of its display while anything on it moves,
+and an emulated macOS needs 9 to 13 ms of its processor for a frame, whatever the frame shows. On
+a 240 Hz screen its WindowServer ran one processor at 100 % and reached 75 frames a second; the
+frames it could not draw were work lost, and the pointer and windows moved unevenly.
+
+REIMS_VGPU_WINDOW_REFRESH names a rate in hertz. The display then runs at the screen's rate
+divided by the smallest whole number that brings it to the limit or below, a quarter above the
+limit at most: each frame of the guest shows for the same number of the screen's refreshes. 240 Hz
+under a limit of 60 runs at 60, 144 Hz at 72, 165 Hz at 55, 75 Hz at 75. Unset, the display runs at
+the screen's rate as before. vMac-M sets it from a VM's settings, 60 by default.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-window/src/env.rs b/crates/reims-vgpu-window/src/env.rs
+index e73d36f..58625ac 100644
+--- a/crates/reims-vgpu-window/src/env.rs
++++ b/crates/reims-vgpu-window/src/env.rs
+@@ -14,6 +14,11 @@
+ //!   no window ever captures the keyboard or the pointer ([`crate::capture`]). `1`, `true`,
+ //!   `yes` or `on` turns it on. Default: [`CAPTURE_DEFAULT`]. reims-ctl sets it from a VM's
+ //!   settings.
++//! - `REIMS_VGPU_WINDOW_REFRESH`: a refresh rate in hertz, above 0: the display a window gives
++//!   the guest runs at about that rate at most, however fast the host's screen is
++//!   ([`crate::screens::limited_refresh_hz`]). Default: the host screen's rate. A guest draws a
++//!   frame for each refresh while anything on its screen moves; an emulated guest that cannot
++//!   draw 144 or 240 a second spends a processor on trying.
+ 
+ use std::sync::OnceLock;
+ 
+@@ -25,6 +30,8 @@ pub const SCREENS_VAR: &str = "REIMS_VGPU_WINDOW_SCREENS";
+ pub const IMPL_VAR: &str = "REIMS_VGPU_WINDOW_IMPL";
+ /// The capture switch's variable.
+ pub const CAPTURE_VAR: &str = "REIMS_VGPU_WINDOW_CAPTURE";
++/// The refresh rate limit's variable.
++pub const REFRESH_VAR: &str = "REIMS_VGPU_WINDOW_REFRESH";
+ 
+ /// Whether a click into the image captures input where the capture switch is unset.
+ pub const CAPTURE_DEFAULT: bool = true;
+@@ -40,6 +47,8 @@ pub struct Settings {
+     pub window_impl: WindowImpl,
+     /// Whether a click into the image captures input; off, nothing ever does.
+     pub capture: bool,
++    /// The rate, in hertz, the guest's display runs at at most; `None`, the host screen's.
++    pub refresh_limit: Option<f64>,
+ }
+ 
+ impl Default for Settings {
+@@ -49,6 +58,7 @@ impl Default for Settings {
+             screens: Vec::new(),
+             window_impl: WindowImpl::AppKit,
+             capture: CAPTURE_DEFAULT,
++            refresh_limit: None,
+         }
+     }
+ }
+@@ -92,6 +102,13 @@ pub fn parse_capture(value: Option<&str>) -> bool {
+     }
+ }
+ 
++/// The refresh rate limit a value names, in hertz: a number above 0 and at most 1000, spaces
++/// aside, else none.
++pub fn parse_refresh(value: Option<&str>) -> Option<f64> {
++    let hz = value?.trim().parse::<f64>().ok()?;
++    (hz.is_finite() && hz > 0.0 && hz <= 1000.0).then_some(hz)
++}
++
+ /// Whether a switch's value turns it on.
+ fn parse_switch(value: &str) -> bool {
+     let value = value.trim();
+@@ -126,6 +143,7 @@ pub fn settings() -> &'static Settings {
+         Settings {
+             window_impl: parse_impl(var(IMPL_VAR).as_deref()),
+             capture: parse_capture(var(CAPTURE_VAR).as_deref()),
++            refresh_limit: parse_refresh(var(REFRESH_VAR).as_deref()),
+             ..parse(borderless.as_deref(), screens.as_deref())
+         }
+     })
+@@ -135,6 +153,17 @@ pub fn settings() -> &'static Settings {
+ mod tests {
+     use super::*;
+ 
++    /// A refresh rate limit is a number of hertz above 0; anything else is none
++    #[test]
++    fn a_refresh_limit_is_a_rate_above_zero() {
++        assert_eq!(parse_refresh(Some("60")), Some(60.0));
++        assert_eq!(parse_refresh(Some(" 59.94 ")), Some(59.94));
++        assert_eq!(parse_refresh(None), None);
++        for bad in ["", "0", "-60", "fast", "inf", "NaN", "5000"] {
++            assert_eq!(parse_refresh(Some(bad)), None, "{bad:?}");
++        }
++    }
++
+     /// Unset or unparsable values are the defaults
+     #[test]
+     fn unset_or_unparsable_values_are_the_defaults() {
+diff --git a/crates/reims-vgpu-window/src/screens.rs b/crates/reims-vgpu-window/src/screens.rs
+index 676c9f5..45f7170 100644
+--- a/crates/reims-vgpu-window/src/screens.rs
++++ b/crates/reims-vgpu-window/src/screens.rs
+@@ -82,10 +82,77 @@ pub fn screen_for_port(port: u64) -> Option<HostScreen> {
+     screens.get(index).copied()
+ }
+ 
++/// How far above a limit a rate may lie and still count as within it: a 75 Hz screen under a
++/// limit of 60 Hz runs whole, where half of it would be 37.5 Hz.
++const REFRESH_SLACK: f64 = 1.25;
++
++/// The rate the display of a window on a screen of `host_hz` gives the guest under `limit`
++/// (`REIMS_VGPU_WINDOW_REFRESH`), both in hertz: the screen's own with no limit, else the screen's
++/// divided by the smallest whole number that brings it to the limit or below, a quarter above it
++/// at most. A whole part of the screen's rate shows each of the guest's frames for the same
++/// number of the screen's refreshes: 240 Hz under 60 runs at 60, 144 Hz at 72, 165 Hz at 55.
++pub fn limited_refresh_hz(host_hz: f64, limit: Option<f64>) -> f64 {
++    let Some(limit) = limit.filter(|l| l.is_finite() && *l > 0.0) else {
++        return host_hz;
++    };
++    if !(host_hz.is_finite() && host_hz > 0.0) {
++        return host_hz;
++    }
++    let most = limit * REFRESH_SLACK;
++    let mut parts = 1.0;
++    while host_hz / parts > most && parts < 64.0 {
++        parts += 1.0;
++    }
++    host_hz / parts
++}
++
++/// The rate the display on `port` gives the guest, in hertz: its screen's
++/// ([`screen_for_port`]) under the process's limit. `None` where there is no screen.
++pub fn refresh_for_port(port: u64) -> Option<f64> {
++    screen_for_port(port).map(|s| limited_refresh_hz(s.refresh_hz, env::settings().refresh_limit))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    /// With no limit the guest's display runs at its screen's rate
++    #[test]
++    fn no_limit_is_the_screens_rate() {
++        for hz in [59.94, 60.0, 144.0, 240.0] {
++            assert_eq!(limited_refresh_hz(hz, None), hz);
++            assert_eq!(limited_refresh_hz(hz, Some(0.0)), hz);
++            assert_eq!(limited_refresh_hz(hz, Some(f64::NAN)), hz);
++        }
++    }
++
++    /// Under a limit it runs at a whole part of the screen's rate, a quarter above the limit at
++    /// most
++    #[test]
++    fn a_limit_takes_a_whole_part_of_the_screens_rate() {
++        let at = |host: f64, limit: f64| limited_refresh_hz(host, Some(limit));
++        assert_eq!(at(60.0, 60.0), 60.0);
++        assert_eq!(at(59.94, 60.0), 59.94);
++        assert_eq!(at(75.0, 60.0), 75.0);
++        assert_eq!(at(120.0, 60.0), 60.0);
++        assert_eq!(at(144.0, 60.0), 72.0);
++        assert_eq!(at(165.0, 60.0), 55.0);
++        assert_eq!(at(240.0, 60.0), 60.0);
++        assert_eq!(at(360.0, 60.0), 72.0);
++        assert_eq!(at(240.0, 120.0), 120.0);
++        assert_eq!(at(144.0, 120.0), 144.0);
++        assert_eq!(at(360.0, 120.0), 120.0);
++        assert_eq!(at(50.0, 60.0), 50.0, "a slower screen runs whole");
++        assert_eq!(at(240.0, 30.0), 34.285_714_285_714_285);
++    }
++
++    /// A screen with no rate keeps what it has, limit or not
++    #[test]
++    fn a_screen_with_no_rate_stays() {
++        assert_eq!(limited_refresh_hz(0.0, Some(60.0)), 0.0);
++        assert!(limited_refresh_hz(f64::NAN, Some(60.0)).is_nan());
++    }
++
+     /// Display i opens on screen i when there is one
+     #[test]
+     fn display_i_opens_on_screen_i() {
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 6376389..37389f5 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -5898,8 +5898,10 @@ impl WindowScreen {
+         let refresh_mhz = if cfg!(test) {
+             FALLBACK_MODE.refresh_mhz
+         } else {
+-            reims_vgpu_window::screens::screen_for_port(port)
+-                .map_or(FALLBACK_MODE.refresh_mhz, |s| hz_to_mhz(s.refresh_hz))
++            // Its screen's rate, under the limit the process is given
++            // (`REIMS_VGPU_WINDOW_REFRESH`).
++            reims_vgpu_window::screens::refresh_for_port(port)
++                .map_or(FALLBACK_MODE.refresh_mhz, hz_to_mhz)
+         };
+         let presented = Arc::clone(presented);
+         let screen = WindowScreen {
