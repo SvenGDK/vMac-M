@@ -1,0 +1,370 @@
+Corrections to the display.
+
+- The surface a display shows was let go of in two steps once the guest had taken its block back
+  and presented nothing: the refresh thread found the release waiting, and then took the texture.
+  A present shown between the two lost its texture, and the window stayed black, or kept an old
+  picture, until the guest presented again. The test and the taking are one step now, under the
+  lock a present's show takes, and the wait belongs to the hold it began for.
+- That wait counted 60 refreshes of the display: a second at 60 Hz, a quarter of one at 240 Hz. It
+  is one second by the clock.
+- While the window shows black for a surface the guest took back, a refresh draws nothing. It drew
+  a black frame at each refresh, for as long as the guest's display slept.
+- Under the rate limit a screen runs whole up to a quarter above the limit: one of 75 Hz under a
+  limit of 60 Hz. Windows gives that mode as 75.025 Hz, which was above the bound and ran at 37.5
+  Hz. Half a hertz above the bound counts as within it.
+- The display's rate follows its window. It was the rate of the screen the window opened on, also
+  after the window had moved to a screen of another rate, or its screen had changed its mode. The
+  UI thread tells the window the rate of the screen it is on, as it opens, as it changes screens
+  and as a screen changes its mode, and the guest learns of the new mode at the display's next
+  refresh.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index 18751c8..bf887bc 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -282,6 +282,9 @@ pub struct Window {
+     guest: Mutex<GuestState>,
+     /// The first mode the display offers the guest, once it offers one.
+     offered: Mutex<Option<(u16, u16)>>,
++    /// The refresh rate of the host screen the window is on, in hertz as an `f64`'s bits; 0
++    /// until the UI thread has told it ([`Window::on_screen_of`]).
++    screen_hz: AtomicU64,
+     /// What draws the display's frames, once the display exists.
+     sink: Mutex<Option<Arc<dyn FrameSink>>>,
+     /// Set at the window's end.
+@@ -338,6 +341,7 @@ impl Window {
+             callbacks: Mutex::new(Some(config.callbacks)),
+             guest: Mutex::new(GuestState::default()),
+             offered: Mutex::new(None),
++            screen_hz: AtomicU64::new(0),
+             sink: Mutex::new(None),
+             closed: AtomicBool::new(false),
+             attached: AtomicBool::new(false),
+@@ -580,6 +584,19 @@ impl Window {
+     pub fn keeps_its_size(&self) -> bool {
+         self.keeps_its_size
+     }
++
++    /// The refresh rate, in hertz, of the host screen the window is on now: it changes as the
++    /// window moves to another screen, or its screen to another mode. `None` until the window
++    /// has opened, and where the system gives the screen no rate.
++    pub fn screen_refresh_hz(&self) -> Option<f64> {
++        let hz = f64::from_bits(self.screen_hz.load(Ordering::Relaxed));
++        (hz.is_finite() && hz > 0.0).then_some(hz)
++    }
++
++    /// The window is on a host screen of `hz` hertz, the UI thread says.
++    pub(crate) fn on_screen_of(&self, hz: f64) {
++        self.screen_hz.store(hz.to_bits(), Ordering::Relaxed);
++    }
+ }
+ 
+ /// What the window's backend reads of it.
+diff --git a/crates/reims-vgpu-window/src/screens.rs b/crates/reims-vgpu-window/src/screens.rs
+index 45f7170..f52a80b 100644
+--- a/crates/reims-vgpu-window/src/screens.rs
++++ b/crates/reims-vgpu-window/src/screens.rs
+@@ -86,6 +86,10 @@ pub fn screen_for_port(port: u64) -> Option<HostScreen> {
+ /// limit of 60 Hz runs whole, where half of it would be 37.5 Hz.
+ const REFRESH_SLACK: f64 = 1.25;
+ 
++/// What a rate may be above that and count all the same, in hertz: a system gives a screen's rate
++/// as a fraction, and a mode of 75 Hz may be one of 75.025 Hz.
++const REFRESH_TOLERANCE_HZ: f64 = 0.5;
++
+ /// The rate the display of a window on a screen of `host_hz` gives the guest under `limit`
+ /// (`REIMS_VGPU_WINDOW_REFRESH`), both in hertz: the screen's own with no limit, else the screen's
+ /// divided by the smallest whole number that brings it to the limit or below, a quarter above it
+@@ -98,7 +102,7 @@ pub fn limited_refresh_hz(host_hz: f64, limit: Option<f64>) -> f64 {
+     if !(host_hz.is_finite() && host_hz > 0.0) {
+         return host_hz;
+     }
+-    let most = limit * REFRESH_SLACK;
++    let most = limit * REFRESH_SLACK + REFRESH_TOLERANCE_HZ;
+     let mut parts = 1.0;
+     while host_hz / parts > most && parts < 64.0 {
+         parts += 1.0;
+@@ -106,6 +110,12 @@ pub fn limited_refresh_hz(host_hz: f64, limit: Option<f64>) -> f64 {
+     host_hz / parts
+ }
+ 
++/// The rate a display whose window is on a screen of `host_hz` hertz gives the guest, under the
++/// process's limit.
++pub fn limited_refresh(host_hz: f64) -> f64 {
++    limited_refresh_hz(host_hz, env::settings().refresh_limit)
++}
++
+ /// The rate the display on `port` gives the guest, in hertz: its screen's
+ /// ([`screen_for_port`]) under the process's limit. `None` where there is no screen.
+ pub fn refresh_for_port(port: u64) -> Option<f64> {
+@@ -143,6 +153,10 @@ mod tests {
+         assert_eq!(at(144.0, 120.0), 144.0);
+         assert_eq!(at(360.0, 120.0), 120.0);
+         assert_eq!(at(50.0, 60.0), 50.0, "a slower screen runs whole");
++        assert_eq!(at(75.025, 60.0), 75.025, "a rate a fraction above the bound runs whole");
++        assert_eq!(at(74.973, 60.0), 74.973);
++        assert_eq!(at(150.05, 120.0), 150.05);
++        assert_eq!(at(76.0, 60.0), 38.0, "one further above it does not");
+         assert_eq!(at(240.0, 30.0), 34.285_714_285_714_285);
+     }
+ 
+diff --git a/crates/reims-vgpu-window/src/sdl/shell.rs b/crates/reims-vgpu-window/src/sdl/shell.rs
+index 9b5e3d7..447c1a6 100644
+--- a/crates/reims-vgpu-window/src/sdl/shell.rs
++++ b/crates/reims-vgpu-window/src/sdl/shell.rs
+@@ -198,6 +198,7 @@ pub(crate) fn open(window: &Arc<Window>) {
+         });
+     });
+     with_shell(window.id(), |shell| {
++        shell.tell_screen();
+         shell.relayout();
+         shell.refresh_title();
+     });
+@@ -291,6 +292,7 @@ pub(crate) fn screens_changed() {
+         with_shell(id, |shell| {
+             if !shell.closed {
+                 os::screens_changed(shell);
++                shell.tell_screen();
+             }
+             shell.relayout();
+         });
+@@ -349,6 +351,21 @@ pub(crate) fn event(event: &SDL_Event) {
+ }
+ 
+ impl Shell {
++    /// Tells the window the refresh rate of the screen it is on, which its display's rate
++    /// follows ([`Window::screen_refresh_hz`]): as it opens, as it moves to another screen, and
++    /// as a screen changes its mode. A screen with no rate leaves what the window knows.
++    fn tell_screen(&self) {
++        // SAFETY: SDL's window and video, on SDL's thread; the mode is SDL's, read at once.
++        let hz = unsafe {
++            SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(self.sdl))
++                .as_ref()
++                .map(|mode| f64::from(mode.refresh_rate))
++        };
++        if let Some(hz) = hz.filter(|hz| hz.is_finite() && *hz > 0.0) {
++            self.window.on_screen_of(hz);
++        }
++    }
++
+     /// Handles `event`, of type `kind`, for this window.
+     fn event(&mut self, kind: u32, event: &SDL_Event) {
+         let capture_changed = match kind {
+@@ -384,6 +401,9 @@ impl Shell {
+                 || k == SDL_EVENT_WINDOW_DISPLAY_CHANGED.0
+                 || k == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED.0 =>
+             {
++                if k == SDL_EVENT_WINDOW_DISPLAY_CHANGED.0 {
++                    self.tell_screen();
++                }
+                 self.relayout();
+                 false
+             }
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 37389f5..cd82fca 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -2014,10 +2014,10 @@ impl<P: Platform> ShownView<P> {
+     }
+ }
+ 
+-/// How many refreshes of the display a release of the surface it shows waits for a present
+-/// ([`Presented::let_go_of_released`]): a second at 60 Hz, which a slow guest's compositor may take
+-/// for the first frame of a new size.
+-const RELEASED_REFRESHES: u32 = 60;
++/// How long a release of the surface the display shows waits for a present
++/// ([`Presented::let_go_of_released`]): what a slow guest's compositor may take for the first frame
++/// of a new size, at any rate of the display.
++const RELEASED_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+ 
+ /// What a present shows: a surface's texture (`None`: the scanout), by the surface's id, or what the
+ /// display shows already (`RGFX_PRESENT_KEEP`), with only its colour changed.
+@@ -2064,9 +2064,9 @@ pub(crate) struct Presented<P: Platform> {
+     /// The display's colour (`color`), and how many times a present or the reset changed it,
+     /// which the sink's buffers of it are named by.
+     color: Mutex<(u64, Arc<DisplayColor>)>,
+-    /// The refreshes since the guest gave back the block of the surface shown, with no present
+-    /// after it: the refresh thread's alone.
+-    released: AtomicU32,
++    /// The hold of the surface shown whose block the guest gave back with no present after it,
++    /// and since when: taken with `texture` locked.
++    released: Mutex<Option<(Weak<DisplayHold>, std::time::Instant)>>,
+     /// The guest took back the surface the display showed, and has presented nothing since: the
+     /// window shows black.
+     dark: AtomicBool,
+@@ -2096,7 +2096,7 @@ impl<P: Platform> Presented<P> {
+             formats: Mutex::new(None),
+             answers: PresentAnswers::new(now),
+             color: Mutex::new((0, Arc::default())),
+-            released: AtomicU32::new(0),
++            released: Mutex::new(None),
+             dark: AtomicBool::new(false),
+         }
+     }
+@@ -2207,10 +2207,7 @@ impl<P: Platform> Presented<P> {
+         }
+         let hold = match shows {
+             Shows::Kept => None,
+-            Shows::Surface(id, texture) => {
+-                self.dark.store(false, Ordering::Release);
+-                self.swap(id, texture)
+-            }
++            Shows::Surface(id, texture) => self.swap(id, texture),
+         };
+         match self.window.get() {
+             Some(window) => {
+@@ -2226,7 +2223,14 @@ impl<P: Platform> Presented<P> {
+     /// the texture shown before, for [`Self::show`]'s caller. That texture is retired with the
+     /// display's view of it, let go of at the next refresh (`retired`).
+     fn swap(&self, id: u32, texture: Option<ShownTexture<P>>) -> Option<Arc<DisplayHold>> {
+-        let previous = self.surface_id.swap(id, Ordering::AcqRel);
++        // One step with what the refresh thread does to the texture shown
++        // ([`Self::let_go_of_released`]): a present it meets is shown, and not dark.
++        let (previous, shown) = {
++            let mut slot = self.texture.lock();
++            self.dark.store(false, Ordering::Release);
++            let previous = self.surface_id.swap(id, Ordering::AcqRel);
++            (previous, std::mem::replace(&mut *slot, texture))
++        };
+         // A guest that draws into a few IOSurfaces in turn (WindowServer's three) changes the
+         // surface shown at every present, so each change is a debug line of its own target, which
+         // a run that counts the display's flips names (`reims_vgpu::graphics::shown=debug`); only
+@@ -2242,7 +2246,12 @@ impl<P: Platform> Presented<P> {
+                 "the display shows IOSurface {id} (was {previous}; 0 is the scanout)"
+             );
+         }
+-        let shown = std::mem::replace(&mut *self.texture.lock(), texture);
++        self.retire(previous, shown)
++    }
++
++    /// `shown`, the texture of the surface `previous` that the display showed until now, is
++    /// retired with the display's view of it: its hold, for the caller to let go of.
++    fn retire(&self, previous: u32, shown: Option<ShownTexture<P>>) -> Option<Arc<DisplayHold>> {
+         let (shown, hold) = shown.map(|s| ((s.texture, s.view), s.hold)).unzip();
+         if let Some((shown, view)) = shown {
+             self.retired.lock().push((previous, shown, view));
+@@ -2289,9 +2298,11 @@ impl<P: Platform> Presented<P> {
+             *color = (color.0.wrapping_add(1), Arc::default());
+         }
+         self.let_go_of_retired("the device's reset");
+-        self.dark.store(false, Ordering::Release);
+-        let previous = self.surface_id.swap(0, Ordering::AcqRel);
+-        let shown = self.texture.lock().take();
++        let (previous, shown) = {
++            let mut slot = self.texture.lock();
++            self.dark.store(false, Ordering::Release);
++            (self.surface_id.swap(0, Ordering::AcqRel), slot.take())
++        };
+         let (shown, hold) = shown.map(|s| ((s.texture, s.view), s.hold)).unzip();
+         if let Err(refusal) =
+             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(shown))
+@@ -2345,8 +2356,8 @@ impl<P: Platform> Presented<P> {
+     }
+ 
+     /// Lets go of the surface the display shows where the guest gave its block back
+-    /// [`RELEASED_REFRESHES`] refreshes ago and has presented nothing since: the window shows black
+-    /// until it does.
++    /// [`RELEASED_WAIT`] ago and has presented nothing since: the window shows black until it
++    /// does.
+     ///
+     /// A compositor that goes on presents before that, and the display's hold ends with it. As an
+     /// arm64 guest's display sleeps, WindowServer drops every surface it draws into, the one on the
+@@ -2354,19 +2365,40 @@ impl<P: Platform> Presented<P> {
+     /// for the surface's block again, and the kext keeps that ask waiting for the release's answer:
+     /// with the hold kept until the next present, WindowServer never got to it.
+     fn let_go_of_released(&self) {
+-        let released =
+-            (self.texture.lock().as_ref()).is_some_and(|s| !s.hold.answers.lock().is_empty());
+-        if !released {
+-            self.released.store(0, Ordering::Relaxed);
+-            return;
+-        }
+-        if self.released.fetch_add(1, Ordering::Relaxed) + 1 < RELEASED_REFRESHES {
+-            return;
+-        }
+-        self.released.store(0, Ordering::Relaxed);
+-        self.dark.store(true, Ordering::Release);
++        // The test and the taking are one step with a present's show ([`Self::swap`]): the wait
++        // is the one of the hold it began for, and a present shown meanwhile stays.
++        let (previous, shown) = {
++            let mut slot = self.texture.lock();
++            let mut since = self.released.lock();
++            let waiting = (slot.as_ref())
++                .filter(|s| !s.hold.answers.lock().is_empty())
++                .map(|s| Arc::downgrade(&s.hold));
++            let Some(hold) = waiting else {
++                *since = None;
++                return;
++            };
++            match since.as_ref() {
++                Some((of, at)) if Weak::ptr_eq(of, &hold) => {
++                    if at.elapsed() < RELEASED_WAIT {
++                        return;
++                    }
++                }
++                _ => {
++                    *since = Some((hold, std::time::Instant::now()));
++                    return;
++                }
++            }
++            *since = None;
++            self.dark.store(true, Ordering::Release);
++            (self.surface_id.swap(0, Ordering::AcqRel), slot.take())
++        };
++        log::info!(
++            target: "reims_vgpu::graphics",
++            "the display shows nothing: the guest took back IOSurface {previous} and presented \
++             nothing after it"
++        );
+         // The release waiting for it may be answered here, with no lock held.
+-        drop(self.swap(0, None));
++        drop(self.retire(previous, shown));
+         if let Some(window) = self.window.get() {
+             window.new_frame();
+         }
+@@ -5907,7 +5939,9 @@ impl WindowScreen {
+         let screen = WindowScreen {
+             window: Arc::clone(&window),
+             shown,
+-            shows_surface: Box::new(move || presented.shows_surface()),
++            // Black for a surface the guest took back is as still as a surface: a refresh draws
++            // neither again.
++            shows_surface: Box::new(move || presented.shows_surface() || presented.dark()),
+             refresh_mhz,
+             cursor: Mutex::new(CursorState {
+                 image: false,
+@@ -5993,6 +6027,23 @@ fn hz_to_mhz(hz: f64) -> u32 {
+     mhz
+ }
+ 
++impl WindowScreen {
++    /// The display's rate now: that of the screen its window is on, under the process's limit
++    /// (`REIMS_VGPU_WINDOW_REFRESH`), once the window has opened there, and the one it was made
++    /// with until then. The guest is told as it changes: the window moved to a screen of another
++    /// rate, or its screen changed its mode.
++    fn refresh_now_mhz(&self) -> u32 {
++        if cfg!(test) {
++            return self.refresh_mhz;
++        }
++        self.window
++            .screen_refresh_hz()
++            .map_or(self.refresh_mhz, |hz| {
++                hz_to_mhz(reims_vgpu_window::screens::limited_refresh(hz))
++            })
++    }
++}
++
+ impl Screen for WindowScreen {
+     /// The window's size in pixels as last drawn into, else the mode it opened for, its width
+     /// rounded down to a multiple of 16 and its height to even ([`geometry::offered_mode`]), at
+@@ -6011,7 +6062,7 @@ impl Screen for WindowScreen {
+         Mode {
+             width: clamp(width),
+             height: clamp(height),
+-            refresh_mhz: self.refresh_mhz,
++            refresh_mhz: self.refresh_now_mhz(),
+             scale_120ths: drawn.map_or(0, |d| scale_in_120ths(d.scale)),
+         }
+     }

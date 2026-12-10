@@ -1,0 +1,418 @@
+A halted vCPU that wakes on time.
+
+A vCPU whose guest halts took the BQL and slept on its condition variable at once. Two things made
+its wake late.
+
+Its wake for work from another vCPU is the waker's system call and the thread's way back from
+Windows' scheduler: some ten microseconds from a core in a shallow idle state, hundreds from a deep
+one. A guest hands work from thread to thread all the time, and each handoff wakes a processor that
+halted moments before. The vCPU now watches for work for a short time before it sleeps, without the
+BQL, and runs on at once where work comes. How long it watches follows its halts before, as KVM's
+halt polling does: a halt that ended soon after the watch lengthens it, up to 200 microseconds; one
+that lasted longer halves it, down to none. A guest at rest is not watched.
+
+Its wake for a timer of its own was the main loop's, whose waits end with a tick of Windows' clock,
+half a millisecond apart at best. A vCPU that halts with such a timer due within 2 ms waits for it
+itself: it watches the clock, runs the timer as it comes due (TCGCPUOps.halt_deadline and
+halt_timers, which Arm has for its generic timers and the timer of WFIT, WFET and the event
+stream), and goes on with the guest. Timers further away stay with the main loop.
+
+A watch keeps one of the host's processors busy for as long as it lasts. A vCPU watches where that
+takes nothing from another vCPU: its thread has a core of its own (os_run_on_own_core() says so on
+Windows), or the host has two processors more than the guest. Elsewhere it sleeps at once, as
+before.
+
+A guest's WFI leaves the vCPU's loop with EXCP_HLT and the vCPU halted; EXCP_HALTED is what a vCPU
+that was halted already gives. The wait is for both.
+
+Measured in the guest, one boot each, the median of 2000 sleeps: one of 50 microseconds ended 530
+microseconds late and now 19; one of 100, 477 and now 31; one of 200, 380 and now 57; one of 500,
+552 and now 133; one of 1 ms, 609 and now 260, which is macOS's own leeway for a sleep that long.
+A semaphore handed back and forth between two threads took 12.3 to 14.2 microseconds a round trip
+and now 11.0; a block handed to a queue and waited for 36 to 40 and now 25.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/tcg-accel-ops-mttcg.c b/accel/tcg/tcg-accel-ops-mttcg.c
+index f6f94a8..8304af9 100644
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -24,7 +24,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "qemu/timer.h"
+ #include "exec/cpu-common.h"
++#include "system/cpus.h"
+ #include "system/tcg.h"
+ #include "system/replay.h"
+ #include "exec/icount.h"
+@@ -33,6 +35,7 @@
+ #include "qemu/guest-random.h"
+ #include "hw/core/boards.h"
+ #include "accel/tcg/cpu-loop.h"
++#include "accel/tcg/cpu-ops.h"
+ #include "tcg/startup.h"
+ #include "tcg-accel-ops.h"
+ #include "tcg-accel-ops-mttcg.h"
+@@ -57,6 +60,145 @@ static void mttcg_force_rcu(Notifier *notify, void *data)
+     async_run_on_cpu(cpu, do_nothing, RUN_ON_CPU_NULL);
+ }
+ 
++/*
++ * A vCPU whose guest halts.
++ *
++ * It took the BQL and slept on its condition variable at once.  Two things
++ * make that late.
++ *
++ * Its wake for work from another vCPU is the waker's system call and the
++ * thread's way back from the host's scheduler: some ten microseconds from a
++ * core in a shallow idle state, hundreds from a deep one.  A guest hands work
++ * from thread to thread all the time, and each handoff wakes a processor that
++ * halted moments before.  So the vCPU first watches for work for a short time,
++ * without the BQL, and runs on at once where work comes.  How long follows
++ * what its halts before brought, as KVM's halt polling does: one that ended
++ * soon after the watch lengthens the watch, up to MTTCG_HALT_POLL_NS; one
++ * that lasted longer than that halves it, down to none.  A guest at rest,
++ * whose processors halt for milliseconds, is not watched at all.
++ *
++ * Its wake for a timer of its own is the main loop's, whose waits end with a
++ * tick of the host's clock: half a millisecond apart on Windows at best, so
++ * that a guest's sleep of 100 microseconds lasts 500.  So a vCPU that halts
++ * with such a timer due within MTTCG_SHORT_SLEEP_NS waits for it itself: it
++ * watches the clock, runs the timer as it comes due, and goes on with the
++ * guest.  Timers further away stay with the main loop, where half a
++ * millisecond is a small part of the wait.
++ *
++ * A watch takes a processor of the host for as long as it lasts, and no longer
++ * than the guest would have waited.  A vCPU watches where that takes nothing
++ * from another vCPU: its thread has a core of its own, or the host has more
++ * processors than the guest and two to spare.
++ */
++#define MTTCG_HALT_POLL_NS          200000
++#define MTTCG_HALT_POLL_NS_START    10000
++#define MTTCG_SHORT_SLEEP_NS        (2 * SCALE_MS)
++
++typedef struct MttcgHalt {
++    /* Whether the vCPU watches at all. */
++    bool watch;
++    /* How long the vCPU watches for work before it sleeps. */
++    int64_t poll_ns;
++    /* When the halt began that has not ended yet, on the host's clock; 0. */
++    int64_t halted_at;
++} MttcgHalt;
++
++/*
++ * The vCPU's guest has halted.  True where it has work and nothing else waits
++ * for the vCPU: its guest runs on.  False where the vCPU is to go the long
++ * way, with the BQL: nothing came while it watched, or the vCPU is asked to
++ * stop or has work queued.
++ */
++static bool mttcg_halted(CPUState *cpu, MttcgHalt *h)
++{
++    const TCGCPUOps *ops = cpu->cc->tcg_ops;
++    int64_t now = get_clock();
++    int64_t until, due = -1;
++
++    if (!h->watch) {
++        return false;
++    }
++    h->halted_at = now;
++    until = now + h->poll_ns;
++    if (ops->halt_deadline && ops->halt_timers) {
++        int64_t at = ops->halt_deadline(cpu);
++
++        if (at >= 0) {
++            at -= qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++            if (at <= MTTCG_SHORT_SLEEP_NS) {
++                /* The guest's clock runs as the host's while it runs. */
++                due = now + MAX(at, 0);
++                until = MAX(until, due);
++            }
++        }
++    }
++    if (until <= now) {
++        return false;
++    }
++
++    for (;;) {
++        /*
++         * A stop or queued work sets its mark before its kick: seen here, or
++         * by cpu_exec() through the kick's request.
++         */
++        if (qatomic_read(&cpu->stop) || !cpu_work_list_empty(cpu) ||
++            cpu->unplug) {
++            return false;
++        }
++        if (cpu_has_work(cpu)) {
++            break;
++        }
++        now = get_clock();
++        if (due >= 0 && now >= due) {
++            due = -1;
++            bql_lock();
++            ops->halt_timers(cpu);
++            bql_unlock();
++            /* Not where the timer's interrupt is masked. */
++            if (cpu_has_work(cpu)) {
++                break;
++            }
++        }
++        if (now >= until) {
++            return false;
++        }
++        for (int i = 0; i < 8; i++) {
++            cpu_relax();
++        }
++    }
++
++    /*
++     * The kick that came with the work asked the vCPU to leave the guest's
++     * code, which it has.
++     */
++    qatomic_set_mb(&cpu->exit_request, false);
++    if (qatomic_read(&cpu->stop) || !cpu_work_list_empty(cpu)) {
++        return false;
++    }
++    h->halted_at = 0;
++    return true;
++}
++
++/* A halt the vCPU slept through is over: adapt the watch to how long it was. */
++static void mttcg_halt_ended(MttcgHalt *h)
++{
++    int64_t lasted;
++
++    if (!h->halted_at) {
++        return;
++    }
++    lasted = get_clock() - h->halted_at;
++    h->halted_at = 0;
++    if (lasted > MTTCG_HALT_POLL_NS) {
++        h->poll_ns = h->poll_ns / 2 < MTTCG_HALT_POLL_NS_START ? 0
++                                                               : h->poll_ns / 2;
++    } else if (lasted > h->poll_ns) {
++        /* Work came soon after the watch gave up. */
++        h->poll_ns = MIN(MTTCG_HALT_POLL_NS,
++                         MAX(MTTCG_HALT_POLL_NS_START, h->poll_ns * 2));
++    }
++}
++
+ /*
+  * In the multi-threaded case each vCPU has its own thread. The TLS
+  * variable current_cpu can be used deep in the code to find the
+@@ -66,14 +208,16 @@ static void mttcg_force_rcu(Notifier *notify, void *data)
+ static void *mttcg_cpu_thread_fn(void *arg)
+ {
+     MttcgForceRcuNotifier force_rcu;
++    MttcgHalt halt = { 0 };
+     CPUState *cpu = arg;
+ 
+     assert(tcg_enabled());
+     g_assert(!icount_enabled());
+ 
+ #ifdef CONFIG_WIN32
+-    os_run_on_own_core();
++    halt.watch = os_run_on_own_core();
+ #endif
++    halt.watch |= g_get_num_processors() >= current_machine->smp.cpus + 2;
+     rcu_register_thread();
+     force_rcu.notifier.notify = mttcg_force_rcu;
+     force_rcu.cpu = cpu;
+@@ -91,12 +235,18 @@ static void *mttcg_cpu_thread_fn(void *arg)
+ 
+     do {
+         qemu_process_cpu_events(cpu);
++        mttcg_halt_ended(&halt);
+ 
+         if (cpu_can_run(cpu)) {
+             int excp;
+ 
+             bql_unlock();
+             excp = tcg_cpu_exec(cpu);
++            /* A guest that halts leaves with EXCP_HLT, and stays halted. */
++            while ((excp == EXCP_HLT || excp == EXCP_HALTED) && cpu->halted &&
++                   mttcg_halted(cpu, &halt)) {
++                excp = tcg_cpu_exec(cpu);
++            }
+             bql_lock();
+             switch (excp) {
+             case EXCP_DEBUG:
+diff --git a/include/accel/tcg/cpu-ops.h b/include/accel/tcg/cpu-ops.h
+index 4e20e92..98cfc2a 100644
+--- a/include/accel/tcg/cpu-ops.h
++++ b/include/accel/tcg/cpu-ops.h
+@@ -189,6 +189,24 @@ struct TCGCPUOps {
+      * instruction execution resumes. The caller does not hold the BQL.
+      */
+     void (*leaving_halt)(CPUState *cpu);
++    /**
++     * @halt_deadline: When the next of the vCPU's own timers is due.
++     * @cpu: vCPU context
++     *
++     * Called for a halted vCPU, without the BQL.  Returns the time on
++     * QEMU_CLOCK_VIRTUAL, in nanoseconds, or -1 where no timer is set.  A vCPU
++     * whose timer is due soon waits for it itself (see mttcg_halted()).
++     * NULL where the target's timers are not the vCPU's own.
++     */
++    int64_t (*halt_deadline)(CPUState *cpu);
++    /**
++     * @halt_timers: Run the vCPU's own timers that are due.
++     * @cpu: vCPU context
++     *
++     * Called by the vCPU's thread with the BQL held, once the time of
++     * @halt_deadline has come.  The timers' callbacks may have run already.
++     */
++    void (*halt_timers)(CPUState *cpu);
+     /** @do_interrupt: Callback for interrupt handling.  */
+     void (*do_interrupt)(CPUState *cpu);
+     /**
+diff --git a/include/system/os-win32.h b/include/system/os-win32.h
+index 0828334..08d3212 100644
+--- a/include/system/os-win32.h
++++ b/include/system/os-win32.h
+@@ -107,13 +107,14 @@ void os_setup_early_signal_handling(void);
+ /*
+  * Have the calling thread run on a core that no other thread has which called
+  * this, in this or in another process: one of the fastest, as long as there are
+- * any.  Where there is none left, Windows goes on choosing for it.
++ * any.  Where there is none left, Windows goes on choosing for it.  Returns
++ * whether the thread has a core of its own.
+  *
+  * Windows parks most cores of a PC with little to do.  The threads it wakes then
+  * wait for each other on the few that are left, for up to 20 ms, until it finds
+  * that more are needed.  A thread that can run on one alone makes it wake that.
+  */
+-void os_run_on_own_core(void);
++bool os_run_on_own_core(void);
+ 
+ int getpagesize(void);
+ 
+diff --git a/os-win32.c b/os-win32.c
+index f215c4a..ffd59d5 100644
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -100,7 +100,7 @@ static bool os_take_core(const SYSTEM_CPU_SET_INFORMATION *core)
+     return false;
+ }
+ 
+-void os_run_on_own_core(void)
++bool os_run_on_own_core(void)
+ {
+     BOOL (WINAPI *get_sets)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE,
+                             ULONG);
+@@ -114,13 +114,13 @@ void os_run_on_own_core(void)
+     get_sets = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"),
+                                       "GetSystemCpuSetInformation");
+     if (!get_sets) {
+-        return;
++        return false;
+     }
+     get_sets(NULL, 0, &len, GetCurrentProcess(), 0);
+     info = g_malloc(len + 1);
+     if (len == 0 ||
+         !get_sets((void *)info, len, &len, GetCurrentProcess(), 0)) {
+-        return;
++        return false;
+     }
+ 
+     /*
+@@ -141,7 +141,7 @@ void os_run_on_own_core(void)
+     }
+     if (n == n_all && fastest == slowest) {
+         /* Leave some to everything else. */
+-        return;
++        return false;
+     }
+ 
+     /*
+@@ -156,10 +156,11 @@ void os_run_on_own_core(void)
+ 
+             if (pass == (fast ? 0 : 1 + n_slow++ % 4) &&
+                 os_take_core(cores[i])) {
+-                return;
++                return true;
+             }
+         }
+     }
++    return false;
+ }
+ 
+ static TIMECAPS mm_tc;
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 9d49f47..5286154 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -930,6 +930,63 @@ static void arm_wfxt_timer_cb(void *opaque)
+      */
+     cpu_interrupt(cs, CPU_INTERRUPT_EXITTB);
+ }
++
++#ifdef CONFIG_TCG
++/*
++ * The timers that wake this vCPU and no other: those of the generic timer, and
++ * the one of WFIT, WFET and the event stream.
++ */
++static int arm_cpu_own_timers(ARMCPU *cpu, QEMUTimer **timers)
++{
++    int n = 0;
++
++    for (int i = 0; i < NUM_GTIMERS; i++) {
++        if (cpu->gt_timer[i]) {
++            timers[n++] = cpu->gt_timer[i];
++        }
++    }
++    if (cpu->wfxt_timer) {
++        timers[n++] = cpu->wfxt_timer;
++    }
++    return n;
++}
++
++static int64_t arm_cpu_halt_deadline(CPUState *cs)
++{
++    QEMUTimer *timers[NUM_GTIMERS + 1];
++    int n = arm_cpu_own_timers(ARM_CPU(cs), timers);
++    int64_t soonest = -1;
++
++    for (int i = 0; i < n; i++) {
++        int64_t at = timer_expire_time_ns(timers[i]);
++
++        if (at >= 0 && (soonest < 0 || at < soonest)) {
++            soonest = at;
++        }
++    }
++    return soonest;
++}
++
++static void arm_cpu_halt_timers(CPUState *cs)
++{
++    QEMUTimer *timers[NUM_GTIMERS + 1];
++    int n = arm_cpu_own_timers(ARM_CPU(cs), timers);
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++
++    for (int i = 0; i < n; i++) {
++        int64_t at = timer_expire_time_ns(timers[i]);
++
++        if (at >= 0 && at <= now) {
++            /*
++             * As the main loop runs a timer.  It has the BQL while it does,
++             * so it is not in the middle of this one.
++             */
++            timer_del(timers[i]);
++            timers[i]->cb(timers[i]->opaque);
++        }
++    }
++}
++#endif /* CONFIG_TCG */
+ #endif
+ 
+ static void arm_disas_set_info(const CPUState *cpu, disassemble_info *info)
+@@ -2698,6 +2755,8 @@ static const TCGCPUOps arm_tcg_ops = {
+     .pointer_wrap = aprofile_pointer_wrap,
+     .cpu_exec_interrupt = arm_cpu_exec_interrupt,
+     .leaving_halt = arm_cpu_leaving_halt,
++    .halt_deadline = arm_cpu_halt_deadline,
++    .halt_timers = arm_cpu_halt_timers,
+     .cpu_exec_reset = cpu_reset,
+     .do_interrupt = arm_cpu_do_interrupt,
+     .do_exception = arm_cpu_do_exception,

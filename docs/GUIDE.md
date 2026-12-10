@@ -112,8 +112,9 @@ What you copy in Windows, macOS pastes, and the other way round, in every runnin
 **Settings > Sharing > Add** shares a folder of Windows with macOS. macOS shows it at `/Volumes/NAME` and in Finder's sidebar, as long as the VM runs. A folder shared read only can't change from macOS.
 
 - Files keep their owners and permissions as macOS sets them; vMac-M keeps them where Windows Subsystem for Linux keeps its own, in the NTFS metadata of each file. Files that macOS didn't make belong to the user who looks at them.
-- Extended attributes, symbolic links and hard links work. Symbolic links that Windows made (and junctions) show as links in macOS. Through one name of a hard link, macOS sees a change made through another name within a second, as it sees Windows' changes.
-- Names compare without regard to case, as on Windows.
+- Extended attributes, symbolic links and hard links work. Symbolic links that Windows made (and junctions) show as links in macOS, and lead to their target where it lies in the shared folder. A link that macOS makes is a link for Windows' programs too where Windows lets you make links (its Developer Mode) and the target stays in the shared folder; one that leads out of it is a link for macOS alone. Through one name of a hard link, macOS sees a change made through another name within a second, as it sees Windows' changes.
+- Names compare without regard to case, as on Windows. A name with accented letters is found in either spelling: composed, as Windows writes it, or decomposed, as some programs of macOS do.
+- A program that deletes a file it still has open can go on reading and writing it. macOS no longer tells it the file's size: its driver asks for that by the file's name.
 - Programs map files to memory, as Xcode, Swift and databases do. Builds in shared folders work as on the Mac's own disk.
 - Changes in macOS show in Windows at once; changes in Windows show in macOS within a second, as long as macOS keeps what it knows of a file.
 

@@ -1,0 +1,1630 @@
+The flags N, Z, C and V, computed where something reads them.
+
+An Arm instruction that compares sets four flags. QEMU computed each into a field of the CPU's
+state, about ten host instructions and four stores, and the conditional branch or select that
+follows tested the fields with four more. Most flags are set for that one instruction and never
+read again. In the profile, the instructions that set and test flags took 12 % of the time of
+translated code in SQLite and 23 % in JavaScript.
+
+A TB now keeps the operands in place of the flags: env->cc_a, cc_b and cc_c, with env->cc_op
+saying of which operation (ARMCCOp: an addition, a subtraction, a logical result, or a
+conditional compare of either kind, each of 32 or 64 bits). The translator knows the flags' state
+as it goes (DisasContext.cc_op), and an instruction that tests a condition takes it from the
+operands: a compare and a branch are a comparison and a branch of the host. A conditional compare
+keeps whether its own condition held, so that a chain of them and the branch at its end need no
+flag either.
+
+What needs the fields has them filled first: ADC, RMIF, SETF, CFINV, MRS NZCV and their like in
+the translator (gen_cc_flags()), and everything outside of TBs through arm_cc_nzcv(), which
+pstate_read() and cpsr_read() call and which only reads, so that any thread may ask. Whatever
+writes all four fields says so (ARM_CC_OP_FLAGS): pstate_write(), cpsr_write(), the helpers of
+RNDR and of the memory copy instructions, the floating-point compares, the SVE predicate tests.
+AArch32 code only ever sees the fields.
+
+A TB knows nothing of the flags the one before it left, and has to ask (a test of env->cc_op,
+and a helper where they are operands). So flags that a later TB reads are computed where they
+are set: the translator looks at the instructions that follow, on both ways of each branch,
+within the 4 KiB around the TB's start (cc_read_later()). The look is a guess at what will run;
+nothing but speed depends on it. TBs of one instruction, as single-stepping makes them, always
+compute.
+
+Checked in the guest by a program of 13,281 routines. Each sets the flags with one of 57
+instructions and reads them with one that branches, selects, compares again or adds with the
+carry, for 40 pairs of operands, and its result is compared with what C computes without flags:
+531,240 results. The program ran again in eight threads that signals interrupt, 72 million results
+with 18,876 signals, and with code stores of 64 and of 512 MiB, where QEMU throws translated code
+away many times a second.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index b6f0988..8842693 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -290,6 +290,19 @@ typedef struct CPUArchState {
+     uint32_t VF; /* V is the bit 31. All other bits are undefined */
+     uint32_t NF; /* N is bit 31. All other bits are undefined.  */
+     uint32_t ZF; /* Z set if zero.  */
++    /*
++     * How the flags N, Z, C and V were last set, in AArch64 state: an
++     * ARMCCOp.  With ARM_CC_OP_FLAGS the four fields above have them.
++     * With another, they are those of an operation on cc_a, cc_b and cc_c
++     * that nothing has computed them from yet, and the fields above are
++     * stale: arm_cc_nzcv() computes them, and arm_cc_to_flags() puts them
++     * into the fields.  Generated code sets flags this way where it reads
++     * them itself, as most are set for one branch and never read again.
++     */
++    uint32_t cc_op;
++    uint64_t cc_a;
++    uint64_t cc_b;
++    uint64_t cc_c;
+     uint32_t QF; /* 0 or 1 */
+     uint32_t GE; /* cpsr[19:16] */
+     uint32_t condexec_bits; /* IT bits.  cpsr[15:10,26:25].  */
+@@ -1685,22 +1698,42 @@ static inline unsigned int aarch64_pstate_mode(unsigned int el, bool handler)
+     return (el << 2) | handler;
+ }
+ 
++/* How env->cc_a, cc_b and cc_c give the flags N, Z, C and V: env->cc_op. */
++typedef enum ARMCCOp {
++    ARM_CC_OP_FLAGS,    /* they are in NF, ZF, CF and VF */
++    ARM_CC_OP_ADD32,    /* those of cc_a + cc_b, in 32 bits */
++    ARM_CC_OP_ADD64,
++    ARM_CC_OP_SUB32,    /* those of cc_a - cc_b */
++    ARM_CC_OP_SUB64,
++    ARM_CC_OP_LOGIC32,  /* N and Z of cc_a, C and V clear */
++    ARM_CC_OP_LOGIC64,
++    ARM_CC_OP_CCMP32,   /* cc_c & 16 ? those of cc_a - cc_b : cc_c & 15 */
++    ARM_CC_OP_CCMP64,
++    ARM_CC_OP_CCMN32,   /* cc_c & 16 ? those of cc_a + cc_b : cc_c & 15 */
++    ARM_CC_OP_CCMN64,
++} ARMCCOp;
++
++/*
++ * The flags N, Z, C and V as bits 31 to 28, however they were set.  It reads
++ * env alone, so that any thread may ask.
++ */
++uint32_t arm_cc_nzcv(const CPUARMState *env);
++
++/* Have NF, ZF, CF and VF hold the flags: for the vCPU's own thread. */
++void arm_cc_to_flags(CPUARMState *env);
++
+ /* Return the current PSTATE value. For the moment we don't support 32<->64 bit
+  * interprocessing, so we don't attempt to sync with the cpsr state used by
+  * the 32 bit decoder.
+  */
+ static inline uint64_t pstate_read(CPUARMState *env)
+ {
+-    int ZF;
+-
+-    ZF = (env->ZF == 0);
+-    return (env->NF & 0x80000000) | (ZF << 30)
+-        | (env->CF << 29) | ((env->VF & 0x80000000) >> 3)
+-        | env->pstate | env->daif | (env->btype << 10);
++    return arm_cc_nzcv(env) | env->pstate | env->daif | (env->btype << 10);
+ }
+ 
+ static inline void pstate_write(CPUARMState *env, uint64_t val)
+ {
++    env->cc_op = ARM_CC_OP_FLAGS;
+     env->ZF = (~val) & PSTATE_Z;
+     env->NF = val;
+     env->CF = (val >> 29) & 1;
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index d20f253..460897c 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -5710,6 +5710,7 @@ static uint64_t rndr_readfn(CPUARMState *env, const ARMCPRegInfo *ri)
+     uint64_t ret;
+ 
+     /* Success sets NZCV = 0000.  */
++    env->cc_op = ARM_CC_OP_FLAGS;
+     env->NF = env->CF = env->VF = 0, env->ZF = 1;
+ 
+     if (qemu_guest_getrandom(&ret, sizeof(ret), &err) < 0) {
+@@ -8646,12 +8647,75 @@ static int bad_mode_switch(CPUARMState *env, int mode, CPSRWriteType write_type)
+     }
+ }
+ 
++/* The flags of @a + @b, or of @a - @b, in 64 or 32 bits. */
++static uint32_t cc_addsub(uint64_t a, uint64_t b, bool sub, bool is64)
++{
++    uint64_t r = sub ? a - b : a + b;
++    /* Where the operands' signs make an overflow possible, and it happened. */
++    uint64_t v = (sub ? a ^ b : ~(a ^ b)) & (a ^ r);
++    bool c;
++
++    if (is64) {
++        c = sub ? a >= b : r < a;
++    } else {
++        a = (uint32_t)a;
++        b = (uint32_t)b;
++        r = (uint32_t)r;
++        c = sub ? a >= b : r < a;
++        r <<= 32;
++        v <<= 32;
++    }
++    return (r >> 63) << 31 | (r == 0) << 30 | c << 29 | (v >> 63) << 28;
++}
++
++uint32_t arm_cc_nzcv(const CPUARMState *env)
++{
++    /* Another thread may read while the vCPU sets them: once, then. */
++    uint32_t op = qatomic_read(&env->cc_op);
++    uint64_t a = env->cc_a, b = env->cc_b, c = env->cc_c;
++
++    switch (op) {
++    case ARM_CC_OP_ADD32:
++    case ARM_CC_OP_ADD64:
++        return cc_addsub(a, b, false, op == ARM_CC_OP_ADD64);
++    case ARM_CC_OP_SUB32:
++    case ARM_CC_OP_SUB64:
++        return cc_addsub(a, b, true, op == ARM_CC_OP_SUB64);
++    case ARM_CC_OP_LOGIC32:
++        a <<= 32;
++        /* fall through */
++    case ARM_CC_OP_LOGIC64:
++        return (a >> 63) << 31 | (a == 0) << 30;
++    case ARM_CC_OP_CCMP32:
++    case ARM_CC_OP_CCMP64:
++        return c & 16 ? cc_addsub(a, b, true, op == ARM_CC_OP_CCMP64)
++                      : (uint32_t)(c & 15) << 28;
++    case ARM_CC_OP_CCMN32:
++    case ARM_CC_OP_CCMN64:
++        return c & 16 ? cc_addsub(a, b, false, op == ARM_CC_OP_CCMN64)
++                      : (uint32_t)(c & 15) << 28;
++    default:
++        return (env->NF & 0x80000000) | (env->ZF == 0) << 30 |
++               env->CF << 29 | (env->VF & 0x80000000) >> 3;
++    }
++}
++
++void arm_cc_to_flags(CPUARMState *env)
++{
++    if (env->cc_op != ARM_CC_OP_FLAGS) {
++        uint32_t nzcv = arm_cc_nzcv(env);
++
++        env->ZF = ~nzcv & PSTATE_Z;
++        env->NF = nzcv;
++        env->CF = (nzcv >> 29) & 1;
++        env->VF = (nzcv << 3) & 0x80000000;
++        env->cc_op = ARM_CC_OP_FLAGS;
++    }
++}
++
+ uint32_t cpsr_read(CPUARMState *env)
+ {
+-    int ZF;
+-    ZF = (env->ZF == 0);
+-    return env->uncached_cpsr | (env->NF & 0x80000000) | (ZF << 30) |
+-        (env->CF << 29) | ((env->VF & 0x80000000) >> 3) | (env->QF << 27)
++    return env->uncached_cpsr | arm_cc_nzcv(env) | (env->QF << 27)
+         | (env->thumb << 5) | ((env->condexec_bits & 3) << 25)
+         | ((env->condexec_bits & 0xfc) << 8)
+         | (env->GE << 16) | (env->daif & CPSR_AIF);
+@@ -8665,6 +8729,7 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
+         (mask & (CPSR_M | CPSR_E | CPSR_IL));
+ 
+     if (mask & CPSR_NZCV) {
++        env->cc_op = ARM_CC_OP_FLAGS;
+         env->ZF = (~val) & CPSR_Z;
+         env->NF = val;
+         env->CF = (val >> 29) & 1;
+diff --git a/target/arm/tcg/helper-a64-defs.h b/target/arm/tcg/helper-a64-defs.h
+index 65f5a95..c0b61bd 100644
+--- a/target/arm/tcg/helper-a64-defs.h
++++ b/target/arm/tcg/helper-a64-defs.h
+@@ -158,6 +158,7 @@ DEF_HELPER_FLAGS_5(gvec_fscale_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, fpst, i3
+ 
+ #ifndef CONFIG_USER_ONLY
+ DEF_HELPER_2(exception_return, void, env, i64)
++DEF_HELPER_1(cc_to_flags, void, env)
+ DEF_HELPER_2(svc, void, env, i32)
+ DEF_HELPER_2(hvc, void, env, i32)
+ #endif
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+index 58baabc..ab627a7 100644
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -959,6 +959,7 @@ static int mops_mismatch_exception_target_el(CPUARMState *env)
+ static void check_mops_wrong_option(CPUARMState *env, uint32_t syndrome,
+                                     uintptr_t ra)
+ {
++    arm_cc_to_flags(env);
+     if (env->CF != 0) {
+         syndrome |= 1 << 17; /* Set the wrong-option bit */
+         raise_exception_ra(env, EXCP_UDEF, syndrome,
+@@ -1202,6 +1203,7 @@ static void do_setp(CPUARMState *env, uint32_t syndrome, uint32_t mtedesc,
+     env->xregs[rn] = -setsize;
+ 
+     /* Set NZCV = 0000 to indicate we are an Option A implementation */
++    env->cc_op = ARM_CC_OP_FLAGS;
+     env->NF = 0;
+     env->ZF = 1; /* our env->ZF encoding is inverted */
+     env->CF = 0;
+@@ -1601,6 +1603,7 @@ static void do_cpyp(CPUARMState *env, uint32_t syndrome, uint32_t wdesc,
+     }
+ 
+     /* Set NZCV = 0000 to indicate we are an Option A implementation */
++    env->cc_op = ARM_CC_OP_FLAGS;
+     env->NF = 0;
+     env->ZF = 1; /* our env->ZF encoding is inverted */
+     env->CF = 0;
+@@ -1828,3 +1831,8 @@ void HELPER(guarded_page_br)(CPUARMState *env, vaddr pc)
+      */
+     env->btype = is_guarded_page(env, pc, GETPC()) ? 3 : 1;
+ }
++
++void HELPER(cc_to_flags)(CPUARMState *env)
++{
++    arm_cc_to_flags(env);
++}
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index b6969fe..6e83e71 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -81,6 +81,10 @@ static int scale_by_log2_tag_granule(DisasContext *s, int x)
+ #include "decode-a64.c.inc"
+ #include "tcg/tcg-temp-internal.h"
+ 
++/* How the flags were last set: env->cc_op and what it is about. */
++static TCGv_i32 cpu_cc_op;
++static TCGv_i64 cpu_cc_a, cpu_cc_b, cpu_cc_c;
++
+ /* initialize TCG globals.  */
+ void a64_translate_init(void)
+ {
+@@ -102,6 +106,15 @@ void a64_translate_init(void)
+     cpu_exclusive_high = tcg_global_mem_new_i64(tcg_env,
+         offsetof(CPUARMState, exclusive_high), "exclusive_high");
+ 
++    cpu_cc_op = tcg_global_mem_new_i32(tcg_env,
++                                       offsetof(CPUARMState, cc_op), "cc_op");
++    cpu_cc_a = tcg_global_mem_new_i64(tcg_env,
++                                      offsetof(CPUARMState, cc_a), "cc_a");
++    cpu_cc_b = tcg_global_mem_new_i64(tcg_env,
++                                      offsetof(CPUARMState, cc_b), "cc_b");
++    cpu_cc_c = tcg_global_mem_new_i64(tcg_env,
++                                      offsetof(CPUARMState, cc_c), "cc_c");
++
+     for (i = 0; i < 4; i++) {
+         cpu_gcspr[i] =
+             tcg_global_mem_new_i64(tcg_env,
+@@ -475,25 +488,14 @@ static void gen_load_check_gcs_record(DisasContext *s, TCGv_i64 target,
+     tcg_gen_addi_i64(gcspr, gcspr, 8);
+ }
+ 
++/* A condition of the flags, as a comparison of two values. */
+ typedef struct DisasCompare64 {
+     TCGCond cond;
+-    TCGv_i64 value;
++    TCGv_i64 a;
++    TCGv_i64 b;
+ } DisasCompare64;
+ 
+-static void a64_test_cc(DisasCompare64 *c64, int cc)
+-{
+-    DisasCompare c32;
+-
+-    arm_test_cc(&c32, cc);
+-
+-    /*
+-     * Sign-extend the 32-bit value so that the GE/LT comparisons work
+-     * properly.  The NE/EQ comparisons are also fine with this choice.
+-      */
+-    c64->cond = c32.cond;
+-    c64->value = tcg_temp_new_i64();
+-    tcg_gen_ext_i32_i64(c64->value, c32.value);
+-}
++static void a64_test_cc(DisasContext *s, DisasCompare64 *c, int cc);
+ 
+ /*
+  * Whether the CPU has EL0 and EL1 alone: much of what EL1 does is then only
+@@ -1025,6 +1027,26 @@ static void gen_vfp_maybe_ah_negd(DisasContext *dc, TCGv_i64 d, TCGv_i64 s)
+     }
+ }
+ 
++/*
++ * The flags.
++ *
++ * An instruction that sets N, Z, C and V has them computed, one field of the
++ * CPU's state each.  Most are set for the conditional branch or select a few
++ * instructions on, which then tests the fields, and never read again: some
++ * fifteen host instructions where a comparison of the operands and a branch do.
++ *
++ * So the TB keeps the operands in place of the flags (gen_cc_lazy(), with
++ * env->cc_op saying of which operation), and knows the flags' state in
++ * s->cc_op as it goes.  An instruction that tests a condition takes it from
++ * the operands where the TB knows them (a64_test_cc()); one that needs the
++ * fields has them filled first (gen_cc_flags()), which whatever reads the
++ * flags outside of TBs does as well (arm_cc_nzcv()).
++ *
++ * A TB knows nothing of what the one before it left and would have to ask.
++ * Flags that a later TB reads are therefore computed where they are set
++ * (cc_read_later()).
++ */
++
+ /* Set ZF and NF based on a 64 bit result. This is alas fiddlier
+  * than the 32 bit equivalent.
+  */
+@@ -1035,7 +1057,7 @@ static inline void gen_set_NZ64(TCGv_i64 result)
+ }
+ 
+ /* Set NZCV as for a logical operation: NZ as per result, CV cleared. */
+-static inline void gen_logic_CC(int sf, TCGv_i64 result)
++static void gen_flags_logic(bool sf, TCGv_i64 result)
+ {
+     if (sf) {
+         gen_set_NZ64(result);
+@@ -1047,110 +1069,621 @@ static inline void gen_logic_CC(int sf, TCGv_i64 result)
+     tcg_gen_movi_i32(cpu_VF, 0);
+ }
+ 
+-/* dest = T0 + T1; compute C, N, V and Z flags */
+-static void gen_add64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++/* Compute the C, N, V and Z flags of T0 + T1; dest, unless NULL, is the sum. */
++static void gen_flags_add(bool sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    TCGv_i64 result, flag, tmp;
+-    result = tcg_temp_new_i64();
+-    flag = tcg_temp_new_i64();
+-    tmp = tcg_temp_new_i64();
++    if (sf) {
++        TCGv_i64 result = tcg_temp_new_i64();
++        TCGv_i64 flag = tcg_temp_new_i64();
++        TCGv_i64 tmp = tcg_temp_new_i64();
+ 
+-    tcg_gen_movi_i64(tmp, 0);
+-    tcg_gen_add2_i64(result, flag, t0, tmp, t1, tmp);
++        tcg_gen_movi_i64(tmp, 0);
++        tcg_gen_add2_i64(result, flag, t0, tmp, t1, tmp);
+ 
+-    tcg_gen_extrl_i64_i32(cpu_CF, flag);
++        tcg_gen_extrl_i64_i32(cpu_CF, flag);
+ 
+-    gen_set_NZ64(result);
++        gen_set_NZ64(result);
+ 
+-    tcg_gen_xor_i64(flag, result, t0);
+-    tcg_gen_xor_i64(tmp, t0, t1);
+-    tcg_gen_andc_i64(flag, flag, tmp);
+-    tcg_gen_extrh_i64_i32(cpu_VF, flag);
++        tcg_gen_xor_i64(flag, result, t0);
++        tcg_gen_xor_i64(tmp, t0, t1);
++        tcg_gen_andc_i64(flag, flag, tmp);
++        tcg_gen_extrh_i64_i32(cpu_VF, flag);
+ 
+-    tcg_gen_mov_i64(dest, result);
++        if (dest) {
++            tcg_gen_mov_i64(dest, result);
++        }
++    } else {
++        TCGv_i32 t0_32 = tcg_temp_new_i32();
++        TCGv_i32 t1_32 = tcg_temp_new_i32();
++        TCGv_i32 tmp = tcg_temp_new_i32();
++
++        tcg_gen_movi_i32(tmp, 0);
++        tcg_gen_extrl_i64_i32(t0_32, t0);
++        tcg_gen_extrl_i64_i32(t1_32, t1);
++        tcg_gen_add2_i32(cpu_NF, cpu_CF, t0_32, tmp, t1_32, tmp);
++        tcg_gen_mov_i32(cpu_ZF, cpu_NF);
++        tcg_gen_xor_i32(cpu_VF, cpu_NF, t0_32);
++        tcg_gen_xor_i32(tmp, t0_32, t1_32);
++        tcg_gen_andc_i32(cpu_VF, cpu_VF, tmp);
++        if (dest) {
++            tcg_gen_extu_i32_i64(dest, cpu_NF);
++        }
++    }
+ }
+ 
+-static void gen_add32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++/* Compute the C, N, V and Z flags of T0 - T1; dest, unless NULL, is it. */
++static void gen_flags_sub(bool sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ {
+-    TCGv_i32 t0_32 = tcg_temp_new_i32();
+-    TCGv_i32 t1_32 = tcg_temp_new_i32();
+-    TCGv_i32 tmp = tcg_temp_new_i32();
++    if (sf) {
++        TCGv_i64 result = tcg_temp_new_i64();
++        TCGv_i64 flag = tcg_temp_new_i64();
++        TCGv_i64 tmp = tcg_temp_new_i64();
+ 
+-    tcg_gen_movi_i32(tmp, 0);
+-    tcg_gen_extrl_i64_i32(t0_32, t0);
+-    tcg_gen_extrl_i64_i32(t1_32, t1);
+-    tcg_gen_add2_i32(cpu_NF, cpu_CF, t0_32, tmp, t1_32, tmp);
+-    tcg_gen_mov_i32(cpu_ZF, cpu_NF);
+-    tcg_gen_xor_i32(cpu_VF, cpu_NF, t0_32);
+-    tcg_gen_xor_i32(tmp, t0_32, t1_32);
+-    tcg_gen_andc_i32(cpu_VF, cpu_VF, tmp);
+-    tcg_gen_extu_i32_i64(dest, cpu_NF);
++        tcg_gen_sub_i64(result, t0, t1);
++
++        gen_set_NZ64(result);
++
++        tcg_gen_setcond_i64(TCG_COND_GEU, flag, t0, t1);
++        tcg_gen_extrl_i64_i32(cpu_CF, flag);
++
++        tcg_gen_xor_i64(flag, result, t0);
++        tcg_gen_xor_i64(tmp, t0, t1);
++        tcg_gen_and_i64(flag, flag, tmp);
++        tcg_gen_extrh_i64_i32(cpu_VF, flag);
++        if (dest) {
++            tcg_gen_mov_i64(dest, result);
++        }
++    } else {
++        TCGv_i32 t0_32 = tcg_temp_new_i32();
++        TCGv_i32 t1_32 = tcg_temp_new_i32();
++        TCGv_i32 tmp = tcg_temp_new_i32();
++
++        tcg_gen_extrl_i64_i32(t0_32, t0);
++        tcg_gen_extrl_i64_i32(t1_32, t1);
++        tcg_gen_sub_i32(cpu_NF, t0_32, t1_32);
++        tcg_gen_mov_i32(cpu_ZF, cpu_NF);
++        tcg_gen_setcond_i32(TCG_COND_GEU, cpu_CF, t0_32, t1_32);
++        tcg_gen_xor_i32(cpu_VF, cpu_NF, t0_32);
++        tcg_gen_xor_i32(tmp, t0_32, t1_32);
++        tcg_gen_and_i32(cpu_VF, cpu_VF, tmp);
++        if (dest) {
++            tcg_gen_extu_i32_i64(dest, cpu_NF);
++        }
++    }
+ }
+ 
+-static void gen_add_CC(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++/*
++ * A conditional compare whose condition did not hold, for which @not_taken is
++ * 1 and otherwise 0, gives the flags @nzcv in place of its comparison's.
++ */
++static void gen_flags_ccmp_fix(TCGv_i32 not_taken, unsigned nzcv)
+ {
+-    if (sf) {
+-        gen_add64_CC(dest, t0, t1);
++    TCGv_i32 tcg_t1 = tcg_temp_new_i32();
++    TCGv_i32 tcg_t2 = tcg_temp_new_i32();
++    bool has_andc = tcg_op_supported(INDEX_op_andc, TCG_TYPE_I32, 0);
++
++    /*
++     * Compute two masks to help with this: T1 = (COND ? 0 : -1),
++     * T2 = (COND ? -1 : 0).  For tcg hosts that support ANDC, we can make
++     * do with just T1.  In either case, allow the tcg optimizer to delete
++     * any unused mask.
++     */
++    tcg_gen_neg_i32(tcg_t1, not_taken);
++    tcg_gen_subi_i32(tcg_t2, not_taken, 1);
++
++    if (nzcv & 8) { /* N */
++        tcg_gen_or_i32(cpu_NF, cpu_NF, tcg_t1);
++    } else {
++        if (has_andc) {
++            tcg_gen_andc_i32(cpu_NF, cpu_NF, tcg_t1);
++        } else {
++            tcg_gen_and_i32(cpu_NF, cpu_NF, tcg_t2);
++        }
++    }
++    if (nzcv & 4) { /* Z */
++        if (has_andc) {
++            tcg_gen_andc_i32(cpu_ZF, cpu_ZF, tcg_t1);
++        } else {
++            tcg_gen_and_i32(cpu_ZF, cpu_ZF, tcg_t2);
++        }
+     } else {
+-        gen_add32_CC(dest, t0, t1);
++        tcg_gen_or_i32(cpu_ZF, cpu_ZF, not_taken);
++    }
++    if (nzcv & 2) { /* C */
++        tcg_gen_or_i32(cpu_CF, cpu_CF, not_taken);
++    } else {
++        if (has_andc) {
++            tcg_gen_andc_i32(cpu_CF, cpu_CF, tcg_t1);
++        } else {
++            tcg_gen_and_i32(cpu_CF, cpu_CF, tcg_t2);
++        }
++    }
++    if (nzcv & 1) { /* V */
++        tcg_gen_or_i32(cpu_VF, cpu_VF, tcg_t1);
++    } else {
++        if (has_andc) {
++            tcg_gen_andc_i32(cpu_VF, cpu_VF, tcg_t1);
++        } else {
++            tcg_gen_and_i32(cpu_VF, cpu_VF, tcg_t2);
++        }
+     }
+ }
+ 
+-/* dest = T0 - T1; compute C, N, V and Z flags */
+-static void gen_sub64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++/*
++ * Compute the flags of @op (an ARMCCOp, not ARM_CC_OP_FLAGS) on @a and @b
++ * into NF, ZF, CF and VF.  For a conditional compare, @taken is whether its
++ * condition holds, as 0 or 1, and @nzcv the flags where it does not.
++ */
++static void gen_flags_of(int op, TCGv_i64 a, TCGv_i64 b, TCGv_i64 taken,
++                         unsigned nzcv)
+ {
+-    /* 64 bit arithmetic */
+-    TCGv_i64 result, flag, tmp;
++    TCGv_i32 not_taken;
++
++    switch (op) {
++    case ARM_CC_OP_ADD32:
++    case ARM_CC_OP_ADD64:
++        gen_flags_add(op == ARM_CC_OP_ADD64, NULL, a, b);
++        break;
++    case ARM_CC_OP_SUB32:
++    case ARM_CC_OP_SUB64:
++        gen_flags_sub(op == ARM_CC_OP_SUB64, NULL, a, b);
++        break;
++    case ARM_CC_OP_LOGIC32:
++    case ARM_CC_OP_LOGIC64:
++        gen_flags_logic(op == ARM_CC_OP_LOGIC64, a);
++        break;
++    case ARM_CC_OP_CCMP32:
++    case ARM_CC_OP_CCMP64:
++    case ARM_CC_OP_CCMN32:
++    case ARM_CC_OP_CCMN64:
++        if (op == ARM_CC_OP_CCMP32 || op == ARM_CC_OP_CCMP64) {
++            gen_flags_sub(op == ARM_CC_OP_CCMP64, NULL, a, b);
++        } else {
++            gen_flags_add(op == ARM_CC_OP_CCMN64, NULL, a, b);
++        }
++        not_taken = tcg_temp_new_i32();
++        tcg_gen_extrl_i64_i32(not_taken, taken);
++        tcg_gen_xori_i32(not_taken, not_taken, 1);
++        gen_flags_ccmp_fix(not_taken, nzcv);
++        break;
++    default:
++        g_assert_not_reached();
++    }
++}
+ 
+-    result = tcg_temp_new_i64();
+-    flag = tcg_temp_new_i64();
+-    tcg_gen_sub_i64(result, t0, t1);
++/* env->cc_op is @op from here on. */
++static void gen_cc_op(DisasContext *s, int op)
++{
++    if (s->cc_op != op) {
++        tcg_gen_movi_i32(cpu_cc_op, op);
++        s->cc_op = op;
++    }
++}
+ 
+-    gen_set_NZ64(result);
++/* What follows gives NF, ZF, CF and VF the flags, all four of them. */
++static void gen_cc_written(DisasContext *s)
++{
++    gen_cc_op(s, ARM_CC_OP_FLAGS);
++}
+ 
+-    tcg_gen_setcond_i64(TCG_COND_GEU, flag, t0, t1);
+-    tcg_gen_extrl_i64_i32(cpu_CF, flag);
++/* Have NF, ZF, CF and VF hold the flags, for what reads or changes them. */
++static void gen_cc_flags(DisasContext *s)
++{
++    if (s->cc_op == ARM_CC_OP_FLAGS) {
++        return;
++    }
++    if (s->cc_op < 0) {
++        /* What a TB before this one left: the helper computes it. */
++        TCGLabel *done = gen_new_label();
+ 
+-    tcg_gen_xor_i64(flag, result, t0);
+-    tmp = tcg_temp_new_i64();
+-    tcg_gen_xor_i64(tmp, t0, t1);
+-    tcg_gen_and_i64(flag, flag, tmp);
+-    tcg_gen_extrh_i64_i32(cpu_VF, flag);
+-    tcg_gen_mov_i64(dest, result);
++        tcg_gen_brcondi_i32(TCG_COND_EQ, cpu_cc_op, ARM_CC_OP_FLAGS, done);
++        gen_helper_cc_to_flags(tcg_env);
++        gen_set_label(done);
++        s->cc_op = ARM_CC_OP_FLAGS;
++        return;
++    }
++    gen_flags_of(s->cc_op, cpu_cc_a, cpu_cc_b, s->cc_taken, s->cc_nzcv);
++    gen_cc_written(s);
+ }
+ 
+-static void gen_sub32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++void gen_a64_cc_written(DisasContext *s)
+ {
+-    /* 32 bit arithmetic */
+-    TCGv_i32 t0_32 = tcg_temp_new_i32();
+-    TCGv_i32 t1_32 = tcg_temp_new_i32();
+-    TCGv_i32 tmp;
++    gen_cc_written(s);
++}
+ 
+-    tcg_gen_extrl_i64_i32(t0_32, t0);
+-    tcg_gen_extrl_i64_i32(t1_32, t1);
+-    tcg_gen_sub_i32(cpu_NF, t0_32, t1_32);
+-    tcg_gen_mov_i32(cpu_ZF, cpu_NF);
+-    tcg_gen_setcond_i32(TCG_COND_GEU, cpu_CF, t0_32, t1_32);
+-    tcg_gen_xor_i32(cpu_VF, cpu_NF, t0_32);
+-    tmp = tcg_temp_new_i32();
+-    tcg_gen_xor_i32(tmp, t0_32, t1_32);
+-    tcg_gen_and_i32(cpu_VF, cpu_VF, tmp);
+-    tcg_gen_extu_i32_i64(dest, cpu_NF);
++void gen_a64_cc_flags(DisasContext *s)
++{
++    gen_cc_flags(s);
+ }
+ 
+-static void gen_sub_CC(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++/* The flags are those of @op on @a and @b: nothing computes them for now. */
++static void gen_cc_lazy(DisasContext *s, int op, TCGv_i64 a, TCGv_i64 b)
+ {
+-    if (sf) {
+-        gen_sub64_CC(dest, t0, t1);
++    tcg_gen_mov_i64(cpu_cc_a, a);
++    if (b) {
++        tcg_gen_mov_i64(cpu_cc_b, b);
++    }
++    gen_cc_op(s, op);
++}
++
++/* What an instruction means for flags set before it: cc_read_later(). */
++enum {
++    CC_INSN_OTHER,      /* nothing */
++    CC_INSN_READS,      /* it reads them, or sets some of them alone */
++    CC_INSN_SETS,       /* it sets all of them, and reads none */
++};
++
++static int cc_insn_kind(uint32_t insn)
++{
++    int cond = extract32(insn, 12, 4);
++
++    if ((insn & 0x3f800000) == 0x31000000 ||    /* ADDS, SUBS, immediate */
++        (insn & 0x7f800000) == 0x72000000 ||    /* ANDS, immediate */
++        (insn & 0x3f000000) == 0x2b000000 ||    /* ADDS, SUBS, register */
++        (insn & 0x7f000000) == 0x6a000000 ||    /* ANDS, BICS, register */
++        (insn & 0xff20fc00) == 0x1e202000 ||    /* FCMP, FCMPE */
++        (insn & 0xffffffe0) == 0xd51b4200) {    /* MSR NZCV */
++        return CC_INSN_SETS;
++    }
++    if ((insn & 0x1fe00000) == 0x1a000000 ||    /* ADC, SBC, RMIF, SETF */
++        (insn & 0xffffffe0) == 0xd53b4200 ||    /* MRS NZCV */
++        insn == 0xd500401f ||                   /* CFINV */
++        insn == 0xd500403f ||                   /* XAFLAG */
++        insn == 0xd500405f) {                   /* AXFLAG */
++        return CC_INSN_READS;
++    }
++    if ((insn & 0x1fe00000) == 0x1a400000 ||    /* CCMP, CCMN */
++        (insn & 0xff200c00) == 0x1e200400) {    /* FCCMP, FCCMPE */
++        return cond < 14 ? CC_INSN_READS : CC_INSN_SETS;
++    }
++    if ((insn & 0x1fe00000) == 0x1a800000 ||    /* CSEL, CSINC, CSINV, CSNEG */
++        (insn & 0xff200c00) == 0x1e200c00) {    /* FCSEL */
++        return cond < 14 ? CC_INSN_READS : CC_INSN_OTHER;
++    }
++    return CC_INSN_OTHER;
++}
++
++/*
++ * Whether the code from @pc on may read flags that were set before it, in a
++ * TB after the one that set them: @crossed says that a TB has ended since.
++ * The code is read as it is now, within the 4 KiB around the TB's start, which
++ * the smallest page of a guest has in one piece of memory: it is a guess at
++ * what will run, and nothing depends on it but speed.
++ */
++static bool cc_scan(DisasContext *s, uint64_t pc, bool crossed, int depth,
++                    int *budget)
++{
++    const uint8_t *host = s->base.host_addr[0];
++
++    while (host && (*budget)-- > 0 &&
++           ((pc ^ s->base.pc_first) & ~(uint64_t)0xfff) == 0) {
++        uint32_t insn = ldl_le_p(host + (intptr_t)(pc - s->base.pc_first));
++        uint64_t target;
++
++        if ((insn & 0xfc000000) == 0x14000000) {            /* B */
++            pc += sextract32(insn, 0, 26) * 4LL;
++            crossed = true;
++            continue;
++        }
++        if ((insn & 0xff000000) == 0x54000000) {            /* B.cond */
++            if ((insn & 15) < 14 && crossed) {
++                return true;
++            }
++            target = pc + sextract32(insn, 5, 19) * 4LL;
++        } else if ((insn & 0x7e000000) == 0x34000000) {     /* CBZ, CBNZ */
++            target = pc + sextract32(insn, 5, 19) * 4LL;
++        } else if ((insn & 0x7e000000) == 0x36000000) {     /* TBZ, TBNZ */
++            target = pc + sextract32(insn, 5, 14) * 4LL;
++        } else if ((insn & 0xfc000000) == 0x94000000 ||     /* BL */
++                   (insn & 0xfe000000) == 0xd6000000 ||     /* BR, BLR, RET */
++                   (insn & 0xff000000) == 0xd4000000) {     /* SVC, BRK */
++            /*
++             * A function leaves no flags to its callers or to those it
++             * calls, by the calling convention; an exception's return
++             * sets them, and whatever handles it has them filled in.
++             */
++            return false;
++        } else {
++            switch (cc_insn_kind(insn)) {
++            case CC_INSN_READS:
++                if (crossed) {
++                    return true;
++                }
++                break;
++            case CC_INSN_SETS:
++                return false;
++            }
++            pc += 4;
++            continue;
++        }
++        /* A conditional branch: both of its ways, in TBs after this one. */
++        if (depth < 3 && cc_scan(s, target, true, depth + 1, budget)) {
++            return true;
++        }
++        crossed = true;
++        pc += 4;
++    }
++    return false;
++}
++
++/*
++ * Whether a TB after this one may read the flags that the instruction being
++ * translated sets: they are then computed here.
++ */
++static bool cc_read_later(DisasContext *s)
++{
++    int budget = 32;
++
++    /* Every instruction is a TB of its own: single-stepping. */
++    if (s->base.max_insns == 1) {
++        return true;
++    }
++    return cc_scan(s, s->base.pc_next, false, 0, &budget);
++}
++
++/* Set NZCV as for a logical operation: NZ as per result, CV cleared. */
++static void gen_logic_CC(DisasContext *s, int sf, TCGv_i64 result)
++{
++    if (cc_read_later(s)) {
++        gen_cc_written(s);
++        gen_flags_logic(sf, result);
+     } else {
+-        gen_sub32_CC(dest, t0, t1);
++        gen_cc_lazy(s, sf ? ARM_CC_OP_LOGIC64 : ARM_CC_OP_LOGIC32, result,
++                    NULL);
++    }
++}
++
++/* dest = T0 + T1; set the C, N, V and Z flags */
++static void gen_add_CC(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
++                       TCGv_i64 t1)
++{
++    if (cc_read_later(s)) {
++        gen_cc_written(s);
++        gen_flags_add(sf, dest, t0, t1);
++        return;
++    }
++    /* The operands first: dest may be one of them. */
++    gen_cc_lazy(s, sf ? ARM_CC_OP_ADD64 : ARM_CC_OP_ADD32, t0, t1);
++    tcg_gen_add_i64(dest, t0, t1);
++    if (!sf) {
++        tcg_gen_ext32u_i64(dest, dest);
++    }
++}
++
++/* dest = T0 - T1; set the C, N, V and Z flags */
++static void gen_sub_CC(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
++                       TCGv_i64 t1)
++{
++    if (cc_read_later(s)) {
++        gen_cc_written(s);
++        gen_flags_sub(sf, dest, t0, t1);
++        return;
++    }
++    gen_cc_lazy(s, sf ? ARM_CC_OP_SUB64 : ARM_CC_OP_SUB32, t0, t1);
++    tcg_gen_sub_i64(dest, t0, t1);
++    if (!sf) {
++        tcg_gen_ext32u_i64(dest, dest);
++    }
++}
++
++/* Whether the flags @nzcv meet the condition @cc, which is not "always". */
++static bool cc_of_nzcv(unsigned nzcv, int cc)
++{
++    bool n = nzcv & 8, z = nzcv & 4, c = nzcv & 2, v = nzcv & 1, r;
++
++    switch (cc >> 1) {
++    case 0:
++        r = z;
++        break;
++    case 1:
++        r = c;
++        break;
++    case 2:
++        r = n;
++        break;
++    case 3:
++        r = v;
++        break;
++    case 4:
++        r = c && !z;
++        break;
++    case 5:
++        r = n == v;
++        break;
++    default:
++        r = n == v && !z;
++        break;
++    }
++    return cc & 1 ? !r : r;
++}
++
++/* The low 32 bits of @v, extended to 64 with their sign or with zeroes. */
++static TCGv_i64 cc_ext32(TCGv_i64 v, bool sign)
++{
++    TCGv_i64 t = tcg_temp_new_i64();
++
++    if (sign) {
++        tcg_gen_ext32s_i64(t, v);
++    } else {
++        tcg_gen_ext32u_i64(t, v);
++    }
++    return t;
++}
++
++/*
++ * The condition @cc of the flags of @a - @b as a comparison: false where it
++ * takes the flags themselves.
++ */
++static bool cc_of_sub(DisasCompare64 *c, int cc, bool sf, TCGv_i64 a,
++                      TCGv_i64 b)
++{
++    static const TCGCond conds[14] = {
++        [0] = TCG_COND_EQ, [1] = TCG_COND_NE,
++        [2] = TCG_COND_GEU, [3] = TCG_COND_LTU,     /* C: no borrow */
++        [8] = TCG_COND_GTU, [9] = TCG_COND_LEU,
++        [10] = TCG_COND_GE, [11] = TCG_COND_LT,
++        [12] = TCG_COND_GT, [13] = TCG_COND_LE,
++    };
++    TCGv_i64 t;
++
++    switch (cc) {
++    case 4: /* MI */
++    case 5: /* PL */
++        t = tcg_temp_new_i64();
++        tcg_gen_sub_i64(t, a, b);
++        if (!sf) {
++            tcg_gen_ext32s_i64(t, t);
++        }
++        c->cond = cc == 4 ? TCG_COND_LT : TCG_COND_GE;
++        c->a = t;
++        c->b = tcg_constant_i64(0);
++        return true;
++    case 6: /* VS */
++    case 7: /* VC */
++        return false;
++    default:
++        c->cond = conds[cc];
++        c->a = sf ? a : cc_ext32(a, cc >= 10);
++        c->b = sf ? b : cc_ext32(b, cc >= 10);
++        return true;
++    }
++}
++
++/* The same of @a + @b. */
++static bool cc_of_add(DisasCompare64 *c, int cc, bool sf, TCGv_i64 a,
++                      TCGv_i64 b)
++{
++    TCGv_i64 t;
++
++    if (cc > 5) {
++        return false;
++    }
++    t = tcg_temp_new_i64();
++    tcg_gen_add_i64(t, a, b);
++    if (cc == 2 || cc == 3) {
++        /* CS, CC: there is a carry where the sum is below an operand. */
++        c->cond = cc == 2 ? TCG_COND_LTU : TCG_COND_GEU;
++        c->a = sf ? t : cc_ext32(t, false);
++        c->b = sf ? a : cc_ext32(a, false);
++        return true;
++    }
++    if (!sf) {
++        tcg_gen_ext32s_i64(t, t);
++    }
++    c->cond = cc == 0 ? TCG_COND_EQ : cc == 1 ? TCG_COND_NE :
++              cc == 4 ? TCG_COND_LT : TCG_COND_GE;
++    c->a = t;
++    c->b = tcg_constant_i64(0);
++    return true;
++}
++
++/* The same of a logical operation's result @r: C and V are clear. */
++static void cc_of_logic(DisasCompare64 *c, int cc, bool sf, TCGv_i64 r)
++{
++    static const TCGCond conds[14] = {
++        [0] = TCG_COND_EQ, [1] = TCG_COND_NE,
++        [2] = TCG_COND_NEVER, [3] = TCG_COND_ALWAYS,
++        [4] = TCG_COND_LT, [5] = TCG_COND_GE,
++        [6] = TCG_COND_NEVER, [7] = TCG_COND_ALWAYS,
++        [8] = TCG_COND_NEVER, [9] = TCG_COND_ALWAYS,
++        [10] = TCG_COND_GE, [11] = TCG_COND_LT,
++        [12] = TCG_COND_GT, [13] = TCG_COND_LE,
++    };
++
++    c->cond = conds[cc];
++    c->a = sf ? r : cc_ext32(r, true);
++    c->b = tcg_constant_i64(0);
++}
++
++/*
++ * The condition @cc of the flags as a comparison of two values: of the
++ * operands of the operation they are from where the TB knows it, and of the
++ * flags' fields otherwise.
++ */
++static void a64_test_cc(DisasContext *s, DisasCompare64 *c, int cc)
++{
++    DisasCompare64 x;
++    DisasCompare c32;
++    TCGv_i64 t;
++    bool sub, sf, fused;
++
++    if (cc >= 14) {
++        c->cond = TCG_COND_ALWAYS;
++        c->a = c->b = tcg_constant_i64(0);
++        return;
+     }
++
++    switch (s->cc_op) {
++    case ARM_CC_OP_SUB32:
++    case ARM_CC_OP_SUB64:
++        fused = cc_of_sub(c, cc, s->cc_op == ARM_CC_OP_SUB64, cpu_cc_a,
++                          cpu_cc_b);
++        break;
++    case ARM_CC_OP_ADD32:
++    case ARM_CC_OP_ADD64:
++        fused = cc_of_add(c, cc, s->cc_op == ARM_CC_OP_ADD64, cpu_cc_a,
++                          cpu_cc_b);
++        break;
++    case ARM_CC_OP_LOGIC32:
++    case ARM_CC_OP_LOGIC64:
++        cc_of_logic(c, cc, s->cc_op == ARM_CC_OP_LOGIC64, cpu_cc_a);
++        fused = true;
++        break;
++    case ARM_CC_OP_CCMP32:
++    case ARM_CC_OP_CCMP64:
++    case ARM_CC_OP_CCMN32:
++    case ARM_CC_OP_CCMN64:
++        /*
++         * Where the compare's condition held, its comparison's; where it
++         * did not, its constant's, which is known here.
++         */
++        sub = s->cc_op == ARM_CC_OP_CCMP32 || s->cc_op == ARM_CC_OP_CCMP64;
++        sf = s->cc_op == ARM_CC_OP_CCMP64 || s->cc_op == ARM_CC_OP_CCMN64;
++        fused = sub ? cc_of_sub(&x, cc, sf, cpu_cc_a, cpu_cc_b)
++                    : cc_of_add(&x, cc, sf, cpu_cc_a, cpu_cc_b);
++        if (fused) {
++            t = tcg_temp_new_i64();
++            tcg_gen_setcond_i64(x.cond, t, x.a, x.b);
++            if (cc_of_nzcv(s->cc_nzcv, cc)) {
++                TCGv_i64 not_taken = tcg_temp_new_i64();
++
++                tcg_gen_xori_i64(not_taken, s->cc_taken, 1);
++                tcg_gen_or_i64(t, t, not_taken);
++            } else {
++                tcg_gen_and_i64(t, t, s->cc_taken);
++            }
++            c->cond = TCG_COND_NE;
++            c->a = t;
++            c->b = tcg_constant_i64(0);
++        }
++        break;
++    default:
++        fused = false;
++        break;
++    }
++    if (fused) {
++        return;
++    }
++
++    gen_cc_flags(s);
++    arm_test_cc(&c32, cc);
++    /*
++     * Sign-extend the 32-bit value so that the GE/LT comparisons work
++     * properly.  The NE/EQ comparisons are also fine with this choice.
++     */
++    c->cond = c32.cond;
++    c->a = tcg_temp_new_i64();
++    tcg_gen_ext_i32_i64(c->a, c32.value);
++    c->b = tcg_constant_i64(0);
+ }
+ 
+ /* dest = T0 + T1 + CF; do not compute flags. */
+-static void gen_adc(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++static void gen_adc(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
++                    TCGv_i64 t1)
+ {
+     TCGv_i64 flag = tcg_temp_new_i64();
++
++    gen_cc_flags(s);
+     tcg_gen_extu_i32_i64(flag, cpu_CF);
+     tcg_gen_add_i64(dest, t0, t1);
+     tcg_gen_add_i64(dest, dest, flag);
+@@ -1161,8 +1694,10 @@ static void gen_adc(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+ }
+ 
+ /* dest = T0 + T1 + CF; compute C, N, V and Z flags. */
+-static void gen_adc_CC(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
++static void gen_adc_CC(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
++                       TCGv_i64 t1)
+ {
++    gen_cc_flags(s);
+     if (sf) {
+         TCGv_i64 result = tcg_temp_new_i64();
+         TCGv_i64 cf_64 = tcg_temp_new_i64();
+@@ -1819,7 +2354,10 @@ static bool trans_B_cond(DisasContext *s, arg_B_cond *a)
+     if (a->cond < 0x0e) {
+         /* genuinely conditional branches */
+         DisasLabel match = gen_disas_label(s);
+-        arm_gen_test_cc(a->cond, match.label);
++        DisasCompare64 c;
++
++        a64_test_cc(s, &c, a->cond);
++        tcg_gen_brcond_i64(c.cond, c.a, c.b, match.label);
+         gen_goto_tb(s, 0, 4);
+         set_disas_label(s, match);
+         gen_goto_tb(s, 1, a->imm);
+@@ -2630,6 +3168,7 @@ static bool trans_CFINV(DisasContext *s, arg_CFINV *a)
+     if (!dc_isar_feature(aa64_condm_4, s)) {
+         return false;
+     }
++    gen_cc_flags(s);
+     tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
+     return true;
+ }
+@@ -2644,6 +3183,7 @@ static bool trans_XAFLAG(DisasContext *s, arg_XAFLAG *a)
+ 
+     z = tcg_temp_new_i32();
+ 
++    gen_cc_flags(s);
+     tcg_gen_setcondi_i32(TCG_COND_EQ, z, cpu_ZF, 0);
+ 
+     /*
+@@ -2676,6 +3216,7 @@ static bool trans_AXFLAG(DisasContext *s, arg_AXFLAG *a)
+         return false;
+     }
+ 
++    gen_cc_flags(s);
+     tcg_gen_sari_i32(cpu_VF, cpu_VF, 31);         /* V ? -1 : 0 */
+     tcg_gen_andc_i32(cpu_CF, cpu_CF, cpu_VF);     /* C & !V */
+ 
+@@ -2885,11 +3426,13 @@ static bool trans_MSR_i_SVCR(DisasContext *s, arg_MSR_i_SVCR *a)
+     return true;
+ }
+ 
+-static void gen_get_nzcv(TCGv_i64 tcg_rt)
++static void gen_get_nzcv(DisasContext *s, TCGv_i64 tcg_rt)
+ {
+     TCGv_i32 tmp = tcg_temp_new_i32();
+     TCGv_i32 nzcv = tcg_temp_new_i32();
+ 
++    gen_cc_flags(s);
++
+     /* build bit 31, N */
+     tcg_gen_andi_i32(nzcv, cpu_NF, (1U << 31));
+     /* build bit 30, Z */
+@@ -2904,10 +3447,12 @@ static void gen_get_nzcv(TCGv_i64 tcg_rt)
+     tcg_gen_extu_i32_i64(tcg_rt, nzcv);
+ }
+ 
+-static void gen_set_nzcv(TCGv_i64 tcg_rt)
++static void gen_set_nzcv(DisasContext *s, TCGv_i64 tcg_rt)
+ {
+     TCGv_i32 nzcv = tcg_temp_new_i32();
+ 
++    gen_cc_written(s);
++
+     /* take NZCV from R[t] */
+     tcg_gen_extrl_i64_i32(nzcv, tcg_rt);
+ 
+@@ -3475,9 +4020,9 @@ static void handle_sys(DisasContext *s, bool isread,
+     case ARM_CP_NZCV:
+         tcg_rt = cpu_reg(s, rt);
+         if (isread) {
+-            gen_get_nzcv(tcg_rt);
++            gen_get_nzcv(s, tcg_rt);
+         } else {
+-            gen_set_nzcv(tcg_rt);
++            gen_set_nzcv(s, tcg_rt);
+         }
+         return;
+     case ARM_CP_CURRENTEL:
+@@ -3615,6 +4160,8 @@ static void handle_sys(DisasContext *s, bool isread,
+                 tcg_ri = tcg_constant_ptr(ri);
+             }
+             gen_helper_get_cp_reg64(tcg_rt, tcg_env, tcg_ri);
++            /* It may have set the flags, as RNDR's does. */
++            s->cc_op = -1;
+         } else {
+             tcg_gen_ld_i64(tcg_rt, tcg_env, ri->fieldoffset);
+         }
+@@ -3627,6 +4174,7 @@ static void handle_sys(DisasContext *s, bool isread,
+                 tcg_ri = tcg_constant_ptr(ri);
+             }
+             gen_helper_set_cp_reg64(tcg_env, tcg_ri, tcg_rt);
++            s->cc_op = -1;
+         } else {
+             tcg_gen_st_i64(tcg_rt, tcg_env, ri->fieldoffset);
+         }
+@@ -5404,6 +5952,8 @@ static bool do_SET(DisasContext *s, arg_set *a, bool is_epilogue,
+     int memidx;
+     uint32_t syndrome, desc = 0;
+ 
++    gen_cc_flags(s);
++
+     if (is_setg && !dc_isar_feature(aa64_mte, s)) {
+         return false;
+     }
+@@ -5463,6 +6013,8 @@ static bool do_CPY(DisasContext *s, arg_cpy *a, bool is_epilogue, CpyFn fn)
+     bool wunpriv = extract32(a->options, 0, 1);
+     bool runpriv = extract32(a->options, 1, 1);
+ 
++    gen_cc_flags(s);
++
+     /*
+      * UNPREDICTABLE cases: we choose to UNDEF, which allows
+      * us to pull this check before the CheckMOPSEnabled() test
+@@ -5557,8 +6109,23 @@ static bool trans_ADRP(DisasContext *s, arg_ri *a)
+  */
+ TRANS(ADD_i, gen_rri, a, 1, 1, tcg_gen_add_i64)
+ TRANS(SUB_i, gen_rri, a, 1, 1, tcg_gen_sub_i64)
+-TRANS(ADDS_i, gen_rri, a, 0, 1, a->sf ? gen_add64_CC : gen_add32_CC)
+-TRANS(SUBS_i, gen_rri, a, 0, 1, a->sf ? gen_sub64_CC : gen_sub32_CC)
++
++static bool gen_rri_cc(DisasContext *s, arg_rri_sf *a, bool sub_op)
++{
++    TCGv_i64 tcg_rn = cpu_reg_sp(s, a->rn);
++    TCGv_i64 tcg_rd = cpu_reg(s, a->rd);
++    TCGv_i64 tcg_imm = tcg_constant_i64(a->imm);
++
++    if (sub_op) {
++        gen_sub_CC(s, a->sf, tcg_rd, tcg_rn, tcg_imm);
++    } else {
++        gen_add_CC(s, a->sf, tcg_rd, tcg_rn, tcg_imm);
++    }
++    return true;
++}
++
++TRANS(ADDS_i, gen_rri_cc, a, false)
++TRANS(SUBS_i, gen_rri_cc, a, true)
+ 
+ /*
+  * Min/Max (immediate)
+@@ -5742,7 +6309,7 @@ static bool gen_rri_log(DisasContext *s, arg_rri_log *a, bool set_cc,
+ 
+     fn(tcg_rd, tcg_rn, imm);
+     if (set_cc) {
+-        gen_logic_CC(a->sf, tcg_rd);
++        gen_logic_CC(s, a->sf, tcg_rd);
+     }
+     if (!a->sf) {
+         tcg_gen_ext32u_i64(tcg_rd, tcg_rd);
+@@ -8219,9 +8786,8 @@ static bool trans_FCSEL(DisasContext *s, arg_FCSEL *a)
+     read_vec_element(s, t_true, a->rn, 0, a->esz);
+     read_vec_element(s, t_false, a->rm, 0, a->esz);
+ 
+-    a64_test_cc(&c, a->cond);
+-    tcg_gen_movcond_i64(c.cond, t_true, c.value, tcg_constant_i64(0),
+-                        t_true, t_false);
++    a64_test_cc(s, &c, a->cond);
++    tcg_gen_movcond_i64(c.cond, t_true, c.a, c.b, t_true, t_false);
+ 
+     /*
+      * Note that sregs & hregs write back zeros to the high bits,
+@@ -8537,7 +9103,7 @@ static void handle_fp_compare(DisasContext *s, int size,
+         }
+     }
+ 
+-    gen_set_nzcv(tcg_flags);
++    gen_set_nzcv(s, tcg_flags);
+ }
+ 
+ /* FCMP, FCMPE */
+@@ -8565,10 +9131,15 @@ static bool trans_FCCMP(DisasContext *s, arg_FCCMP *a)
+ 
+     if (a->cond < 0x0e) { /* not always */
+         TCGLabel *label_match = gen_new_label();
++        DisasCompare64 c;
++
+         label_continue = gen_new_label();
+-        arm_gen_test_cc(a->cond, label_match);
++        a64_test_cc(s, &c, a->cond);
++        /* Either way sets the fields: said before the ways part. */
++        gen_cc_written(s);
++        tcg_gen_brcond_i64(c.cond, c.a, c.b, label_match);
+         /* nomatch: */
+-        gen_set_nzcv(tcg_constant_i64(a->nzcv << 28));
++        gen_set_nzcv(s, tcg_constant_i64(a->nzcv << 28));
+         tcg_gen_br(label_continue);
+         gen_set_label(label_match);
+     }
+@@ -9303,7 +9874,7 @@ static bool do_subp(DisasContext *s, arg_rrr *a, bool setflag)
+     tcg_gen_sextract_i64(tcg_m, tcg_m, 0, 56);
+ 
+     if (setflag) {
+-        gen_sub_CC(true, tcg_d, tcg_n, tcg_m);
++        gen_sub_CC(s, true, tcg_d, tcg_n, tcg_m);
+     } else {
+         tcg_gen_sub_i64(tcg_d, tcg_n, tcg_m);
+     }
+@@ -9550,7 +10121,7 @@ static bool do_logic_reg(DisasContext *s, arg_logic_shift *a,
+         tcg_gen_ext32u_i64(tcg_rd, tcg_rd);
+     }
+     if (setflags) {
+-        gen_logic_CC(a->sf, tcg_rd);
++        gen_logic_CC(s, a->sf, tcg_rd);
+     }
+     return true;
+ }
+@@ -9616,9 +10187,9 @@ static bool do_addsub_ext(DisasContext *s, arg_addsub_ext *a,
+         }
+     } else {
+         if (sub_op) {
+-            gen_sub_CC(a->sf, tcg_result, tcg_rn, tcg_rm);
++            gen_sub_CC(s, a->sf, tcg_result, tcg_rn, tcg_rm);
+         } else {
+-            gen_add_CC(a->sf, tcg_result, tcg_rn, tcg_rm);
++            gen_add_CC(s, a->sf, tcg_result, tcg_rn, tcg_rm);
+         }
+     }
+ 
+@@ -9659,9 +10230,9 @@ static bool do_addsub_reg(DisasContext *s, arg_addsub_shift *a,
+         }
+     } else {
+         if (sub_op) {
+-            gen_sub_CC(a->sf, tcg_result, tcg_rn, tcg_rm);
++            gen_sub_CC(s, a->sf, tcg_result, tcg_rn, tcg_rm);
+         } else {
+-            gen_add_CC(a->sf, tcg_result, tcg_rn, tcg_rm);
++            gen_add_CC(s, a->sf, tcg_result, tcg_rn, tcg_rm);
+         }
+     }
+ 
+@@ -9756,9 +10327,9 @@ static bool do_adc_sbc(DisasContext *s, arg_rrr_sf *a,
+     }
+ 
+     if (setflags) {
+-        gen_adc_CC(a->sf, tcg_rd, tcg_rn, tcg_y);
++        gen_adc_CC(s, a->sf, tcg_rd, tcg_rn, tcg_y);
+     } else {
+-        gen_adc(a->sf, tcg_rd, tcg_rn, tcg_y);
++        gen_adc(s, a->sf, tcg_rd, tcg_rn, tcg_y);
+     }
+     return true;
+ }
+@@ -9781,6 +10352,7 @@ static bool trans_RMIF(DisasContext *s, arg_RMIF *a)
+     tcg_rn = read_cpu_reg(s, a->rn, 1);
+     tcg_gen_rotri_i64(tcg_rn, tcg_rn, a->imm);
+ 
++    gen_cc_flags(s);
+     nzcv = tcg_temp_new_i32();
+     tcg_gen_extrl_i64_i32(nzcv, tcg_rn);
+ 
+@@ -9804,6 +10376,7 @@ static bool do_setf(DisasContext *s, int rn, int shift)
+ {
+     TCGv_i32 tmp = tcg_temp_new_i32();
+ 
++    gen_cc_flags(s);
+     tcg_gen_extrl_i64_i32(tmp, cpu_reg(s, rn));
+     tcg_gen_shli_i32(cpu_NF, tmp, shift);
+     tcg_gen_shli_i32(cpu_VF, tmp, shift - 1);
+@@ -9818,18 +10391,14 @@ TRANS_FEAT(SETF16, aa64_condm_4, do_setf, a->rn, 16)
+ /* CCMP, CCMN */
+ static bool trans_CCMP(DisasContext *s, arg_CCMP *a)
+ {
+-    TCGv_i32 tcg_t0 = tcg_temp_new_i32();
+-    TCGv_i32 tcg_t1 = tcg_temp_new_i32();
+-    TCGv_i32 tcg_t2 = tcg_temp_new_i32();
+-    TCGv_i64 tcg_tmp = tcg_temp_new_i64();
++    TCGv_i64 taken = tcg_temp_new_i64();
+     TCGv_i64 tcg_rn, tcg_y;
+-    DisasCompare c;
+-    unsigned nzcv;
+-    bool has_andc;
++    DisasCompare64 c;
++    int op;
+ 
+-    /* Set T0 = !COND.  */
+-    arm_test_cc(&c, a->cond);
+-    tcg_gen_setcondi_i32(tcg_invert_cond(c.cond), tcg_t0, c.value, 0);
++    /* Whether COND holds, of the flags as they are. */
++    a64_test_cc(s, &c, a->cond);
++    tcg_gen_setcond_i64(c.cond, taken, c.a, c.b);
+ 
+     /* Load the arguments for the new comparison.  */
+     if (a->imm) {
+@@ -9839,59 +10408,27 @@ static bool trans_CCMP(DisasContext *s, arg_CCMP *a)
+     }
+     tcg_rn = cpu_reg(s, a->rn);
+ 
+-    /* Set the flags for the new comparison.  */
+     if (a->op) {
+-        gen_sub_CC(a->sf, tcg_tmp, tcg_rn, tcg_y);
++        op = a->sf ? ARM_CC_OP_CCMP64 : ARM_CC_OP_CCMP32;
+     } else {
+-        gen_add_CC(a->sf, tcg_tmp, tcg_rn, tcg_y);
++        op = a->sf ? ARM_CC_OP_CCMN64 : ARM_CC_OP_CCMN32;
+     }
+ 
+     /*
+-     * If COND was false, force the flags to #nzcv.  Compute two masks
+-     * to help with this: T1 = (COND ? 0 : -1), T2 = (COND ? -1 : 0).
+-     * For tcg hosts that support ANDC, we can make do with just T1.
+-     * In either case, allow the tcg optimizer to delete any unused mask.
++     * The flags are the new comparison's where COND holds, and #nzcv where
++     * it does not.
+      */
+-    tcg_gen_neg_i32(tcg_t1, tcg_t0);
+-    tcg_gen_subi_i32(tcg_t2, tcg_t0, 1);
+-
+-    nzcv = a->nzcv;
+-    has_andc = tcg_op_supported(INDEX_op_andc, TCG_TYPE_I32, 0);
+-    if (nzcv & 8) { /* N */
+-        tcg_gen_or_i32(cpu_NF, cpu_NF, tcg_t1);
++    if (cc_read_later(s)) {
++        gen_cc_written(s);
++        gen_flags_of(op, tcg_rn, tcg_y, taken, a->nzcv);
+     } else {
+-        if (has_andc) {
+-            tcg_gen_andc_i32(cpu_NF, cpu_NF, tcg_t1);
+-        } else {
+-            tcg_gen_and_i32(cpu_NF, cpu_NF, tcg_t2);
+-        }
+-    }
+-    if (nzcv & 4) { /* Z */
+-        if (has_andc) {
+-            tcg_gen_andc_i32(cpu_ZF, cpu_ZF, tcg_t1);
+-        } else {
+-            tcg_gen_and_i32(cpu_ZF, cpu_ZF, tcg_t2);
+-        }
+-    } else {
+-        tcg_gen_or_i32(cpu_ZF, cpu_ZF, tcg_t0);
+-    }
+-    if (nzcv & 2) { /* C */
+-        tcg_gen_or_i32(cpu_CF, cpu_CF, tcg_t0);
+-    } else {
+-        if (has_andc) {
+-            tcg_gen_andc_i32(cpu_CF, cpu_CF, tcg_t1);
+-        } else {
+-            tcg_gen_and_i32(cpu_CF, cpu_CF, tcg_t2);
+-        }
+-    }
+-    if (nzcv & 1) { /* V */
+-        tcg_gen_or_i32(cpu_VF, cpu_VF, tcg_t1);
+-    } else {
+-        if (has_andc) {
+-            tcg_gen_andc_i32(cpu_VF, cpu_VF, tcg_t1);
+-        } else {
+-            tcg_gen_and_i32(cpu_VF, cpu_VF, tcg_t2);
+-        }
++        TCGv_i64 t = tcg_temp_new_i64();
++
++        tcg_gen_shli_i64(t, taken, 4);
++        tcg_gen_ori_i64(cpu_cc_c, t, a->nzcv);
++        gen_cc_lazy(s, op, tcg_rn, tcg_y);
++        s->cc_taken = taken;
++        s->cc_nzcv = a->nzcv;
+     }
+     return true;
+ }
+@@ -9899,19 +10436,18 @@ static bool trans_CCMP(DisasContext *s, arg_CCMP *a)
+ static bool trans_CSEL(DisasContext *s, arg_CSEL *a)
+ {
+     TCGv_i64 tcg_rd = cpu_reg(s, a->rd);
+-    TCGv_i64 zero = tcg_constant_i64(0);
+     DisasCompare64 c;
+ 
+-    a64_test_cc(&c, a->cond);
++    a64_test_cc(s, &c, a->cond);
+ 
+     if (a->rn == 31 && a->rm == 31 && (a->else_inc ^ a->else_inv)) {
+         /* CSET & CSETM.  */
+         if (a->else_inv) {
+             tcg_gen_negsetcond_i64(tcg_invert_cond(c.cond),
+-                                   tcg_rd, c.value, zero);
++                                   tcg_rd, c.a, c.b);
+         } else {
+             tcg_gen_setcond_i64(tcg_invert_cond(c.cond),
+-                                tcg_rd, c.value, zero);
++                                tcg_rd, c.a, c.b);
+         }
+     } else {
+         TCGv_i64 t_true = cpu_reg(s, a->rn);
+@@ -9924,7 +10460,7 @@ static bool trans_CSEL(DisasContext *s, arg_CSEL *a)
+         } else if (a->else_inc) {
+             tcg_gen_addi_i64(t_false, t_false, 1);
+         }
+-        tcg_gen_movcond_i64(c.cond, tcg_rd, c.value, zero, t_true, t_false);
++        tcg_gen_movcond_i64(c.cond, tcg_rd, c.a, c.b, t_true, t_false);
+     }
+ 
+     if (!a->sf) {
+@@ -10589,6 +11125,7 @@ static bool trans_FJCVTZS(DisasContext *s, arg_FJCVTZS *a)
+         gen_helper_fjcvtzs(t, t, fpstatus);
+ 
+         tcg_gen_ext32u_i64(cpu_reg(s, a->rd), t);
++        gen_cc_written(s);
+         tcg_gen_extrh_i64_i32(cpu_ZF, t);
+         tcg_gen_movi_i32(cpu_CF, 0);
+         tcg_gen_movi_i32(cpu_NF, 0);
+@@ -11458,6 +11995,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
+     dc->max_any_vl = MAX(dc->max_svl, arm_cpu->sve_max_vq * 16);
+     dc->pauth_active = EX_TBFLAG_A64(tb_flags, PAUTH_ACTIVE);
+     dc->pauth_bot = EX_TBFLAG_A64(tb_flags, PAUTH_BOT);
++    dc->cc_op = -1;
+     dc->bt = EX_TBFLAG_A64(tb_flags, BT);
+     dc->btype = EX_TBFLAG_A64(tb_flags, BTYPE);
+     dc->unpriv = EX_TBFLAG_A64(tb_flags, UNPRIV);
+diff --git a/target/arm/tcg/translate-sve.c b/target/arm/tcg/translate-sve.c
+index 1037557..ce9824e 100644
+--- a/target/arm/tcg/translate-sve.c
++++ b/target/arm/tcg/translate-sve.c
+@@ -523,8 +523,9 @@ static bool do_mov_p(DisasContext *s, int rd, int rn)
+ }
+ 
+ /* Set the cpu flags as per a return from an SVE helper.  */
+-static void do_pred_flags(TCGv_i32 t)
++static void do_pred_flags(DisasContext *s, TCGv_i32 t)
+ {
++    gen_a64_cc_written(s);
+     tcg_gen_mov_i32(cpu_NF, t);
+     tcg_gen_andi_i32(cpu_ZF, t, 2);
+     tcg_gen_andi_i32(cpu_CF, t, 1);
+@@ -532,12 +533,12 @@ static void do_pred_flags(TCGv_i32 t)
+ }
+ 
+ /* Subroutines computing the ARM PredTest psuedofunction.  */
+-static void do_predtest1(TCGv_i64 d, TCGv_i64 g)
++static void do_predtest1(DisasContext *s, TCGv_i64 d, TCGv_i64 g)
+ {
+     TCGv_i32 t = tcg_temp_new_i32();
+ 
+     gen_helper_sve_predtest1(t, d, g);
+-    do_pred_flags(t);
++    do_pred_flags(s, t);
+ }
+ 
+ static void do_predtest(DisasContext *s, int dofs, int gofs, int words)
+@@ -551,7 +552,7 @@ static void do_predtest(DisasContext *s, int dofs, int gofs, int words)
+ 
+     gen_helper_sve_predtest(t, dptr, gptr, tcg_constant_i32(words));
+ 
+-    do_pred_flags(t);
++    do_pred_flags(s, t);
+ }
+ 
+ /* For each element size, the bits within a predicate word that are active.  */
+@@ -1424,7 +1425,7 @@ static bool do_pppp_flags(DisasContext *s, arg_rprr_s *a,
+         gvec_op->fni8(pd, pn, pm, pg);
+         tcg_gen_st_i64(pd, tcg_env, dofs);
+ 
+-        do_predtest1(pd, pg);
++        do_predtest1(s, pd, pg);
+     } else {
+         /* The operation and flags generation is large.  The computation
+          * of the flags depends on the original contents of the guarding
+@@ -1694,7 +1695,7 @@ static bool trans_PTEST(DisasContext *s, arg_PTEST *a)
+ 
+             tcg_gen_ld_i64(pn, tcg_env, nofs);
+             tcg_gen_ld_i64(pg, tcg_env, gofs);
+-            do_predtest1(pn, pg);
++            do_predtest1(s, pn, pg);
+         } else {
+             do_predtest(s, nofs, gofs, words);
+         }
+@@ -1810,6 +1811,7 @@ static bool do_predset(DisasContext *s, int esz, int rd, int pat, bool setflag)
+  done:
+     /* PTRUES */
+     if (setflag) {
++        gen_a64_cc_written(s);
+         tcg_gen_movi_i32(cpu_NF, -(word != 0));
+         tcg_gen_movi_i32(cpu_CF, word == 0);
+         tcg_gen_movi_i32(cpu_VF, 0);
+@@ -1882,7 +1884,7 @@ static bool do_pfirst_pnext(DisasContext *s, arg_rr_esz *a,
+ 
+     gen_fn(t, t_pd, t_pg, tcg_constant_i32(desc));
+ 
+-    do_pred_flags(t);
++    do_pred_flags(s, t);
+     return true;
+ }
+ 
+@@ -3147,7 +3149,7 @@ static bool do_ppzz_flags(DisasContext *s, arg_rprr_esz *a,
+ 
+     gen_fn(t, pd, zn, zm, pg, tcg_constant_i32(simd_desc(vsz, vsz, 0)));
+ 
+-    do_pred_flags(t);
++    do_pred_flags(s, t);
+     return true;
+ }
+ 
+@@ -3219,7 +3221,7 @@ static bool do_ppzi_flags(DisasContext *s, arg_rpri_esz *a,
+ 
+     gen_fn(t, pd, zn, pg, tcg_constant_i32(simd_desc(vsz, vsz, a->imm)));
+ 
+-    do_pred_flags(t);
++    do_pred_flags(s, t);
+     return true;
+ }
+ 
+@@ -3272,7 +3274,7 @@ static bool do_brk3(DisasContext *s, arg_rprr_s *a,
+     if (a->s) {
+         TCGv_i32 t = tcg_temp_new_i32();
+         fn_s(t, d, n, m, g, desc);
+-        do_pred_flags(t);
++        do_pred_flags(s, t);
+     } else {
+         fn(d, n, m, g, desc);
+     }
+@@ -3301,7 +3303,7 @@ static bool do_brk2(DisasContext *s, arg_rpr_s *a,
+     if (a->s) {
+         TCGv_i32 t = tcg_temp_new_i32();
+         fn_s(t, d, n, g, desc);
+-        do_pred_flags(t);
++        do_pred_flags(s, t);
+     } else {
+         fn(d, n, g, desc);
+     }
+@@ -3560,6 +3562,8 @@ static bool trans_CTERM(DisasContext *s, arg_CTERM *a)
+     TCGv_i64 rm = read_cpu_reg(s, a->rm, a->sf);
+     TCGv_i64 cmp = tcg_temp_new_i64();
+ 
++    /* It sets N and V, from C. */
++    gen_a64_cc_flags(s);
+     tcg_gen_setcond_i64(cond, cmp, rn, rm);
+     tcg_gen_extrl_i64_i32(cpu_NF, cmp);
+ 
+@@ -3668,7 +3672,7 @@ static bool do_WHILE(DisasContext *s, arg_while *a,
+ 
+     fn(t2, ptr, t2, tcg_constant_i32(desc));
+ 
+-    do_pred_flags(t2);
++    do_pred_flags(s, t2);
+     return true;
+ }
+ 
+@@ -3756,7 +3760,7 @@ static bool trans_WHILE_ptr(DisasContext *s, arg_WHILE_ptr *a)
+     tcg_gen_addi_ptr(ptr, tcg_env, pred_full_reg_offset(s, a->rd));
+ 
+     gen_helper_sve_whilel(t2, ptr, t2, tcg_constant_i32(desc));
+-    do_pred_flags(t2);
++    do_pred_flags(s, t2);
+     return true;
+ }
+ 
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+index b3cc6fd..37fa39e 100644
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -145,6 +145,14 @@ typedef struct DisasContext {
+     uint8_t pauth_bot;
+     /* Whether the TB may have changed its flags for the next one. */
+     bool hflags_changed;
++    /*
++     * What the TB knows of env->cc_op where it is: an ARMCCOp, or -1 for
++     * nothing.  With one of a conditional compare: the flags it gives where
++     * its condition does not hold, and whether it holds, as 0 or 1.
++     */
++    int8_t cc_op;
++    uint8_t cc_nzcv;
++    TCGv_i64 cc_taken;
+     /* True if v8.5-MTE access to tags is enabled; index with is_unpriv.  */
+     bool ata[2];
+     /* True if v8.5-MTE tag checks affect the PE; index with is_unpriv.  */
+@@ -381,6 +389,10 @@ static inline int curr_insn_len(DisasContext *s)
+ 
+ void a64_translate_init(void);
+ void gen_a64_update_pc(DisasContext *s, int64_t diff);
++/* What follows gives NF, ZF, CF and VF the flags, all four: see env->cc_op. */
++void gen_a64_cc_written(DisasContext *s);
++/* Have NF, ZF, CF and VF hold the flags, for what reads or changes them. */
++void gen_a64_cc_flags(DisasContext *s);
+ extern const TranslatorOps aarch64_translator_ops;
+ 
+ void arm_test_cc(DisasCompare *cmp, int cc);

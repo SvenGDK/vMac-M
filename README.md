@@ -187,7 +187,7 @@ vmacmctl stop macos
 | Internet | Yes | macOS uses the connection of your PC and shows it as Ethernet. |
 | Wi-Fi, Bluetooth, AirDrop, AirPlay, Handoff | No | macOS for Apple silicon has drivers for Apple's own Wi-Fi and Bluetooth chips only. A PC's Wi-Fi card can't go into a VM, and its Bluetooth adapter, given to macOS as a USB device, shows up there and stays unused: macOS keeps a Bluetooth of its own that is switched off. It needs neither for the internet: it uses the connection Windows has. |
 | Clipboard with Windows | Yes | |
-| Shared folders | Yes | |
+| Shared folders | Yes | A program that deletes a file it still has open can go on reading and writing it, but macOS no longer tells it the file's size. |
 | Drives of the PC | Yes | APFS too |
 | Smart cards and security keys | Yes | |
 | SSH from Windows to macOS | Yes | |
@@ -248,12 +248,12 @@ Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in the same V
 | Test | Before | vMac-M | Times as fast |
 |---|---:|---:|---:|
 | Start macOS, until its first screen shows | 161 s | 44 s | 3.7 |
-| Load five websites at once | 57 s | 11 s | 5.2 |
-| Run a JavaScript program | 1.2 s | 0.43 s | 2.8 |
-| Run it 24 times at once | 6.3 s | 1.4 s | 4.4 |
-| Start 3000 small programs | 74 s | 7.8 s | 9.5 |
-| Unpack 24 archives at once | 26 s | 15 s | 1.8 |
-| Copy a folder and compare it | 7.7 s | 2.0 s | 3.9 |
+| Load five websites at once | 57 s | 9.8 s | 5.8 |
+| Run a JavaScript program | 1.2 s | 0.37 s | 3.2 |
+| Run it 24 times at once | 6.3 s | 1.2 s | 5.3 |
+| Start 3000 small programs | 74 s | 5.4 s | 14 |
+| Unpack 24 archives at once | 26 s | 12 s | 2.2 |
+| Copy a folder and compare it | 7.7 s | 1.7 s | 4.5 |
 | Find out what a picture shows (machine learning) | 4.7 s | 1.9 s | 2.5 |
 
 Safari opens in about 5 seconds, and a new window of a running Safari in 2. So when you're done in Safari, close its window but don't quit it.
@@ -266,20 +266,24 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 
 | Patch | What it changes | Test | Before | Now |
 |---|---|---|---:|---:|
-| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.43 s |
+| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.37 s |
 | `0002-memory-and-processors` | The processors no longer all stop when one of them changes the memory map. Switching between programs keeps what QEMU knows about their memory. | Wake another thread and wait for it | 235 µs | 22 µs |
 | `0003-apple-processor` | Signed pointers, system calls and interrupts work without a detour through QEMU. | Start a program | 71 ms | 16 ms |
 | `0004-vector-arithmetic` | The vector unit of your PC computes what macOS computes with vectors. | Multiply and add four numbers | 16 to 61 ns | 3.2 ns |
 | `0005-virtual-mac` | The processor offers what an M1 has, with memory pages of 16 KB. macOS no longer hangs at the start with sound devices. | Start macOS | 161 s | 44 s |
 | `0006-mouse` | macOS gets the next movement of the mouse once it followed the one before. Fast mice used to leave the pointer seconds behind. | Longest stop of the pointer while websites load | Seconds | 0.06 s |
-| `0007-windows` | Each processor of macOS has a core of its own, the fast cores first. Windows no longer slows QEMU down to save power. Sound starts without a pause, and the microphone can change while macOS runs. | How late a short sleep ends | Up to 2 ms | 0.4 ms |
+| `0007-windows` | Each processor of macOS has a core of its own, the fast cores first. Windows no longer slows QEMU down to save power. Sound starts without a pause, and the microphone can change while macOS runs. | How late a short sleep ends | Up to 2 ms | 0.03 ms |
 | `0008-disk-images` | What macOS deletes gives its room back to Windows. Disk images copy and convert without their empty parts. A VM's disk can read through a shared one, as a linked clone's does. | Room a deleted 2 GB file takes on Windows | 2,055 MB | 9 MB |
 | `0009-shared-folders` | Folders of Windows in macOS, through virtio-fs, which macOS supports itself: owners, permissions, links, extended attributes, and files mapped to memory. | Read a large file | | 55 MB/s |
 | `0010-disks-and-smart-cards` | macOS 27 sees disks given to it as internal ones. The card of a reader of the PC goes into macOS's smart card reader. | | | |
 | `0011-storage-daemon` | qemu-storage-daemon starts Windows' sockets, so that it can serve a drive of the PC to a VM. | | | |
 | `0012-processor-speed` | The SHA-1 and SHA-256 instructions, with which macOS checks code signatures, run on your PC's SHA instructions. The timers macOS sets at each switch between programs no longer wait for QEMU's global lock where the timer's interrupt stays as it is. *Before* is with patches 0001 to 0011. | Hash 256 MB with SHA-256 | 1.33 s | 0.78 s |
 | `0013-project-folders` | The shared folder of projects holds links to project folders anywhere on Windows, which macOS sees as folders of one volume: Xcode opens a project of Visual Studio where it lies on Windows. | | | |
-| `0014-fewer-exits` | An instruction that reads or writes a device in the middle of translated code used to stop it there, each time, and run again on its own. QEMU now remembers such an instruction and ends its translated code after it. Calls of the firmware that only get an answer, and the registers of the graphics card, no longer wait for QEMU's global lock. Each processor remembers four times as many jump targets. *Before* is with patches 0001 to 0013. | Run a database program (SQLite) | 3.03 s | 2.61 s |
+| `0014-fewer-exits` | An instruction that reads or writes a device in the middle of translated code used to stop it there, each time, and run again on its own. QEMU now remembers such an instruction and ends its translated code after it. Calls of the firmware that only get an answer, and the registers of the graphics card, no longer wait for QEMU's global lock. Each processor remembers four times as many jump targets. *Before* is with patches 0001 to 0013. | Run a database program (SQLite) | 3.03 s | 2.27 s |
+| `0015-shorter-code` | Translated code does its routine steps in fewer instructions: the check at the start of each piece, the search for the next piece after a jump, the address check of each memory access, and the step to the next instruction. *Before* is with patches 0001 to 0014. | Run a JavaScript program 24 times at once | 1.5 s | 1.2 s |
+| `0016-flags` | QEMU worked out the four condition flags of the processor after every comparison, and tested them again for the branch that follows. It now keeps what was compared, and works the flags out only where something reads them: a comparison and its branch are one comparison and one branch of your PC. *Before* is with patches 0001 to 0015. | Unpack 24 archives at once | 14 s | 12 s |
+| `0017-halted-processors` | A processor of macOS with nothing to do sleeps, and Windows took up to half a millisecond to wake it. It now watches for new work for a moment before it sleeps, and wakes by itself for a timer that is due within 2 ms. It does so only where it has a processor core of its own. *Before* is with patches 0001 to 0016. | How late a sleep of a tenth of a millisecond ends | 0.48 ms | 0.03 ms |
+| `0018-corrections` | Fixes. In a shared folder, a program no longer loses the folder it works in a second after something in it changed ("No such file or directory"); links that Windows made read and delete as links; names with accents delete and rename in either spelling; and a link made in macOS can no longer lead Windows out of the shared folder. The smart card reader also speaks the T=1 protocol, which most security keys use, and has macOS wait while a card takes long over a command. Programs with memory pages of 4 KB reach the right memory. VMs that a service starts and VMs on the desktop no longer take the same processor cores. | | | |
 
 The compiler also optimizes QEMU as a whole, and with a profile recorded while macOS ran (`qemu.profdata`).
 
@@ -302,6 +306,7 @@ The changes are in `patches\reims`.
 | `0010-no-cursor-in-coherence` | In Coherence, a second pointer followed Windows' pointer over a macOS window with a delay, and stayed in the window once the pointer had left it: the VM's hidden window drew macOS's pointer into its picture. | The hidden window draws no pointer. Windows' pointer is the only one. |
 | `0011-display-rate-limit` | macOS's display ran as fast as the PC's screen. macOS draws a picture for each refresh while anything moves: on a 240 Hz screen that kept one of its processors busy all the time and still gave 75 pictures a second, so the pointer and windows moved unevenly. | The display runs at 60 pictures a second, or at what a VM's **Pictures a second** says: the screen's rate divided by a whole number, so each picture shows equally long. |
 | `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. With Xcode's Shader Validation turned on, shaders read zeros from every buffer, and nothing said why. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. Shader Validation needs shaders that Apple's compiler prepares, and the PC's graphics card compiles them here: an app that runs with it gets an error that says to turn it off. |
+| `0013-display-corrections` | A picture that macOS showed just as its display woke could stay black, or stay the one from before, until macOS drew again. While the display slept, the window drew a black picture at every refresh. A 75 Hz screen ran macOS's display at 37.5 pictures a second, and a window moved to a screen of another rate kept the rate of the first. | The picture shows at once, a sleeping display draws nothing, a 75 Hz screen runs at 75, and the display follows the screen its window is on. |
 
 ### Ambrosia, the firmware that starts macOS
 

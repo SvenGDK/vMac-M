@@ -1,0 +1,3003 @@
+Corrections.
+
+Translated code and its store:
+
+- An instruction that accesses a device in the middle of its TB is remembered, and its TB made
+  again with it last. A second TB with the same instruction in its middle, made before the
+  instruction was remembered, was left as it was and stopped at every access. It is made again
+  too. The set of these instructions is emptied as the machine is reset: a guest that started
+  anew with its code elsewhere filled it up for good.
+- A code store above 2 GiB has regions of 16 MiB whatever the number of vCPUs. With other sizes,
+  which a store smaller than the usual one got with many vCPUs, a region could begin in the hole
+  that Windows leaves below 2 GiB.
+- The thread that empties the oldest regions queues its work to the vCPUs with the BQL held. A
+  vCPU that had just found no work and was about to sleep missed the wake, and the regions stayed
+  taken until something else woke it.
+
+The TLB:
+
+- A flush of a range whose start is not at a TLB page's start ended that much too early: a guest
+  with pages of 4 KiB under the TLB's 16 KiB could keep an entry it had flushed.
+- A guest page smaller than the TLB's has its own place in the 16 KiB of memory around it. Its
+  entry, which is made anew at each access, is made for that small page, and an access that goes
+  on beyond the small page is one of two pages.
+- A range flush looks at the few entries pushed out of the table once, not once for each page.
+- Code in a page of one address space alone in the upper half of the addresses is forgotten by
+  the jump cache as the address space changes, as such code in the lower half is.
+
+The processor:
+
+- After a TLBI at EL1 the next TB is found by its PC, not by the jump its TB knew: code that maps
+  another page where it runs and flushes got the instructions of the page before.
+- Signing a pointer to data extends it from bit 63 where the top byte is not ignored, in
+  generated code as in the helper: for pointers that are no addresses the two differed.
+- The machine sets a processor's "sve" and "pmu" only where the model has them: a model given
+  with -cpu that has neither stopped QEMU at its start.
+
+Shared folders (virtio-fs-local):
+
+- macOS's driver looks up "." and ".." in a folder once what it knows of the folder has aged, for
+  the folder a program is in. Windows opens neither below a folder's handle, and the answer was
+  that there is no such file: a program of any user but root lost its current folder about a
+  second after something in it had changed (ls printed ".", cp said "current working directory:
+  No such file or directory"). The folder answers for ".", and the one above it for "..".
+- A new folder or file is not made through a link of its name that Windows would follow, and an
+  extended attribute of a link is the link's. A link the guest makes is a link of Windows only
+  where its target stays in the shared folder: no drive, no path from the root, no ".." above the
+  folder. Any other is kept as WSL keeps links, which Windows follows nowhere.
+- A link of Windows with a whole path, as every junction has, reads as the way from the link to
+  its target where both lie in the shared folder, compared by their final paths: in a project
+  folder too, in a shared folder that is a drive's root, and in one that vMac-M was given by
+  another path than its final one.
+- UNLINK removes a junction or a link to a folder, which the guest sees as a link. It said that
+  the link is a directory.
+- A link the guest makes to a folder is one that Windows' programs enter also where its target has
+  ".." in it: Windows was not told that it leads to a folder.
+- UNLINK, RMDIR and the source of RENAME find a name in its composed form where the folder has
+  none in the form the guest sent, as LOOKUP does. A RENAME onto a name that the folder has in the
+  form sent replaces that file, where it made a second one in the composed form.
+- A new name of one character failed in RENAME and LINK: Windows wants the whole structure's
+  length.
+- Room asked for below a file's end (FALLOCATE) cut a compressed or sparse file to that length.
+- By path (FAT, exFAT, network shares, project folders), a rename that changes letter case alone
+  marked the renamed file as gone, and a folder renamed under a name that differs from the one it
+  was found by in the case of letters beyond ASCII kept the old paths of what is in it. GETATTR
+  and SETATTR reach a file whose name is gone, or which is deleted, through a file the guest has
+  open of it.
+- A request larger than the device takes is answered with E2BIG under its ID. The guest waited
+  for an answer that never came.
+- READLINK of what is no link says EINVAL. The Finder's information (AFP_AfpInfo) has its version
+  and backup time where Windows and SMB servers have them. "Zone.Identifier" is left out of the
+  extended attributes by its whole name. U+F000 in a name stays itself. CREATE marks its handle
+  with the access of its flags. A number that the inode table or the handle table gives out is
+  read before the table's lock is released.
+
+Smart cards (ccid-card-pcsc, dev-smartcard-reader):
+
+- A card that speaks T=1 works. The guest's reader exchanges TPDUs: for such a card the guest
+  sends blocks (NAD, PCB, LEN, INF, LRC), which went to Windows as if they were commands. The
+  card's side of the block protocol is here: I-blocks with chaining both ways, R-blocks, and the
+  S-blocks RESYNCH, IFS and ABORT. The command in the blocks goes to Windows whole, and its answer
+  back in blocks of the size the reader takes. While the card works on a command for longer than
+  its block waiting time, the guest is asked to wait on (WTX), as the card asks Windows' reader: a
+  security key's waiting time is a seventh of a second, and a signature takes longer.
+- A card that speaks T=0 and works on a command for longer than its work waiting time has the
+  reader tell the guest to wait on (the time extension of a data block), as long as the guest
+  reads what it is sent. The guest gave up after about a second.
+- Of a card that offers both protocols a guest takes either, and the reader is not told which.
+  The guest's first block since its power-on tells: a block of T=1 is as long as its LEN says and
+  the sum of its bytes is 0. The card is connected in that protocol from then on, and in the first
+  its ATR offers until then. Windows could have chosen the other one.
+- An answer goes to the guest's last command alone. The answer to a command the guest gave up,
+  by a power-on, a RESYNCH, an ABORT or a newer command, went to the block that waited by then,
+  which was another command's.
+- A card that is the guest's alone starts anew as the guest powers it on, so that what was
+  verified to it, a PIN for one, is not any more. One that Windows' programs use too keeps its
+  state for them.
+- A card pulled and put in again between two looks of the watcher is connected anew, and the
+  guest is told of both. The connection was the one of the card before.
+- As a card is removed, the reader keeps the answers it makes for the commands that waited, and
+  the news of the removal: its reset threw both away. A failure with no command waiting is not
+  the status of the next answer.
+- The reader's parameters of a T=1 card are those of its ATR (IFSC, waiting times, kind of
+  check), not zeroes. A card that asks for a CRC in its blocks gets a warning in QEMU's log: the
+  blocks are checked by LRC alone.
+- While a reader is listed and cannot be used, and while the Smart Card service runs and gives no
+  context, the watcher waits a second between tries. It ran in a loop.
+- One warning while another program holds the card, not one every two seconds. The handle of the
+  service's start event is given back.
+
+No smart card reader was at hand: the blocks, the asks for more time and the reading of ATRs are
+checked by a program that plays the guest's side against the file's own functions, 1,297 blocks in
+44 commands. No card has been through them.
+
+Windows:
+
+- vCPU threads of all Windows sessions share the mutexes of the cores (Global\): a VM that a
+  service started and one on the desktop took the same cores.
+- A qcow2 image's cache of L2 tables is 32 MiB at most, as on Linux, for every image. One that
+  another reads through, as a linked clone's or a snapshot's, had 8 MiB and reloaded tables
+  beyond 64 GiB.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 501e4c2..cc2debe 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1053,7 +1053,10 @@ static bool tlb_flush_range_of_locked(CPUTLBDesc *d, CPUTLBDescFast *f,
+         if (tlb_flush_entry_mask_locked(&f->table[index], page, mask)) {
+             d->n_used_entries--;
+         }
+-        tlb_flush_vtlb_page_mask_locked(d, page, mask);
++    }
++    /* The few entries pushed out of the table: once, for the whole range. */
++    for (int k = 0; k < CPU_VTLB_SIZE; k++) {
++        tlb_flush_entry_range_locked(&d->vtable[k], addr, len, mask);
+     }
+     return true;
+ }
+@@ -1437,6 +1440,9 @@ void tlb_set_asid(CPUState *cpu, int mmu_idx, uint32_t from, uint32_t to)
+         /* Last, as it may forget every kept address space, which a is now. */
+         cpu->neg.jmp_gen[0] = tb_jmp_cache_gen(cpu);
+     }
++    if (unlikely(c->nonglobal_high)) {
++        cpu->neg.jmp_gen[1] = tb_jmp_cache_gen(cpu);
++    }
+ 
+     seen = BIT_ULL(to & 63);
+     for (i = 0; i < CPU_TLB_ASIDS; i++) {
+@@ -1487,6 +1493,9 @@ static void tlb_flush_asid_async_0(CPUState *cpu, MMUIdxMap idxmap,
+         }
+         c->nonglobal = 0;
+         cpu->neg.jmp_gen[0] = tb_jmp_cache_gen(cpu);
++        if (unlikely(c->nonglobal_high)) {
++            cpu->neg.jmp_gen[1] = tb_jmp_cache_gen(cpu);
++        }
+     }
+     qemu_spin_unlock(&c->lock);
+ 
+@@ -1579,6 +1588,16 @@ static void tlb_flush_range_all_cpus_synced(CPUState *src_cpu,
+                                                         sizeof(*flush))));
+ }
+ 
++/*
++ * The length of a flush of @len bytes from @addr once its start is rounded
++ * down to a page's: a start in the middle of a page, as a guest with smaller
++ * pages than the TLB's gives, takes the range's end with it.
++ */
++static vaddr tlb_range_len(vaddr addr, vaddr len)
++{
++    return ROUND_UP(len + (addr & ~TARGET_PAGE_MASK), TARGET_PAGE_SIZE);
++}
++
+ void tlb_flush_range_by_mmuidx(CPUState *cpu, vaddr addr,
+                                vaddr len, MMUIdxMap idxmap,
+                                unsigned bits)
+@@ -1595,7 +1614,7 @@ void tlb_flush_range_by_mmuidx(CPUState *cpu, vaddr addr,
+         tlb_flush_range(cpu, &(CPUTLBFlush) {
+                             /* This should already be page aligned */
+                             .addr = addr & TARGET_PAGE_MASK,
+-                            .len = ROUND_UP(len, TARGET_PAGE_SIZE),
++                            .len = tlb_range_len(addr, len),
+                             .idxmap = idxmap,
+                             .bits = bits,
+                         });
+@@ -1623,8 +1642,7 @@ void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+     if (len) {
+         tlb_flush_range_all_cpus_synced(src_cpu, &(CPUTLBFlush) {
+                                             .addr = addr & TARGET_PAGE_MASK,
+-                                            .len = ROUND_UP(len,
+-                                                            TARGET_PAGE_SIZE),
++                                            .len = tlb_range_len(addr, len),
+                                             .idxmap = idxmap,
+                                             .bits = bits,
+                                         });
+@@ -1651,7 +1669,7 @@ void tlb_flush_range_asid_by_mmuidx(CPUState *cpu, vaddr addr, vaddr len,
+     } else if (len) {
+         tlb_flush_range(cpu, &(CPUTLBFlush) {
+                             .addr = addr & TARGET_PAGE_MASK,
+-                            .len = ROUND_UP(len, TARGET_PAGE_SIZE),
++                            .len = tlb_range_len(addr, len),
+                             .idxmap = idxmap,
+                             .bits = bits,
+                             .asid = asid,
+@@ -1671,8 +1689,7 @@ void tlb_flush_range_asid_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
+     } else if (len) {
+         tlb_flush_range_all_cpus_synced(src_cpu, &(CPUTLBFlush) {
+                                             .addr = addr & TARGET_PAGE_MASK,
+-                                            .len = ROUND_UP(len,
+-                                                            TARGET_PAGE_SIZE),
++                                            .len = tlb_range_len(addr, len),
+                                             .idxmap = idxmap,
+                                             .bits = bits,
+                                             .asid = asid,
+@@ -1878,7 +1895,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
+     uintptr_t addend;
+     CPUTLBEntry *te, tn;
+     hwaddr iotlb, xlat, sz, paddr_page;
+-    vaddr addr_page;
++    vaddr addr_page, small;
+     int asidx, wp_flags, prot;
+     bool is_ram, is_romd;
+ 
+@@ -1920,6 +1937,24 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
+         addend = 0;
+     }
+ 
++    /*
++     * A page smaller than the TLB's may lie elsewhere in its TLB page of
++     * memory than in its TLB page of addresses: a guest's 4 KiB page in the
++     * second quarter of 16 KiB of addresses and the fourth of 16 KiB of
++     * memory, say.  The entry is filled anew for every access, for the
++     * address of that access, so it is made for this one small page: what
++     * leads from its addresses to its memory takes the difference along.
++     */
++    small = 0;
++    if (full->lg_page_size < TARGET_PAGE_BITS) {
++        vaddr in_page = ~TARGET_PAGE_MASK & (-(vaddr)1 << full->lg_page_size);
++
++        small = (full->phys_addr & in_page) - (addr & in_page);
++        if (is_ram || is_romd) {
++            addend += small;
++        }
++    }
++
+     write_flags = read_flags;
+     if (is_ram) {
+         iotlb = memory_region_get_ram_addr(section->mr) + xlat;
+@@ -1965,6 +2000,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
+     /* Note that the tlb is no longer clean.  */
+     tlb->c.dirty |= 1 << mmu_idx;
+     desc->halves |= 1 << tlb_half(addr);
++    if (unlikely(full->nonglobal && tlb_half(addr))) {
++        tlb->c.nonglobal_high = true;
++    }
+     if (full->nonglobal && tlb->c.asid_mode != (MMUIdxMap)1 << mmu_idx) {
+         tlb->c.nonglobal |= 1 << mmu_idx;
+         if (desc->n_nonglobal < CPU_TLB_NONGLOBAL) {
+@@ -2010,7 +2048,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
+      */
+     desc->fulltlb[index] = *full;
+     full = &desc->fulltlb[index];
+-    full->xlat_offset = iotlb - addr_page;
++    full->xlat_offset = iotlb - addr_page + small;
+     full->section = section;
+     full->phys_addr = paddr_page;
+ 
+@@ -2503,6 +2541,8 @@ typedef struct MMULookupLocals {
+     MMULookupPageData page[2];
+     MemOp memop;
+     int mmu_idx;
++    /* What the TLB had of the first page, where the second took its entry. */
++    CPUTLBEntryFull small;
+ } MMULookupLocals;
+ 
+ /**
+@@ -2612,7 +2652,7 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
+                        uintptr_t ra, MMUAccessType type, MMULookupLocals *l)
+ {
+     bool crosspage;
+-    vaddr last;
++    vaddr last, page_mask;
+     int flags;
+ 
+     l->memop = get_memop(oi);
+@@ -2630,6 +2670,23 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
+ 
+     last = addr + l->page[0].size - 1;
+     crosspage = (addr ^ last) & TARGET_PAGE_MASK;
++    page_mask = TARGET_PAGE_MASK;
++    if (unlikely(l->page[0].full->lg_page_size < TARGET_PAGE_BITS)) {
++        /*
++         * A page smaller than the TLB's has its own place in memory (see
++         * tlb_set_page_full()).  An access that goes on beyond it is one of
++         * two pages as well, and the second page takes the TLB's entry of
++         * the first: what the first has there is kept apart.
++         */
++        vaddr small = -(vaddr)1 << l->page[0].full->lg_page_size;
++
++        if ((addr ^ last) & small) {
++            crosspage = true;
++            page_mask = small;
++            l->small = *l->page[0].full;
++            l->page[0].full = &l->small;
++        }
++    }
+     if (likely(!crosspage)) {
+         flags = l->page[0].flags;
+         if (unlikely(flags & (TLB_WATCHPOINT | TLB_NOTDIRTY))) {
+@@ -2640,7 +2697,7 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
+         }
+     } else {
+         /* Finish compute of page crossing. */
+-        vaddr addr1 = last & TARGET_PAGE_MASK;
++        vaddr addr1 = last & page_mask;
+         int size0 = addr1 - addr;
+         l->page[1].size = l->page[0].size - size0;
+         l->page[0].size = size0;
+@@ -2652,7 +2709,8 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
+          * If the lookup potentially resized the table, refresh the
+          * first CPUTLBEntryFull pointer.
+          */
+-        if (mmu_lookup1(cpu, &l->page[1], 0, l->mmu_idx, type, ra)) {
++        if (mmu_lookup1(cpu, &l->page[1], 0, l->mmu_idx, type, ra) &&
++            l->page[0].full != &l->small) {
+             uintptr_t index = tlb_index(cpu, l->mmu_idx, addr);
+             l->page[0].full = &cpu->neg.tlb.d[l->mmu_idx].fulltlb[index];
+         }
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index 40bf965..7ccac6b 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -153,6 +153,8 @@ G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
+ bool cpu_io_at_tb_end(CPUState *cpu, uintptr_t retaddr);
+ /* Whether the instruction at @addr in RAM accessed a device mid-TB before. */
+ bool tb_io_insn(tb_page_addr_t addr);
++/* Forgets these instructions, as the machine is reset. */
++void tb_io_insns_reset(void);
+ #endif /* CONFIG_USER_ONLY */
+ 
+ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index a358426..ef6a86f 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "qemu/main-loop.h"
+ #include "qemu/interval-tree.h"
+ #include "qemu/qtree.h"
+ #include "exec/cputlb.h"
+@@ -1120,12 +1121,18 @@ static bool tb_reclaim_some(void)
+      */
+     qemu_event_reset(&tb_reclaim.left);
+     qatomic_set(&tb_reclaim.vcpus, 1);
++    /*
++     * With the BQL: a vCPU that found no work and is about to sleep has it
++     * until it sleeps, and would miss the wake of work queued meanwhile.
++     */
++    bql_lock();
+     WITH_RCU_READ_LOCK_GUARD() {
+         CPU_FOREACH(cpu) {
+             qatomic_inc(&tb_reclaim.vcpus);
+             async_run_on_cpu(cpu, tb_reclaim_left, RUN_ON_CPU_NULL);
+         }
+     }
++    bql_unlock();
+     tb_reclaim_put_vcpu();
+     qemu_event_wait(&tb_reclaim.left);
+     synchronize_rcu();
+diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
+index ba18274..0898590 100644
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -41,6 +41,7 @@
+ #include "hw/core/boards.h"
+ #include "exec/tb-flush.h"
+ #include "system/runstate.h"
++#include "system/reset.h"
+ #endif
+ #include "accel/accel-ops.h"
+ #include "accel/accel-cpu-ops.h"
+@@ -102,6 +103,14 @@ static void tcg_vm_change_state(void *opaque, bool running, RunState state)
+ }
+ #endif
+ 
++#ifndef CONFIG_USER_ONLY
++/* What TCG keeps of the guest's code beyond its TBs is a new guest's no more. */
++static void tcg_machine_reset(void *opaque)
++{
++    tb_io_insns_reset();
++}
++#endif
++
+ static int tcg_init_machine(AccelState *as, MachineState *ms)
+ {
+     TCGState *s = TCG_STATE(as);
+@@ -175,6 +184,9 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
+      */
+     tcg_prologue_init();
+ #endif
++#ifndef CONFIG_USER_ONLY
++    qemu_register_reset(tcg_machine_reset, NULL);
++#endif
+ 
+ #ifdef CONFIG_USER_ONLY
+     qdev_create_fake_machine();
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 9aff274..926c47a 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -664,8 +664,9 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
+  * address of their code in RAM.  From then on a TB ends after each of them, so
+  * that it accesses the device at once (cpu_io_at_tb_end()) rather than being
+  * stopped and run again as a TB of its own: a driver accesses its device
+- * from the same instructions again and again.  An open-addressed set that is
+- * never emptied, and takes no more once it is half full.  An entry is the
++ * from the same instructions again and again.  An open-addressed set that
++ * takes no more once it is half full, and is emptied as the machine is reset,
++ * for a guest that starts anew with its code elsewhere.  An entry is the
+  * address with bit 0 set, so that 0 is a free one.
+  */
+ #define TB_IO_INSNS_BITS 13
+@@ -697,7 +698,19 @@ bool tb_io_insn(tb_page_addr_t addr)
+     }
+ }
+ 
+-/* Adds @addr to the set; false if it was there already or the set is full. */
++/*
++ * Empties the set.  TBs that end at an instruction of it stay as they are, and
++ * the others find their instructions again.
++ */
++void tb_io_insns_reset(void)
++{
++    for (unsigned i = 0; i < TB_IO_INSNS_SIZE; i++) {
++        qatomic_set(&tb_io_insns[i], 0);
++    }
++    qatomic_set(&tb_io_insns_used, 0);
++}
++
++/* Has @addr in the set; false where it is not there and the set is full. */
+ static bool tb_io_insn_add(tb_page_addr_t addr)
+ {
+     uint64_t key = addr | 1;
+@@ -713,7 +726,8 @@ static bool tb_io_insn_add(tb_page_addr_t addr)
+             return true;
+         }
+         if (entry == key) {
+-            return false;
++            /* Another TB had it added: this one has it in its middle too. */
++            return true;
+         }
+     }
+ }
+diff --git a/block/qcow2.h b/block/qcow2.h
+index ba9fe68..e3a4341 100644
+--- a/block/qcow2.h
++++ b/block/qcow2.h
+@@ -118,11 +118,17 @@
+ /* Must be at least 4 to cover all cases of refcount table growth */
+ #define MIN_REFCOUNT_CACHE_SIZE 4 /* clusters */
+ 
+-#ifdef CONFIG_LINUX
++/*
++ * 32 MiB of L2 tables cover an image of 256 GiB.  Other hosts than Linux had
++ * 8 MiB, as they cannot give a cache's unused tables back: an image that
++ * another reads through (a linked clone's, a snapshot's) reloaded its tables
++ * beyond 64 GiB.  The 24 MiB more are memory that is used only where the
++ * image's data is.
++ */
+ #define DEFAULT_L2_CACHE_MAX_SIZE (32 * MiB)
++#ifdef CONFIG_LINUX
+ #define DEFAULT_CACHE_CLEAN_INTERVAL 600  /* seconds */
+ #else
+-#define DEFAULT_L2_CACHE_MAX_SIZE (8 * MiB)
+ /* Cache clean interval is currently available only on Linux, so must be 0 */
+ #define DEFAULT_CACHE_CLEAN_INTERVAL 0
+ #endif
+diff --git a/hw/usb/ccid-card-pcsc.c b/hw/usb/ccid-card-pcsc.c
+index 8a05481..96b2e29 100644
+--- a/hw/usb/ccid-card-pcsc.c
++++ b/hw/usb/ccid-card-pcsc.c
+@@ -12,6 +12,10 @@
+  * reader is a reader's name as Windows lists it, or a part of it; without it,
+  * the card is the first reader's.
+  *
++ * The guest's reader exchanges TPDUs. Those of T=0 go to Windows as they are.
++ * A card that speaks T=1 gets blocks from the guest: they are answered here,
++ * and the command in them goes to Windows whole.
++ *
+  * vMac-M by SvenGDK
+  * Copyright (C) 2026 SvenGDK
+  * SPDX-License-Identifier: GPL-2.0-or-later
+@@ -23,6 +27,7 @@
+ #include "qemu/main-loop.h"
+ #include "qemu/module.h"
+ #include "qemu/thread.h"
++#include "qemu/timer.h"
+ #include "qemu/aio-wait.h"
+ #include "block/thread-pool.h"
+ #include "hw/core/qdev-properties.h"
+@@ -38,6 +43,32 @@ OBJECT_DECLARE_SIMPLE_TYPE(PcscCard, CCID_PCSC)
+ /* The longest answer: an extended APDU's 65536 bytes and the status */
+ #define PCSC_MAX_ANSWER (65536 + 2)
+ #define PCSC_MAX_ATR 36
++/* The longest command: an extended APDU's header, Lc, 65535 bytes and Le */
++#define PCSC_MAX_APDU (4 + 3 + 65535 + 2)
++
++/* A block of T=1: NAD, PCB, LEN, as many bytes (INF) as LEN says, and LRC */
++#define T1_MAX_INF 254
++#define T1_MAX_BLOCK (3 + T1_MAX_INF + 1)
++/*
++ * What an I-block to the guest holds before the guest says otherwise. The
++ * standard's 32 bytes are for a reader that has yet to tell the card what it
++ * takes. The guest's reader does that itself, its descriptor says (the
++ * automatic IFSD exchange in dwFeatures, with dwMaxIFSD of 254), so the
++ * guest's driver sends no request of its own and takes blocks of that size.
++ */
++#define T1_DEFAULT_IFSD T1_MAX_INF
++#define T1_PCB_MORE 0x20        /* I-block: more of the same follows */
++#define T1_PCB_R 0x80           /* R-block; N(R) is bit 4, an error below */
++#define T1_ERR_EDC 1
++#define T1_ERR_OTHER 2
++#define T1_PCB_S 0xc0           /* S-block; what it asks for is below */
++#define T1_S_RESYNCH 0
++#define T1_S_IFS 1
++#define T1_S_ABORT 2
++#define T1_S_WTX 3
++#define T1_S_ANSWER 0x20        /* in the S-block that answers one */
++/* How long the guest is asked to wait on for the card, each time */
++#define T1_WTX_FOR_NS NANOSECONDS_PER_SECOND
+ 
+ typedef LONG (WINAPI *PcscEstablishContext)(DWORD, LPCVOID, LPCVOID,
+                                              LPSCARDCONTEXT);
+@@ -58,6 +89,7 @@ typedef LONG (WINAPI *PcscTransmit)(SCARDHANDLE, LPCSCARD_IO_REQUEST,
+                                      LPCBYTE, DWORD, LPSCARD_IO_REQUEST,
+                                      LPBYTE, LPDWORD);
+ typedef HANDLE (WINAPI *PcscAccessStartedEvent)(void);
++typedef void (WINAPI *PcscReleaseStartedEvent)(void);
+ 
+ static struct {
+     PcscEstablishContext establish;
+@@ -71,6 +103,7 @@ static struct {
+     PcscStatus status;
+     PcscTransmit transmit;
+     PcscAccessStartedEvent started_event;
++    PcscReleaseStartedEvent release_started_event;
+ } pcsc;
+ 
+ struct PcscCard {
+@@ -82,6 +115,7 @@ struct PcscCard {
+ 
+     QemuThread watcher;
+     bool stopping;
++    bool attach_warned;         /* the watcher's: it told of a failed connect */
+     HANDLE stop_event;          /* wakes the watcher while it waits */
+     SCARDCONTEXT watch_ctx;     /* the watcher's, which unrealize cancels */
+     SCARDCONTEXT io_ctx;        /* the card's connection's */
+@@ -99,8 +133,54 @@ struct PcscCard {
+     /* What the main loop is to tell the guest's reader */
+     QEMUBH *bh;
+     bool present;               /* the watcher's view */
++    unsigned attaches;          /* how often the watcher connected a card */
++    bool reset_wanted;          /* the next command starts the card anew */
+     bool inserted;              /* what the guest's reader was told */
++    unsigned seen_attaches;     /* attaches when the reader was told */
+     unsigned inflight;
++    /*
++     * The protocol of the blocks the guest sends since it powered the card
++     * on: 0 until its first. And the number of its last command: an answer
++     * to an older one, which the guest gave up, goes nowhere.
++     */
++    DWORD guest_protocol;
++    unsigned serial;
++
++    /*
++     * The card's side of T=1: the reader passes the guest's blocks on as they
++     * are, and the guest expects blocks back. The main loop's alone.
++     */
++    bool t1_ns;                 /* N(S) of the next I-block to the guest */
++    bool t1_nr;                 /* N(S) the guest's next I-block is to have */
++    uint8_t t1_nad;             /* NAD of an answer to the guest's block */
++    uint8_t t1_ifsd;            /* the most an I-block to the guest holds */
++    uint8_t *t1_apdu;           /* the guest's command, as far as it came */
++    uint32_t t1_apdu_len;
++    uint8_t *t1_answer;         /* the card's answer */
++    uint32_t t1_answer_len;
++    uint32_t t1_answer_pos;     /* what of it went to the guest */
++    uint8_t t1_last[T1_MAX_BLOCK]; /* the last block sent, for a repeat */
++    uint32_t t1_last_len;
++    /*
++     * A card that takes longer over a command than its block waiting time asks
++     * for more (WTX), or the guest gives up. The card behind Windows asks
++     * Windows' reader; the guest is asked here, in time, until the answer is
++     * there.
++     */
++    QEMUTimer *t1_wtx_timer;    /* when to ask next */
++    int64_t t1_bwt_ns;          /* the card's block waiting time, at least */
++    bool t1_busy;               /* a command of the guest's is with the card */
++    bool t1_wtx_asked;          /* the guest owes its answer to an ask */
++    bool t1_done;               /* the card's answer came, and waits */
++    uint8_t t1_wtx;             /* how many waiting times the ask was for */
++    LONG t1_result;             /* what became of the command */
++    /*
++     * The same for T=0, where the reader tells the guest: a card that takes
++     * longer than its work waiting time has the reader's host wait on.
++     */
++    QEMUTimer *t0_timer;        /* when to tell next */
++    int64_t t0_wwt_ns;          /* the card's work waiting time, at least */
++    unsigned t0_busy;           /* commands of the guest's with the card */
+ };
+ 
+ typedef struct PcscCommand {
+@@ -110,6 +190,9 @@ typedef struct PcscCommand {
+     uint8_t answer[PCSC_MAX_ANSWER];
+     DWORD answer_len;
+     LONG result;
++    bool t1;                    /* the answer goes to the guest in blocks */
++    DWORD protocol;             /* the one the guest speaks */
++    unsigned serial;            /* the card's serial as the command came */
+ } PcscCommand;
+ 
+ static bool pcsc_load(Error **errp)
+@@ -140,10 +223,13 @@ static bool pcsc_load(Error **errp)
+     pcsc.transmit = (PcscTransmit)GetProcAddress(dll, "SCardTransmit");
+     pcsc.started_event = (PcscAccessStartedEvent)GetProcAddress(
+         dll, "SCardAccessStartedEvent");
++    pcsc.release_started_event = (PcscReleaseStartedEvent)GetProcAddress(
++        dll, "SCardReleaseStartedEvent");
+     if (!pcsc.establish || !pcsc.release || !pcsc.list ||
+         !pcsc.status_change || !pcsc.cancel || !pcsc.connect ||
+         !pcsc.reconnect || !pcsc.disconnect || !pcsc.status ||
+-        !pcsc.transmit || !pcsc.started_event) {
++        !pcsc.transmit || !pcsc.started_event ||
++        !pcsc.release_started_event) {
+         pcsc.transmit = NULL;
+         error_setg(errp, "ccid-card-pcsc: winscard.dll lacks a function");
+         return false;
+@@ -199,20 +285,282 @@ static bool pcsc_pick_reader(PcscCard *s, WCHAR *out, size_t cap)
+     return found;
+ }
+ 
++/*
++ * The protocol the guest speaks with a card of this ATR: the first the ATR
++ * offers, in TD1, and T=0 without a TD1. 0 for any other than T=0 and T=1.
++ */
++static DWORD pcsc_atr_protocol(const uint8_t *atr, DWORD len)
++{
++    DWORD td1;
++
++    if (len < 2 || !(atr[1] & 0x80)) {
++        return SCARD_PROTOCOL_T0;
++    }
++    /* TD1 comes after T0 and those of TA1, TB1 and TC1 that T0 tells of. */
++    td1 = 2 + !!(atr[1] & 0x10) + !!(atr[1] & 0x20) + !!(atr[1] & 0x40);
++    if (td1 >= len) {
++        return SCARD_PROTOCOL_T0;
++    }
++    switch (atr[td1] & 0x0f) {
++    case 0:
++        return SCARD_PROTOCOL_T0;
++    case 1:
++        return SCARD_PROTOCOL_T1;
++    default:
++        return 0;
++    }
++}
++
++/*
++ * The protocols this ATR offers, as SCARD_PROTOCOL_T0 and _T1: each TD names
++ * one, and an ATR without a TD offers T=0.
++ */
++static DWORD pcsc_atr_protocols(const uint8_t *atr, uint32_t len)
++{
++    uint8_t y = len >= 2 ? atr[1] >> 4 : 0;
++    uint32_t i = 2;
++    DWORD offered = 0;
++
++    while (y & 8) {
++        i += (y & 1) + !!(y & 2) + !!(y & 4);
++        if (i >= len) {
++            break;
++        }
++        offered |= (atr[i] & 0x0f) == 0 ? SCARD_PROTOCOL_T0 :
++                   (atr[i] & 0x0f) == 1 ? SCARD_PROTOCOL_T1 : 0;
++        y = atr[i++] >> 4;
++    }
++    return offered ? offered : SCARD_PROTOCOL_T0;
++}
++
++/* Whether this ATR asks for a CRC at the end of T=1 blocks, not an LRC. */
++static bool pcsc_atr_t1_crc(const uint8_t *atr, uint32_t len)
++{
++    uint8_t y = len >= 2 ? atr[1] >> 4 : 0, t = 0;
++    uint32_t i = 2;
++
++    for (int group = 1; y; group++) {
++        if (group > 2 && t == 1) {
++            /* TC comes after TA and TB, where there are any */
++            uint32_t tc = i + (y & 1) + !!(y & 2);
++
++            return (y & 4) && tc < len && (atr[tc] & 1);
++        }
++        i += (y & 1) + !!(y & 2) + !!(y & 4);
++        if (!(y & 8) || i >= len) {
++            break;
++        }
++        t = atr[i] & 0x0f;
++        y = atr[i++] >> 4;
++    }
++    return false;
++}
++
++/*
++ * The block waiting time of a card with this ATR, in which the guest wants an
++ * answer to a block: 2^BWI * 960 * 372 cycles of the card's clock, BWI being
++ * the upper half of the first TB for T=1, and 4 without one. The clock is taken
++ * as 5 MHz, faster than the 4 MHz the guest's reader names: the time here is
++ * no longer than the guest's.
++ */
++static int64_t pcsc_atr_bwt_ns(const uint8_t *atr, uint32_t len)
++{
++    uint8_t y = len >= 2 ? atr[1] >> 4 : 0, t = 0, bwi = 4;
++    uint32_t i = 2;
++
++    for (int group = 1; y; group++) {
++        if (group > 2 && t == 1) {
++            /* TB comes after TA, if there is one */
++            if ((y & 2) && i + (y & 1) < len) {
++                bwi = MIN(atr[i + (y & 1)] >> 4, 9);
++            }
++            break;
++        }
++        i += (y & 1) + !!(y & 2) + !!(y & 4);
++        if (!(y & 8) || i >= len) {
++            break;
++        }
++        t = atr[i] & 0x0f;
++        y = atr[i++] >> 4;
++    }
++    return ((int64_t)960 * 372 * (NANOSECONDS_PER_SECOND / 5000000)) << bwi;
++}
++
++/*
++ * The work waiting time of a card with this ATR, in which the guest wants the
++ * answer to a command of T=0: 960 * WI * 372 cycles of the card's clock, WI
++ * being TC2, and 10 without one. The clock as for the block waiting time.
++ */
++static int64_t pcsc_atr_wwt_ns(const uint8_t *atr, uint32_t len)
++{
++    uint8_t y = len >= 2 ? atr[1] >> 4 : 0, wi = 10;
++    uint32_t i = 2 + (y & 1) + !!(y & 2) + !!(y & 4);
++
++    if ((y & 8) && i < len) {
++        /* TD1 tells which of TA2, TB2 and TC2 follow it */
++        y = atr[i++] >> 4;
++        i += (y & 1) + !!(y & 2);
++        if ((y & 4) && i < len && atr[i]) {
++            wi = atr[i];
++        }
++    }
++    return (int64_t)960 * 372 * (NANOSECONDS_PER_SECOND / 5000000) * wi;
++}
++
++static uint8_t pcsc_t1_lrc(const uint8_t *block, uint32_t len)
++{
++    uint8_t lrc = 0;
++
++    for (uint32_t i = 0; i < len; i++) {
++        lrc ^= block[i];
++    }
++    return lrc;
++}
++
++/* Forgets the part of a command the guest has sent, and an answer's rest. */
++static void pcsc_t1_forget(PcscCard *s)
++{
++    g_free(s->t1_apdu);
++    s->t1_apdu = NULL;
++    s->t1_apdu_len = 0;
++    g_free(s->t1_answer);
++    s->t1_answer = NULL;
++    s->t1_answer_len = 0;
++    s->t1_answer_pos = 0;
++}
++
++/* The blocks begin anew, as after the card's ATR. */
++static void pcsc_t1_reset(PcscCard *s)
++{
++    s->serial++;
++    s->t1_ns = false;
++    s->t1_nr = false;
++    s->t1_ifsd = T1_DEFAULT_IFSD;
++    s->t1_last_len = 0;
++    s->t1_busy = false;
++    s->t1_wtx_asked = false;
++    s->t1_done = false;
++    timer_del(s->t1_wtx_timer);
++    pcsc_t1_forget(s);
++}
++
++/* Sends a block to the guest and keeps it, should the guest want it again. */
++static void pcsc_t1_send(PcscCard *s, uint8_t pcb, const uint8_t *inf,
++                         uint8_t len)
++{
++    uint8_t *block = s->t1_last;
++
++    block[0] = s->t1_nad;
++    block[1] = pcb;
++    block[2] = len;
++    if (len) {
++        memcpy(block + 3, inf, len);
++    }
++    block[3 + len] = pcsc_t1_lrc(block, 3 + len);
++    s->t1_last_len = 3 + len + 1;
++    ccid_card_send_apdu_to_guest(&s->base, block, s->t1_last_len);
++}
++
++/*
++ * Tells the guest that its block was no good. This block is not kept: once
++ * the guest has sent its own again, it may still want the one sent before.
++ */
++static void pcsc_t1_send_error(PcscCard *s, uint8_t error)
++{
++    uint8_t block[4] = { s->t1_nad, T1_PCB_R | (s->t1_nr << 4) | error, 0 };
++
++    block[3] = pcsc_t1_lrc(block, 3);
++    ccid_card_send_apdu_to_guest(&s->base, block, sizeof(block));
++}
++
++/* The next I-block of the card's answer: as much as the guest takes in one. */
++static void pcsc_t1_send_answer(PcscCard *s)
++{
++    uint32_t left = s->t1_answer_len - s->t1_answer_pos;
++    uint8_t len = MIN(left, s->t1_ifsd);
++    uint8_t pcb = (s->t1_ns << 6) | (len < left ? T1_PCB_MORE : 0);
++    const uint8_t *inf = s->t1_answer + s->t1_answer_pos;
++
++    s->t1_answer_pos += len;
++    s->t1_ns = !s->t1_ns;
++    pcsc_t1_send(s, pcb, inf, len);
++}
++
++/* The card takes its time: the guest is asked to wait on, or it gives up. */
++static void pcsc_t1_wtx(void *opaque)
++{
++    PcscCard *s = opaque;
++
++    if (s->t1_busy && !s->t1_wtx_asked) {
++        s->t1_wtx = CLAMP(DIV_ROUND_UP(T1_WTX_FOR_NS, s->t1_bwt_ns), 1, 255);
++        s->t1_wtx_asked = true;
++        pcsc_t1_send(s, T1_PCB_S | T1_S_WTX, &s->t1_wtx, 1);
++    }
++}
++
++/* A command of T=0 is with the card for long: the guest is told to wait on. */
++static void pcsc_t0_wait(void *opaque)
++{
++    PcscCard *s = opaque;
++
++    if (s->t0_busy) {
++        ccid_card_time_extension(&s->base, 1);
++        timer_mod(s->t0_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                  s->t0_wwt_ns / 3);
++    }
++}
++
++/* What became of the guest's command goes to the guest. */
++static void pcsc_t1_deliver(PcscCard *s)
++{
++    s->t1_busy = false;
++    s->t1_done = false;
++    if (s->t1_result == SCARD_S_SUCCESS && s->t1_answer_len >= 2) {
++        pcsc_t1_send_answer(s);
++    } else {
++        /* The guest gets no block: its I-block is expected once more. */
++        s->t1_nr = !s->t1_nr;
++        ccid_card_card_error(&s->base, (uint64_t)(uint32_t)s->t1_result);
++    }
++}
++
+ static void pcsc_bh(void *opaque)
+ {
+     PcscCard *s = opaque;
+     bool present;
+ 
++    unsigned attaches;
++
+     qemu_mutex_lock(&s->lock);
+     present = s->present;
++    attaches = s->attaches;
+     qemu_mutex_unlock(&s->lock);
++    /* A card that left and came, or another, before this ran: both in turn */
++    if (s->inserted && (!present || attaches != s->seen_attaches)) {
++        s->inserted = false;
++        s->guest_protocol = 0;
++        pcsc_t1_reset(s);
++        ccid_card_card_removed(&s->base);
++    }
+     if (present && !s->inserted) {
+         s->inserted = true;
++        s->seen_attaches = attaches;
++        s->guest_protocol = 0;
++        pcsc_t1_reset(s);
+         ccid_card_card_inserted(&s->base);
+-    } else if (!present && s->inserted) {
+-        s->inserted = false;
+-        ccid_card_card_removed(&s->base);
++    }
++}
++
++/*
++ * The watcher tries again every 2 s, as while another program has the card:
++ * one warning until the card is connected or gone.
++ */
++static void pcsc_attach_failed(PcscCard *s, const char *what, LONG r)
++{
++    if (!s->attach_warned) {
++        s->attach_warned = true;
++        warn_report("ccid-card-pcsc: cannot %s the card in '%ls' (0x%08lx)",
++                    what, s->reader_name, (unsigned long)r);
+     }
+ }
+ 
+@@ -220,25 +568,43 @@ static void pcsc_bh(void *opaque)
+ static void pcsc_attach(PcscCard *s)
+ {
+     SCARDHANDLE card;
+-    DWORD protocol, state, atr_len = PCSC_MAX_ATR, name_len = 0;
++    DWORD share = s->exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED;
++    DWORD protocol, wanted, state, atr_len = PCSC_MAX_ATR, name_len = 0;
+     uint8_t atr[PCSC_MAX_ATR];
+     LONG r;
+ 
+-    r = pcsc.connect(s->io_ctx, s->reader_name,
+-                     s->exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED,
++    r = pcsc.connect(s->io_ctx, s->reader_name, share,
+                      SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1, &card, &protocol);
+     if (r != SCARD_S_SUCCESS) {
+-        warn_report("ccid-card-pcsc: cannot connect to the card in '%ls' "
+-                    "(0x%08lx)", s->reader_name, (unsigned long)r);
++        pcsc_attach_failed(s, "connect to", r);
+         return;
+     }
+     r = pcsc.status(card, NULL, &name_len, &state, &protocol, atr, &atr_len);
++    wanted = (r == SCARD_S_SUCCESS && atr_len) ?
++             pcsc_atr_protocol(atr, atr_len) : 0;
++    if (wanted && wanted != protocol) {
++        /*
++         * The guest speaks the protocol the ATR offers first. Windows has
++         * taken another that the card speaks as well: the card starts again,
++         * with the guest's.
++         */
++        r = pcsc.reconnect(card, share, wanted, SCARD_RESET_CARD, &protocol);
++        if (r != SCARD_S_SUCCESS) {
++            pcsc_attach_failed(s, "set the protocol of", r);
++            pcsc.disconnect(card, SCARD_LEAVE_CARD);
++            return;
++        }
++        name_len = 0;
++        atr_len = PCSC_MAX_ATR;
++        r = pcsc.status(card, NULL, &name_len, &state, &protocol, atr,
++                        &atr_len);
++    }
+     if (r != SCARD_S_SUCCESS || !atr_len) {
+-        warn_report("ccid-card-pcsc: cannot read the card's ATR (0x%08lx)",
+-                    (unsigned long)r);
++        pcsc_attach_failed(s, "read the ATR of", r);
+         pcsc.disconnect(card, SCARD_LEAVE_CARD);
+         return;
+     }
++    s->attach_warned = false;
+     qemu_mutex_lock(&s->io_lock);
+     qemu_mutex_lock(&s->lock);
+     s->card = card;
+@@ -246,7 +612,14 @@ static void pcsc_attach(PcscCard *s)
+     memcpy(s->atr, atr, atr_len);
+     s->atr_len = atr_len;
+     s->present = true;
++    s->attaches++;
++    s->reset_wanted = false;
+     qemu_mutex_unlock(&s->lock);
++    if (pcsc_atr_t1_crc(atr, atr_len)) {
++        warn_report("ccid-card-pcsc: the card in '%ls' asks for a CRC in its "
++                    "T=1 blocks; the guest's reader checks them by LRC alone",
++                    s->reader_name);
++    }
+     qemu_mutex_unlock(&s->io_lock);
+     info_report("ccid-card-pcsc: the card in '%ls' is in the guest's reader",
+                 s->reader_name);
+@@ -257,6 +630,7 @@ static void pcsc_detach(PcscCard *s)
+ {
+     SCARDHANDLE card;
+ 
++    s->attach_warned = false;
+     qemu_mutex_lock(&s->io_lock);
+     qemu_mutex_lock(&s->lock);
+     card = s->card;
+@@ -278,6 +652,7 @@ static bool pcsc_contexts(PcscCard *s)
+ {
+     HANDLE wait[2] = { pcsc.started_event(), s->stop_event };
+     SCARDCONTEXT watch, io;
++    bool made = false;
+ 
+     while (!qatomic_read(&s->stopping)) {
+         if (pcsc.establish(SCARD_SCOPE_USER, NULL, NULL, &watch) ==
+@@ -289,14 +664,25 @@ static bool pcsc_contexts(PcscCard *s)
+                 s->io_ctx = io;
+                 s->have_ctx = true;
+                 qemu_mutex_unlock(&s->lock);
+-                return true;
++                made = true;
++                break;
+             }
+             pcsc.release(watch);
+         }
+-        WaitForMultipleObjects(wait[0] ? 2 : 1, wait[0] ? wait : wait + 1,
+-                               FALSE, 2000);
++        if (WaitForMultipleObjects(wait[0] ? 2 : 1, wait[0] ? wait : wait + 1,
++                                   FALSE, 2000) == WAIT_OBJECT_0 && wait[0]) {
++            /*
++             * The service runs, and gave no context all the same: its event
++             * stays set, so the next try waits here.
++             */
++            WaitForSingleObject(s->stop_event, 1000);
++        }
+     }
+-    return false;
++    /* The service's event is Windows' to close: it is given back instead. */
++    if (wait[0]) {
++        pcsc.release_started_event();
++    }
++    return made;
+ }
+ 
+ static void pcsc_release_contexts(PcscCard *s)
+@@ -324,6 +710,7 @@ static void *pcsc_watch(void *opaque)
+     while (!qatomic_read(&s->stopping)) {
+         WCHAR name[256];
+         LONG r = SCARD_S_SUCCESS;
++        DWORD attached_events = 0;
+ 
+         if (!pcsc_contexts(s)) {
+             break;
+@@ -380,13 +767,24 @@ static void *pcsc_watch(void *opaque)
+                 }
+                 if ((state[0].dwEventState & SCARD_STATE_PRESENT) &&
+                     !(state[0].dwEventState & SCARD_STATE_MUTE)) {
++                    /* Windows counts a reader's cards coming and going */
++                    DWORD events = HIWORD(state[0].dwEventState);
+                     bool connected;
+                     qemu_mutex_lock(&s->lock);
+                     connected = s->card != 0;
+                     qemu_mutex_unlock(&s->lock);
++                    if (connected && events != attached_events) {
++                        /*
++                         * The card left and one came between two looks: the
++                         * connection is that of the card before.
++                         */
++                        pcsc_detach(s);
++                        connected = false;
++                    }
+                     if (!connected) {
+                         pcsc_attach(s);
+                     }
++                    attached_events = events;
+                 } else if (state[0].dwEventState & SCARD_STATE_EMPTY) {
+                     pcsc_detach(s);
+                 }
+@@ -395,6 +793,13 @@ static void *pcsc_watch(void *opaque)
+             if (r == SCARD_E_CANCELLED) {
+                 r = SCARD_S_SUCCESS;
+             }
++            /*
++             * A reader that is listed but can't be used is picked again, and
++             * Windows answers the first question about it at once.
++             */
++            if (!pcsc_service_gone(r)) {
++                WaitForSingleObject(s->stop_event, 1000);
++            }
+         }
+         pcsc_detach(s);
+         pcsc_release_contexts(s);
+@@ -408,14 +813,38 @@ static int pcsc_transmit_worker(void *opaque)
+     PcscCard *s = cmd->s;
+     SCARD_IO_REQUEST pci;
+     SCARDHANDLE card;
+-    DWORD protocol;
++    DWORD share = s->exclusive ? SCARD_SHARE_EXCLUSIVE : SCARD_SHARE_SHARED;
++    DWORD protocol, active;
++    bool anew;
++    LONG r;
+ 
+     qemu_mutex_lock(&s->io_lock);
+     qemu_mutex_lock(&s->lock);
+     card = s->card;
+     protocol = s->protocol;
++    anew = s->reset_wanted;
++    s->reset_wanted = false;
+     qemu_mutex_unlock(&s->lock);
+     cmd->result = SCARD_W_REMOVED_CARD;
++    if (card && (anew || (cmd->protocol && cmd->protocol != protocol))) {
++        /*
++         * The card starts anew: the guest has powered on a card that is
++         * its own alone, or it speaks the other protocol of a card with two.
++         */
++        r = pcsc.reconnect(card, share,
++                           cmd->protocol ? cmd->protocol : protocol,
++                           SCARD_RESET_CARD, &active);
++        if (r == SCARD_S_SUCCESS) {
++            qemu_mutex_lock(&s->lock);
++            s->protocol = active;
++            qemu_mutex_unlock(&s->lock);
++            protocol = active;
++        } else if (cmd->protocol && cmd->protocol != protocol) {
++            /* No command in a protocol the guest does not speak */
++            cmd->result = r;
++            card = 0;
++        }
++    }
+     for (int attempt = 0; card && attempt < 2; attempt++) {
+         pci.dwProtocol = protocol;
+         pci.cbPciLength = sizeof(pci);
+@@ -425,27 +854,62 @@ static int pcsc_transmit_worker(void *opaque)
+         if (cmd->result != SCARD_W_RESET_CARD) {
+             break;
+         }
+-        /* Another program reset the card: the guest's session goes on. */
+-        if (pcsc.reconnect(card, s->exclusive ? SCARD_SHARE_EXCLUSIVE :
+-                           SCARD_SHARE_SHARED,
+-                           SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
+-                           SCARD_LEAVE_CARD, &protocol) != SCARD_S_SUCCESS) {
++        /*
++         * Another program reset the card: the guest's session goes on, in the
++         * protocol the guest speaks. If the card has the other one by now, it
++         * starts again, with the guest's.
++         */
++        r = pcsc.reconnect(card, share, protocol, SCARD_LEAVE_CARD, &active);
++        if (r == SCARD_E_PROTO_MISMATCH) {
++            r = pcsc.reconnect(card, share, protocol, SCARD_RESET_CARD,
++                               &active);
++        }
++        if (r != SCARD_S_SUCCESS) {
+             break;
+         }
+-        qemu_mutex_lock(&s->lock);
+-        s->protocol = protocol;
+-        qemu_mutex_unlock(&s->lock);
+     }
+     qemu_mutex_unlock(&s->io_lock);
+     return 0;
+ }
+ 
++/* The card's answer to a command that came in T=1 blocks */
++static void pcsc_t1_answer(PcscCard *s, PcscCommand *cmd)
++{
++    timer_del(s->t1_wtx_timer);
++    g_free(s->t1_answer);
++    s->t1_answer = NULL;
++    s->t1_answer_len = 0;
++    s->t1_answer_pos = 0;
++    s->t1_result = cmd->result;
++    if (cmd->result == SCARD_S_SUCCESS && cmd->answer_len >= 2) {
++        s->t1_answer = g_memdup2(cmd->answer, cmd->answer_len);
++        s->t1_answer_len = cmd->answer_len;
++    }
++    if (s->t1_wtx_asked) {
++        /* The guest owes its answer to an ask for more time: after that. */
++        s->t1_done = true;
++        return;
++    }
++    pcsc_t1_deliver(s);
++}
++
+ static void pcsc_transmit_done(void *opaque, int ret)
+ {
+     PcscCommand *cmd = opaque;
+     PcscCard *s = cmd->s;
+ 
+-    if (cmd->result == SCARD_S_SUCCESS && cmd->answer_len >= 2) {
++    if (!cmd->t1 && --s->t0_busy == 0) {
++        timer_del(s->t0_timer);
++    }
++    if (cmd->serial != s->serial) {
++        /*
++         * The guest gave this command up, by a reset or a newer command: no
++         * block of its waits for the answer, and the one that waits now is
++         * another command's.
++         */
++    } else if (cmd->t1) {
++        pcsc_t1_answer(s, cmd);
++    } else if (cmd->result == SCARD_S_SUCCESS && cmd->answer_len >= 2) {
+         ccid_card_send_apdu_to_guest(&s->base, cmd->answer, cmd->answer_len);
+     } else {
+         ccid_card_card_error(&s->base, (uint64_t)(uint32_t)cmd->result);
+@@ -455,15 +919,181 @@ static void pcsc_transmit_done(void *opaque, int ret)
+     s->inflight--;
+ }
+ 
++/* An S-block of the guest: T=1's own business, of which the card hears none */
++static void pcsc_t1_s_block(PcscCard *s, uint8_t pcb, const uint8_t *inf,
++                            uint8_t inf_len)
++{
++    if (pcb == (T1_PCB_S | T1_S_RESYNCH) && !inf_len) {
++        /* Both ends begin anew */
++        pcsc_t1_reset(s);
++    } else if (pcb == (T1_PCB_S | T1_S_IFS) && inf_len == 1) {
++        /* What an I-block to the guest may hold from now on */
++        s->t1_ifsd = CLAMP(inf[0], 1, T1_MAX_INF);
++    } else if (pcb == (T1_PCB_S | T1_S_ABORT) && !inf_len) {
++        /*
++         * No more of the command or the answer that is under way, nor of a
++         * command the card still works on.
++         */
++        s->serial++;
++        s->t1_busy = false;
++        s->t1_wtx_asked = false;
++        s->t1_done = false;
++        timer_del(s->t1_wtx_timer);
++        pcsc_t1_forget(s);
++    } else if (pcb == (T1_PCB_S | T1_S_ANSWER | T1_S_WTX) && inf_len == 1 &&
++               s->t1_wtx_asked) {
++        /*
++         * The guest waits on. Its block is answered by the card's answer, now
++         * if that has come, or by the next ask, half way through the time.
++         */
++        s->t1_wtx_asked = false;
++        if (s->t1_done) {
++            pcsc_t1_deliver(s);
++        } else {
++            timer_mod(s->t1_wtx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                      MAX(inf[0], 1) * s->t1_bwt_ns / 2);
++        }
++        return;
++    } else {
++        /* More time is the card's to ask for; no other S-block is known */
++        pcsc_t1_send_error(s, T1_ERR_OTHER);
++        return;
++    }
++    pcsc_t1_send(s, pcb | T1_S_ANSWER, inf, inf_len);
++}
++
++/*
++ * A block of the guest for a card that speaks T=1. The command in its I-blocks
++ * goes to the card once it is whole; every other block is answered here.
++ */
++static void pcsc_t1_block_from_guest(PcscCard *s, const uint8_t *block,
++                                     uint32_t len)
++{
++    const uint8_t *inf;
++    uint8_t pcb, inf_len;
++    PcscCommand *cmd;
++
++    if (len) {
++        /* An answer goes the other way: the two addresses change places. */
++        s->t1_nad = ((block[0] & 0x07) << 4) | ((block[0] >> 4) & 0x07);
++    }
++    if (len < 4 || block[2] > T1_MAX_INF || len != 3u + block[2] + 1) {
++        pcsc_t1_send_error(s, T1_ERR_OTHER);
++        return;
++    }
++    if (pcsc_t1_lrc(block, len)) {
++        pcsc_t1_send_error(s, T1_ERR_EDC);
++        return;
++    }
++    pcb = block[1];
++    inf_len = block[2];
++    inf = block + 3;
++
++    if ((pcb & T1_PCB_S) == T1_PCB_S) {
++        pcsc_t1_s_block(s, pcb, inf, inf_len);
++        return;
++    }
++    if (pcb & T1_PCB_R) {
++        if (inf_len) {
++            pcsc_t1_send_error(s, T1_ERR_OTHER);
++        } else if (((pcb >> 4) & 1) == s->t1_ns &&
++                   s->t1_answer_pos < s->t1_answer_len) {
++            /* The guest has the answer so far: on with it */
++            pcsc_t1_send_answer(s);
++        } else if (s->t1_last_len &&
++                   (((pcb >> 4) & 1) != s->t1_ns || (s->t1_last[1] & 0x80))) {
++            /*
++             * The guest lacks the last block: the same once more. Not an
++             * I-block it has, which is what it says by asking for the next.
++             */
++            ccid_card_send_apdu_to_guest(&s->base, s->t1_last, s->t1_last_len);
++        } else {
++            pcsc_t1_send_error(s, T1_ERR_OTHER);
++        }
++        return;
++    }
++
++    /* An I-block: the next of the guest's, or it is not taken */
++    if (((pcb >> 6) & 1) != s->t1_nr ||
++        s->t1_apdu_len + inf_len > PCSC_MAX_APDU) {
++        pcsc_t1_send_error(s, T1_ERR_OTHER);
++        return;
++    }
++    /* With it, the guest has all that was sent, and wants no more of it. */
++    s->t1_nr = !s->t1_nr;
++    s->t1_last_len = 0;
++    s->t1_answer_pos = s->t1_answer_len;
++    if (inf_len) {
++        s->t1_apdu = g_realloc(s->t1_apdu, s->t1_apdu_len + inf_len);
++        memcpy(s->t1_apdu + s->t1_apdu_len, inf, inf_len);
++        s->t1_apdu_len += inf_len;
++    }
++    if (pcb & T1_PCB_MORE) {
++        /* The command goes on: the guest is told which I-block is next. */
++        pcsc_t1_send(s, T1_PCB_R | (s->t1_nr << 4), NULL, 0);
++        return;
++    }
++    cmd = g_new0(PcscCommand, 1);
++    cmd->s = s;
++    cmd->apdu = s->t1_apdu;
++    cmd->apdu_len = s->t1_apdu_len;
++    cmd->t1 = true;
++    cmd->protocol = SCARD_PROTOCOL_T1;
++    cmd->serial = ++s->serial;
++    s->t1_apdu = NULL;
++    s->t1_apdu_len = 0;
++    /* The card has a third of its waiting time before the guest is asked. */
++    s->t1_busy = true;
++    s->t1_wtx_asked = false;
++    s->t1_done = false;
++    timer_mod(s->t1_wtx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++              MIN(s->t1_bwt_ns / 3, 500 * SCALE_MS));
++    s->inflight++;
++    thread_pool_submit_aio(pcsc_transmit_worker, cmd, pcsc_transmit_done, cmd);
++}
++
+ static void pcsc_apdu_from_guest(CCIDCardState *base, const uint8_t *apdu,
+                                  uint32_t len)
+ {
+     PcscCard *s = CCID_PCSC(base);
+-    PcscCommand *cmd = g_new0(PcscCommand, 1);
++    PcscCommand *cmd;
++
++    if (!s->guest_protocol) {
++        /*
++         * The reader exchanges TPDUs: for a card that speaks T=1, blocks.
++         * Of a card that offers both protocols a guest takes either, and the
++         * reader is not told which: its first block since the power-on
++         * tells. A block of T=1 is as long as its LEN says and its bytes'
++         * sum is 0, which a command of T=0 is not but by chance.
++         */
++        DWORD offered;
+ 
++        qemu_mutex_lock(&s->lock);
++        offered = pcsc_atr_protocols(s->atr, s->atr_len);
++        qemu_mutex_unlock(&s->lock);
++        if (offered == (SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1)) {
++            s->guest_protocol = len >= 4 && len == 4u + apdu[2] &&
++                                !pcsc_t1_lrc(apdu, len) ? SCARD_PROTOCOL_T1 :
++                                                          SCARD_PROTOCOL_T0;
++        } else {
++            s->guest_protocol = offered;
++        }
++    }
++    if (s->guest_protocol == SCARD_PROTOCOL_T1) {
++        pcsc_t1_block_from_guest(s, apdu, len);
++        return;
++    }
++    cmd = g_new0(PcscCommand, 1);
+     cmd->s = s;
+     cmd->apdu = g_memdup2(apdu, len);
+     cmd->apdu_len = len;
++    cmd->protocol = SCARD_PROTOCOL_T0;
++    cmd->serial = ++s->serial;
++    /* The card has a third of its waiting time before the guest is told. */
++    if (s->t0_busy++ == 0) {
++        timer_mod(s->t0_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                  s->t0_wwt_ns / 3);
++    }
+     s->inflight++;
+     thread_pool_submit_aio(pcsc_transmit_worker, cmd, pcsc_transmit_done, cmd);
+ }
+@@ -473,10 +1103,29 @@ static const uint8_t *pcsc_get_atr(CCIDCardState *base, uint32_t *len)
+     PcscCard *s = CCID_PCSC(base);
+     static uint8_t atr[PCSC_MAX_ATR];
+ 
++    /*
++     * The guest asks as it powers the card on. A block of its that still
++     * waits for an answer gets none but this: the command it carried is given
++     * up, as the card's state is. T=1's blocks begin anew, and the guest's
++     * next block tells its protocol.
++     */
++    if ((s->t1_busy && !s->t1_wtx_asked) || s->t0_busy) {
++        ccid_card_card_error(base, 0);
++    }
++    pcsc_t1_reset(s);
++    s->guest_protocol = 0;
+     qemu_mutex_lock(&s->lock);
+     memcpy(atr, s->atr, s->atr_len);
+     *len = s->atr_len;
++    /*
++     * A card that is the guest's alone starts anew before its next command,
++     * as the guest expects of a power-on: what was verified to it is not any
++     * more. One that Windows' programs use too keeps its state for them.
++     */
++    s->reset_wanted = s->exclusive;
+     qemu_mutex_unlock(&s->lock);
++    s->t1_bwt_ns = pcsc_atr_bwt_ns(atr, *len);
++    s->t0_wwt_ns = pcsc_atr_wwt_ns(atr, *len);
+     return atr;
+ }
+ 
+@@ -494,6 +1143,11 @@ static void pcsc_realize(CCIDCardState *base, Error **errp)
+     }
+     qemu_mutex_init(&s->lock);
+     qemu_mutex_init(&s->io_lock);
++    s->t1_wtx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pcsc_t1_wtx, s);
++    s->t1_bwt_ns = pcsc_atr_bwt_ns(NULL, 0);
++    s->t0_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pcsc_t0_wait, s);
++    s->t0_wwt_ns = pcsc_atr_wwt_ns(NULL, 0);
++    pcsc_t1_reset(s);
+     s->bh = qemu_bh_new(pcsc_bh, s);
+     qemu_thread_create(&s->watcher, "ccid-card-pcsc", pcsc_watch, s,
+                        QEMU_THREAD_JOINABLE);
+@@ -512,6 +1166,9 @@ static void pcsc_unrealize(CCIDCardState *base)
+     qemu_mutex_unlock(&s->lock);
+     qemu_thread_join(&s->watcher);
+     AIO_WAIT_WHILE(NULL, s->inflight > 0);
++    timer_free(s->t1_wtx_timer);
++    timer_free(s->t0_timer);
++    pcsc_t1_forget(s);
+     qemu_bh_delete(s->bh);
+     CloseHandle(s->stop_event);
+     qemu_mutex_destroy(&s->io_lock);
+diff --git a/hw/usb/ccid.h b/hw/usb/ccid.h
+index 4959f7e..2b42ec1 100644
+--- a/hw/usb/ccid.h
++++ b/hw/usb/ccid.h
+@@ -51,6 +51,11 @@ void ccid_card_send_apdu_to_guest(CCIDCardState *card,
+ void ccid_card_card_removed(CCIDCardState *card);
+ void ccid_card_card_inserted(CCIDCardState *card);
+ void ccid_card_card_error(CCIDCardState *card, uint64_t error);
++/*
++ * The card needs more time for the command the guest waits for the answer
++ * of: the guest is to wait @multiplier of the card's waiting times more.
++ */
++void ccid_card_time_extension(CCIDCardState *card, uint8_t multiplier);
+ 
+ /*
+  * support guest visible insertion/removal of ccid devices based on actual
+diff --git a/hw/usb/dev-smartcard-reader.c b/hw/usb/dev-smartcard-reader.c
+index 7525710..d32ce63 100644
+--- a/hw/usb/dev-smartcard-reader.c
++++ b/hw/usb/dev-smartcard-reader.c
+@@ -922,6 +922,62 @@ static uint8_t atr_get_protocol_num(const uint8_t *atr, uint32_t len)
+     return atr[i] & 0x0f;
+ }
+ 
++/*
++ * What the ATR says of T=1, as the reader's parameters: the speed and the
++ * guard time of its first interface bytes, and IFSC, the waiting times and
++ * the kind of check from TA, TB and TC of the first group that follows a TD
++ * naming T=1, which is the third group or a later one.  Where the ATR has
++ * none of these, the standard's values: an IFSC of 32, BWI 4 and CWI 13, LRC.
++ */
++static void atr_get_t1_parameters(const uint8_t *atr, uint32_t len,
++                                  CCID_T1ProtocolDataStructure *t1)
++{
++    uint8_t speed = 0x11, guard = 0, ifsc = 32, waiting = 0x4d, crc = 0;
++    uint8_t y = len >= 2 ? atr[1] >> 4 : 0, t = 0;
++    bool found = false;
++    uint32_t i = 2;
++
++    for (int group = 1; y; group++) {
++        uint8_t ta = 0, tb = 0, tc = 0;
++        bool has_ta = y & 1, has_tb = y & 2, has_tc = y & 4;
++
++        if (i + has_ta + has_tb + has_tc > len) {
++            break;
++        }
++        if (has_ta) {
++            ta = atr[i++];
++        }
++        if (has_tb) {
++            tb = atr[i++];
++        }
++        if (has_tc) {
++            tc = atr[i++];
++        }
++        if (group == 1) {
++            speed = has_ta ? ta : speed;
++            guard = has_tc ? tc : guard;
++        } else if (group > 2 && t == 1 && !found) {
++            found = true;
++            ifsc = has_ta ? ta : ifsc;
++            waiting = has_tb ? tb : waiting;
++            crc = has_tc ? tc & 1 : crc;
++        }
++        if (!(y & 8) || i >= len) {
++            break;
++        }
++        t = atr[i] & 0x0f;
++        y = atr[i++] >> 4;
++    }
++    t1->bmFindexDindex = speed;
++    /* 000100b, then the convention (TS of 3F: inverse) and the check */
++    t1->bmTCCKST1 = 0x10 | (len && atr[0] == 0x3f ? 2 : 0) | crc;
++    t1->bGuardTimeT1 = guard;
++    t1->bWaitingIntegerT1 = waiting;
++    t1->bClockStop = 0;
++    t1->bIFSC = ifsc;
++    t1->bNadValue = 0;
++}
++
+ static void ccid_write_data_block_atr(USBCCIDState *s, CCID_Header *recv)
+ {
+     const uint8_t *atr = NULL;
+@@ -949,14 +1005,11 @@ static void ccid_write_data_block_atr(USBCCIDState *s, CCID_Header *recv)
+         t0->bClockStop = 0;
+         break;
+     case 1:
+-        /* TODO: unimplemented ATR T1 parameters */
+-        t1->bmFindexDindex = 0;
+-        t1->bmTCCKST1 = 0;
+-        t1->bGuardTimeT1 = 0;
+-        t1->bWaitingIntegerT1 = 0;
+-        t1->bClockStop = 0;
+-        t1->bIFSC = 0;
+-        t1->bNadValue = 0;
++        /*
++         * The reader says it sets its parameters by the ATR: a driver that
++         * reads them finds the card's IFSC there, and not 0.
++         */
++        atr_get_t1_parameters(atr, len, t1);
+         break;
+     default:
+         DPRINTF(s, D_WARN, "%s: error: unsupported ATR protocol %d\n",
+@@ -1431,6 +1484,41 @@ void ccid_card_send_apdu_to_guest(CCIDCardState *card,
+     ccid_write_data_block_answer(s, apdu, len);
+ }
+ 
++void ccid_card_time_extension(CCIDCardState *card, uint8_t multiplier)
++{
++    DeviceState *qdev = DEVICE(card);
++    USBDevice *dev = USB_DEVICE(qdev->parent_bus->parent);
++    USBCCIDState *s = USB_CCID_DEV(dev);
++    Answer *answer = ccid_peek_next_answer(s);
++    CCID_DataBlock *p;
++
++    /*
++     * Not while the guest has yet to read what it was sent: a guest that
++     * reads nothing during a long command would get every buffer filled, and
++     * the card's answer would find none.
++     */
++    if (!answer || ccid_bulk_in_pending_num(s)) {
++        return;
++    }
++    p = ccid_reserve_recv_buf(s, sizeof(*p));
++    if (!p) {
++        return;
++    }
++    /*
++     * A data block without data, of the command the guest waits for: its
++     * answer stays owed, and comes with the same number.
++     */
++    p->b.hdr.bMessageType = CCID_MESSAGE_TYPE_RDR_to_PC_DataBlock;
++    p->b.hdr.dwLength = 0;
++    p->b.hdr.bSlot = answer->slot;
++    p->b.hdr.bSeq = answer->seq;
++    p->b.bStatus = ccid_card_status(s) |
++                   (COMMAND_STATUS_TIME_EXTENSION_REQUIRED << 6);
++    p->b.bError = multiplier;
++    p->bChainParameter = 0;
++    usb_wakeup(s->bulk, 0);
++}
++
+ void ccid_card_card_removed(CCIDCardState *card)
+ {
+     DeviceState *qdev = DEVICE(card);
+@@ -1439,7 +1527,16 @@ void ccid_card_card_removed(CCIDCardState *card)
+ 
+     ccid_on_slot_change(s, false);
+     ccid_flush_pending_answers(s);
+-    ccid_reset(s);
++    /*
++     * As ccid_reset(), but for what the guest has yet to read: the answers
++     * just made for the commands that waited, and the news of the slot.  A
++     * command whose answer found no room waits no longer either way.
++     */
++    ccid_clear_pending_answers(s);
++    s->bulk_out_pos = 0;
++    s->last_answer_error = 0;
++    ccid_reset_error_status(s);
++    ccid_reset_parameters(s);
+ }
+ 
+ int ccid_card_ccid_attach(CCIDCardState *card)
+@@ -1471,6 +1568,13 @@ void ccid_card_card_error(CCIDCardState *card, uint64_t error)
+     USBDevice *dev = USB_DEVICE(qdev->parent_bus->parent);
+     USBCCIDState *s = USB_CCID_DEV(dev);
+ 
++    if (!ccid_has_pending_answers(s)) {
++        /*
++         * No command waits for an answer: the failure is nobody's, and must
++         * not be the status of the next answer.
++         */
++        return;
++    }
+     s->bmCommandStatus = COMMAND_STATUS_FAILED;
+     s->last_answer_error = error;
+     DPRINTF(s, 1, "VSC_Error: %" PRIX64 "\n", s->last_answer_error);
+diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
+index 65b0e7e..49d11ff 100644
+--- a/hw/virtio/virtio-fs-local.c
++++ b/hw/virtio/virtio-fs-local.c
+@@ -70,6 +70,9 @@
+ #ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+ #define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
+ #endif
++#ifndef ERROR_NOT_A_REPARSE_POINT
++#define ERROR_NOT_A_REPARSE_POINT 4390L
++#endif
+ 
+ #define FS_FILE_OPEN                0x00000001
+ #define FS_FILE_CREATE              0x00000002
+@@ -94,6 +97,7 @@
+ #define FS_STATUS_ACCESS_DENIED         ((NTSTATUS)0xC0000022L)
+ #define FS_STATUS_INVALID_INFO_CLASS    ((NTSTATUS)0xC0000003L)
+ #define FS_STATUS_NOT_SUPPORTED         ((NTSTATUS)0xC00000BBL)
++#define FS_STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+ 
+ /* FILE_INFORMATION_CLASS values for NtSetInformationFile */
+ #define FS_FileRenameInformation 10
+@@ -202,7 +206,7 @@ typedef enum FsErr {
+     FE_BUSY, FE_EXIST, FE_XDEV, FE_NOTDIR, FE_ISDIR, FE_INVAL, FE_FBIG,
+     FE_NOSPC, FE_ROFS, FE_MLINK, FE_RANGE, FE_NAMETOOLONG, FE_NOSYS,
+     FE_NOTEMPTY, FE_LOOP, FE_NODATA, FE_NOTSUP, FE_STALE, FE_AGAIN,
+-    FE_COUNT
++    FE_2BIG, FE_COUNT
+ } FsErr;
+ 
+ /* FUSE carries Linux's numbers; macOS's driver turns them into its own. */
+@@ -213,7 +217,7 @@ static const int16_t fs_errno_linux[FE_COUNT] = {
+     [FE_INVAL] = 22, [FE_FBIG] = 27, [FE_NOSPC] = 28, [FE_ROFS] = 30,
+     [FE_MLINK] = 31, [FE_RANGE] = 34, [FE_NAMETOOLONG] = 36,
+     [FE_NOSYS] = 38, [FE_NOTEMPTY] = 39, [FE_LOOP] = 40, [FE_NODATA] = 61,
+-    [FE_NOTSUP] = 95, [FE_STALE] = 116, [FE_AGAIN] = 11,
++    [FE_NOTSUP] = 95, [FE_STALE] = 116, [FE_AGAIN] = 11, [FE_2BIG] = 7,
+ };
+ 
+ static int fs_win_error(DWORD e)
+@@ -265,6 +269,7 @@ static int fs_win_error(DWORD e)
+     case ERROR_INVALID_NAME:
+     case ERROR_INVALID_PARAMETER:
+     case ERROR_NEGATIVE_SEEK:
++    case ERROR_NOT_A_REPARSE_POINT: /* READLINK of a file that is no link */
+         return -FE_INVAL;
+     case ERROR_NOT_SUPPORTED:
+     case ERROR_INVALID_FUNCTION:
+@@ -343,6 +348,7 @@ typedef struct FsNode {
+     FILE_ID_128 id;
+     WCHAR *path;
+     bool is_dir;
++    bool gone;                  /* by path: only an open file reaches it */
+ } FsNode;
+ 
+ typedef struct FsDirEntry {
+@@ -475,8 +481,13 @@ static void fs_node_clear(FsNode *node)
+     node->path = NULL;
+ }
+ 
+-/* Copies what a request needs of inode @nodeid. */
+-static int fs_node_get(FsLocalHost *h, uint64_t nodeid, FsNode *node)
++/*
++ * Copies what a request needs of inode @nodeid.  An inode whose file is gone
++ * is no entry, unless @handle is a file the guest has open of it: the request
++ * reaches the file through that alone, and @node->gone says so.
++ */
++static int fs_node_get_open(FsLocalHost *h, uint64_t nodeid,
++                            const FsHandle *handle, FsNode *node)
+ {
+     FsInode *inode;
+     int ret = 0;
+@@ -486,12 +497,13 @@ static int fs_node_get(FsLocalHost *h, uint64_t nodeid, FsNode *node)
+     inode = g_hash_table_lookup(h->inodes, &nodeid);
+     if (!inode) {
+         ret = -FE_STALE;
+-    } else if (inode->gone) {
++    } else if (inode->gone && !(handle && handle->nodeid == nodeid)) {
+         ret = -FE_NOENT;
+     } else {
+         node->nodeid = nodeid;
+         node->id = inode->id;
+         node->is_dir = inode->is_dir;
++        node->gone = inode->gone;
+         node->path = inode->path ? wcsdup(inode->path) : NULL;
+         if (inode->path && !node->path) {
+             ret = -FE_NOMEM;
+@@ -501,6 +513,12 @@ static int fs_node_get(FsLocalHost *h, uint64_t nodeid, FsNode *node)
+     return ret;
+ }
+ 
++/* Copies what a request needs of inode @nodeid. */
++static int fs_node_get(FsLocalHost *h, uint64_t nodeid, FsNode *node)
++{
++    return fs_node_get_open(h, nodeid, NULL, node);
++}
++
+ /* ------------------------------------------------------------------------ */
+ /* Names                                                                     */
+ 
+@@ -568,7 +586,7 @@ static int fs_name_to_guest(const WCHAR *name, size_t len, char *out,
+     }
+     for (i = 0; i < len; i++) {
+         WCHAR c = name[i];
+-        buf[i] = c >= 0xF000 && c < 0xF080 &&
++        buf[i] = c > 0xF000 && c < 0xF080 &&
+                  (c - 0xF000 < 0x20 || !fs_char_allowed(c - 0xF000) ||
+                   ((c == 0xF02E || c == 0xF020) && i == len - 1)) ?
+                  c - 0xF000 : c;
+@@ -947,6 +965,97 @@ static int fs_link_to_guest(const WCHAR *wide, size_t n, char *out, size_t cap,
+     return 0;
+ }
+ 
++/*
++ * Whether @path of @n characters is the folder @folder of @fn characters, or
++ * lies in it.  @rest is where its part below the folder begins: @n for the
++ * folder itself.
++ */
++static bool fs_path_below(const WCHAR *path, size_t n, const WCHAR *folder,
++                          size_t fn, size_t *rest)
++{
++    if (n < fn || _wcsnicmp(path, folder, fn)) {
++        return false;
++    }
++    if (n == fn) {
++        *rest = n;
++        return true;
++    }
++    if (path[fn] != L'\\') {
++        return false;
++    }
++    *rest = fn + 1;
++    return true;
++}
++
++/*
++ * Projects mode: the project folder that the file with the final path @path
++ * of @path_len characters lies in, as that folder's own final path without a
++ * separator at its end, in @project of FS_PATH_MAX characters.  Returns its
++ * length, or 0 where the file lies in no project folder.
++ */
++static size_t fs_project_of(FsLocalHost *h, const WCHAR *path, size_t path_len,
++                            WCHAR *project)
++{
++    union {
++        FILE_FULL_DIR_INFO info;
++        uint8_t bytes[16 * 1024];
++    } *buf;
++    FILE_INFO_BY_HANDLE_CLASS cls = FileFullDirectoryRestartInfo;
++    size_t found = 0;
++    /* A handle of its own: one that lists remembers how far it has come. */
++    HANDLE dir = CreateFileW(h->root_path, FILE_LIST_DIRECTORY,
++                             FILE_SHARE_READ | FILE_SHARE_WRITE |
++                             FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                             FILE_FLAG_BACKUP_SEMANTICS, NULL);
++
++    if (dir == INVALID_HANDLE_VALUE) {
++        return 0;
++    }
++    buf = g_malloc(sizeof(*buf));
++    while (!found &&
++           GetFileInformationByHandleEx(dir, cls, buf, sizeof(*buf))) {
++        size_t off = 0;
++
++        cls = FileFullDirectoryInfo;
++        for (;;) {
++            FILE_FULL_DIR_INFO *d = (void *)(buf->bytes + off);
++            HANDLE top;
++
++            /* A junction's tag is where a file has the size of its EAs. */
++            if ((d->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
++                d->EaSize == IO_REPARSE_TAG_MOUNT_POINT &&
++                NT_SUCCESS(fs_nt_open(h->root, d->FileName,
++                                      d->FileNameLength / sizeof(WCHAR),
++                                      FILE_READ_ATTRIBUTES, 0, FS_FILE_OPEN,
++                                      FS_FILE_DIRECTORY_FILE, 0, &top,
++                                      NULL))) {
++                DWORD n = GetFinalPathNameByHandleW(top, project, FS_PATH_MAX,
++                                                    FILE_NAME_NORMALIZED);
++
++                CloseHandle(top);
++                if (n && n < FS_PATH_MAX) {
++                    if (project[n - 1] == L'\\') {
++                        n--;
++                    }
++                    if (path_len > n && !_wcsnicmp(path, project, n) &&
++                        path[n] == L'\\') {
++                        project[n] = 0;
++                        found = n;
++                        break;
++                    }
++                }
++            }
++            if (!d->NextEntryOffset) {
++                break;
++            }
++            off += d->NextEntryOffset;
++        }
++    }
++    g_free(buf);
++    CloseHandle(dir);
++    return found;
++}
++
+ static int fs_read_link(FsLocalHost *h, HANDLE fh, char *out, size_t cap,
+                         size_t *len)
+ {
+@@ -986,44 +1095,96 @@ static int fs_read_link(FsLocalHost *h, HANDLE fh, char *out, size_t cap,
+             goto out;
+         }
+         if (!relative) {
+-            /* \??\C:\... : an absolute path of this host */
+-            size_t root_len = wcslen(h->root_path) - 4; /* without \\?\ */
+-            const WCHAR *root = h->root_path + 4;
++            /*
++             * \??\C:\... : an absolute path of this host.  Where it leads to
++             * something in the folder the link lies in, the guest gets the
++             * way there from the link, with no host path in it.  The folder
++             * is the shared one, or in projects mode the project's, either by
++             * its final path: the link's own is a final path, too.
++             */
++            WCHAR *base = g_new(WCHAR, FS_PATH_MAX);
++            WCHAR *link_path = g_new(WCHAR, FS_PATH_MAX);
++            WCHAR *path = NULL;
++            DWORD link_len = GetFinalPathNameByHandleW(fh, link_path,
++                                                       FS_PATH_MAX,
++                                                       FILE_NAME_NORMALIZED);
++            size_t base_len = 0, rest = 0, k = 0;
++            bool inside = false;
++
+             if (chars >= 4 && !wcsncmp(target, L"\\??\\", 4)) {
+                 target += 4;
+                 chars -= 4;
+             }
+-            if (chars > root_len && !_wcsnicmp(target, root, root_len) &&
+-                target[root_len] == L'\\') {
+-                /* Inside the folder: from the folder's top, as the guest's
+-                 * mount point sees it, with no host path in it. */
+-                WCHAR path[FS_PATH_MAX];
+-                WCHAR link_path[FS_PATH_MAX];
+-                DWORD link_len = GetFinalPathNameByHandleW(
+-                    fh, link_path, FS_PATH_MAX, FILE_NAME_NORMALIZED);
+-                size_t depth = 0, i, k = 0;
+-                if (link_len && link_len < FS_PATH_MAX &&
+-                    !_wcsnicmp(link_path, h->root_path, wcslen(h->root_path))) {
+-                    for (i = wcslen(h->root_path); i < link_len; i++) {
+-                        if (link_path[i] == L'\\') {
+-                            depth++;
+-                        }
++            if (link_len && link_len < FS_PATH_MAX) {
++                if (h->projects) {
++                    base_len = fs_project_of(h, link_path, link_len, base);
++                } else {
++                    base_len = GetFinalPathNameByHandleW(h->root, base,
++                                                         FS_PATH_MAX,
++                                                         FILE_NAME_NORMALIZED);
++                    if (base_len >= FS_PATH_MAX) {
++                        base_len = 0;
++                    } else if (base_len && base[base_len - 1] == L'\\') {
++                        /* A drive's root ends in the \ a name follows. */
++                        base_len--;
+                     }
+-                    /* The link's own name is the last part: its folder is
+-                     * depth - 1 levels below the top. */
+-                    for (i = 1; i < depth && k + 3 < FS_PATH_MAX; i++) {
+-                        wcscpy(path + k, L"..\\");
++                }
++            }
++            if (base_len > 4 && link_len > base_len &&
++                !_wcsnicmp(link_path, base, base_len) &&
++                link_path[base_len] == L'\\') {
++                inside = fs_path_below(target, chars, base + 4, base_len - 4,
++                                       &rest);
++                if (!inside && !h->projects) {
++                    /* The link may name the folder as vMac-M was given it. */
++                    size_t given = wcslen(h->root_path);
++
++                    if (given > 4 && h->root_path[given - 1] == L'\\') {
++                        given--;
++                    }
++                    inside = given > 4 &&
++                             fs_path_below(target, chars, h->root_path + 4,
++                                           given - 4, &rest);
++                }
++            }
++            if (inside) {
++                size_t depth = 0, i;
++
++                for (i = base_len; i < link_len; i++) {
++                    if (link_path[i] == L'\\') {
++                        depth++;
++                    }
++                }
++                /*
++                 * The link's own name is the last part: its folder is
++                 * depth - 1 levels below the top.
++                 */
++                if (3 * depth + (chars - rest) + 2 < FS_PATH_MAX) {
++                    path = g_new(WCHAR, FS_PATH_MAX);
++                    for (i = 1; i < depth; i++) {
++                        memcpy(path + k, L"..\\", 3 * sizeof(WCHAR));
+                         k += 3;
+                     }
+-                    if (k + chars - root_len < FS_PATH_MAX) {
+-                        memcpy(path + k, target + root_len + 1,
+-                               (chars - root_len - 1) * sizeof(WCHAR));
+-                        k += chars - root_len - 1;
+-                        ret = fs_link_to_guest(path, k, out, cap, len);
+-                        goto out;
++                    memcpy(path + k, target + rest,
++                           (chars - rest) * sizeof(WCHAR));
++                    k += chars - rest;
++                    if (rest == chars) {
++                        /* The folder itself: no \ at the end, . from its top */
++                        if (k) {
++                            k--;
++                        } else {
++                            path[k++] = L'.';
++                        }
+                     }
++                    ret = fs_link_to_guest(path, k, out, cap, len);
+                 }
+             }
++            g_free(base);
++            g_free(link_path);
++            if (path) {
++                g_free(path);
++                goto out;
++            }
+         }
+         ret = fs_link_to_guest(target, chars, out, cap, len);
+     } else {
+@@ -1047,6 +1208,7 @@ static uint64_t fs_inode_found(FsLocalHost *h, const FsNode *parent,
+ {
+     FsInode *inode;
+     WCHAR *path = NULL, *key = NULL;
++    uint64_t nodeid;
+ 
+     if (!h->by_id) {
+         size_t plen = wcslen(parent->path), nlen = wcslen(name);
+@@ -1060,6 +1222,10 @@ static uint64_t fs_inode_found(FsLocalHost *h, const FsNode *parent,
+         }
+         memcpy(path + plen, name, (nlen + 1) * sizeof(WCHAR));
+         key = fs_path_key(path);
++        if (!key) {
++            free(path);
++            return 0;
++        }
+         attr->ino = fs_ino_of_path(path);
+     }
+ 
+@@ -1085,8 +1251,26 @@ static uint64_t fs_inode_found(FsLocalHost *h, const FsNode *parent,
+         }
+         g_hash_table_insert(h->inodes, &inode->nodeid, inode);
+     }
++    /* A FORGET may free the inode once the lock is released. */
++    nodeid = inode->nodeid;
++    qemu_mutex_unlock(&h->lock);
++    return nodeid;
++}
++
++/* One more lookup of the inode @nodeid: it, or 0 where it is gone. */
++static uint64_t fs_inode_again(FsLocalHost *h, uint64_t nodeid)
++{
++    FsInode *inode;
++
++    qemu_mutex_lock(&h->lock);
++    inode = g_hash_table_lookup(h->inodes, &nodeid);
++    if (inode && !inode->gone) {
++        inode->nlookup++;
++    } else {
++        nodeid = 0;
++    }
+     qemu_mutex_unlock(&h->lock);
+-    return inode->nodeid;
++    return nodeid;
+ }
+ 
+ static void fs_forget(FsLocalHost *h, uint64_t nodeid, uint64_t n)
+@@ -1148,12 +1332,25 @@ static void fs_path_moved(FsLocalHost *h, const WCHAR *from, const WCHAR *to)
+     gpointer value;
+     GPtrArray *moved;
+     size_t from_len = wcslen(from), to_len = wcslen(to);
++    WCHAR *from_key, *to_key;
++    bool same;
+     guint i;
+ 
+     if (h->by_id) {
+         return;
+     }
+-    fs_path_gone(h, to);
++    /*
++     * What was at @to is replaced, unless the rename changed the case of
++     * letters only: both names are one key then, of the file that moves.
++     */
++    from_key = fs_path_key(from);
++    to_key = fs_path_key(to);
++    same = from_key && to_key && !wcscmp(from_key, to_key);
++    free(from_key);
++    free(to_key);
++    if (!same) {
++        fs_path_gone(h, to);
++    }
+     moved = g_ptr_array_new();
+     qemu_mutex_lock(&h->lock);
+     g_hash_table_iter_init(&iter, h->inodes);
+@@ -1164,7 +1361,9 @@ static void fs_path_moved(FsLocalHost *h, const WCHAR *from, const WCHAR *to)
+             continue;
+         }
+         len = wcslen(inode->path);
+-        if (len >= from_len && !_wcsnicmp(inode->path, from, from_len) &&
++        if (len >= from_len &&
++            CompareStringOrdinal(inode->path, from_len, from, from_len,
++                                 TRUE) == CSTR_EQUAL &&
+             (len == from_len || inode->path[from_len] == L'\\')) {
+             g_ptr_array_add(moved, inode);
+         }
+@@ -1227,6 +1426,7 @@ static uint64_t fs_handle_add(FsLocalHost *h, HANDLE handle, bool is_dir,
+                               uint64_t ino)
+ {
+     FsHandle *fh = g_new0(FsHandle, 1);
++    uint64_t number;
+ 
+     fh->h = handle;
+     fh->is_dir = is_dir;
+@@ -1237,10 +1437,41 @@ static uint64_t fs_handle_add(FsLocalHost *h, HANDLE handle, bool is_dir,
+     fh->refs = 1;
+     qemu_mutex_init(&fh->dir_lock);
+     qemu_mutex_lock(&h->lock);
+-    fh->fh = h->next_fh++;
++    /* A RELEASE may free the handle once the lock is released. */
++    number = fh->fh = h->next_fh++;
+     g_hash_table_insert(h->handles, &fh->fh, fh);
+     qemu_mutex_unlock(&h->lock);
+-    return fh->fh;
++    return number;
++}
++
++/*
++ * A file the guest has open of inode @nodeid, with one more reference, or
++ * NULL: one that writes where @writable asks for it and there is one.  A
++ * file whose name is gone, or that Windows opens no more by its ID as it is
++ * deleted, is still there through it.
++ */
++static FsHandle *fs_handle_of_node(FsLocalHost *h, uint64_t nodeid,
++                                   bool writable)
++{
++    GHashTableIter iter;
++    gpointer value;
++    FsHandle *found = NULL;
++
++    qemu_mutex_lock(&h->lock);
++    g_hash_table_iter_init(&iter, h->handles);
++    while (g_hash_table_iter_next(&iter, NULL, &value)) {
++        FsHandle *handle = value;
++
++        if (handle->nodeid == nodeid && !handle->is_dir &&
++            (!found || (writable && handle->writable && !found->writable))) {
++            found = handle;
++        }
++    }
++    if (found) {
++        found->refs++;
++    }
++    qemu_mutex_unlock(&h->lock);
++    return found;
+ }
+ 
+ /* The open file @fh of the guest, with one more reference, or NULL. */
+@@ -1398,6 +1629,173 @@ static int fs_op_init(FsCall *c)
+     return 0;
+ }
+ 
++/* The entry of the folder @node itself, for one more lookup of it. */
++static int fs_reply_self(FsCall *c, const FsNode *node)
++{
++    struct fuse_entry_out e;
++    size_t size = c->h->minor < 9 ? FUSE_COMPAT_ENTRY_OUT_SIZE : sizeof(e);
++    HANDLE fh;
++    int ret;
++
++    ret = fs_open_node(c->h, node, FILE_READ_ATTRIBUTES | FILE_READ_EA, 0,
++                       &fh);
++    if (ret == -FE_ACCES) {
++        ret = fs_open_node(c->h, node, FILE_READ_ATTRIBUTES, 0, &fh);
++    }
++    if (ret < 0) {
++        return ret;
++    }
++    memset(&e, 0, sizeof(e));
++    ret = fs_stat(c->h, fh, c->in, &e.attr, NULL, NULL);
++    CloseHandle(fh);
++    if (ret < 0) {
++        return ret;
++    }
++    if (!c->h->by_id) {
++        e.attr.ino = node->nodeid == FS_ROOT_ID ? c->h->root_ino :
++                     fs_ino_of_path(node->path);
++    }
++    e.nodeid = fs_inode_again(c->h, node->nodeid);
++    if (!e.nodeid) {
++        return -FE_NOENT;
++    }
++    fs_entry_timeouts(c, &e);
++    memcpy(fs_reply(c, size), &e, size);
++    return 0;
++}
++
++/*
++ * LOOKUP of "." or of ".." (@up) in the folder @node.  macOS's driver asks
++ * for them once what it knows of a folder has aged, for the folder a program
++ * is in: without an answer the program's "." is no file.  Windows opens
++ * neither name below a folder's handle, so the folder is found by what the
++ * inode table has of it, and the one above it by its path.
++ */
++static int fs_lookup_dots(FsCall *c, const FsNode *node, bool up)
++{
++    FsLocalHost *h = c->h;
++    FsNode above;
++    HANDLE fh = INVALID_HANDLE_VALUE;
++    int ret;
++
++    if (!up || node->nodeid == FS_ROOT_ID) {
++        /* Above the shared folder the guest's kernel answers itself. */
++        return fs_reply_self(c, node);
++    }
++    memset(&above, 0, sizeof(above));
++    if (!h->by_id) {
++        const WCHAR *sep = wcsrchr(node->path, L'\\');
++        FsNode top;
++        size_t n;
++
++        if (!sep) {
++            ret = fs_node_get(h, FS_ROOT_ID, &above);
++            if (ret == 0) {
++                ret = fs_reply_self(c, &above);
++                fs_node_clear(&above);
++            }
++            return ret;
++        }
++        /* The folder above, and the one that has its name */
++        n = sep - node->path;
++        above.path = g_new(WCHAR, n + 1);
++        memcpy(above.path, node->path, n * sizeof(WCHAR));
++        above.path[n] = 0;
++        above.is_dir = true;
++        ret = fs_open_node(h, &above, FILE_READ_ATTRIBUTES | FILE_READ_EA, 0,
++                           &fh);
++        if (ret == -FE_ACCES) {
++            ret = fs_open_node(h, &above, FILE_READ_ATTRIBUTES, 0, &fh);
++        }
++        if (ret == 0) {
++            WCHAR *name = wcsrchr(above.path, L'\\');
++
++            memset(&top, 0, sizeof(top));
++            if (name) {
++                *name++ = 0;
++                top.path = above.path;
++            } else {
++                name = above.path;
++                top.path = (WCHAR *)L"";
++            }
++            ret = fs_reply_entry(c, &top, name, fh, NULL);
++            CloseHandle(fh);
++        }
++        g_free(above.path);
++        return ret;
++    } else {
++        WCHAR *path = g_new(WCHAR, FS_PATH_MAX);
++        WCHAR *root = g_new(WCHAR, FS_PATH_MAX);
++        DWORD len, root_len;
++        HANDLE dir;
++
++        ret = fs_open_node(h, node, FILE_READ_ATTRIBUTES,
++                           FS_FILE_DIRECTORY_FILE, &dir);
++        if (ret < 0) {
++            goto done;
++        }
++        len = GetFinalPathNameByHandleW(dir, path, FS_PATH_MAX,
++                                        FILE_NAME_NORMALIZED);
++        CloseHandle(dir);
++        root_len = GetFinalPathNameByHandleW(h->root, root, FS_PATH_MAX,
++                                             FILE_NAME_NORMALIZED);
++        if (!len || len >= FS_PATH_MAX || !root_len ||
++            root_len >= FS_PATH_MAX) {
++            ret = -FE_IO;
++            goto done;
++        }
++        if (root[root_len - 1] == L'\\') {
++            /* A drive's root ends in the separator a name follows. */
++            root_len--;
++        }
++        while (len && path[len - 1] != L'\\') {
++            len--;
++        }
++        if (len) {
++            len--;
++        }
++        /* The folder above lies in the shared folder, or is it. */
++        if (len < root_len || _wcsnicmp(path, root, root_len) ||
++            (len > root_len && path[root_len] != L'\\')) {
++            ret = -FE_NOENT;
++            goto done;
++        }
++        if (len == root_len) {
++            ret = fs_node_get(h, FS_ROOT_ID, &above);
++            if (ret == 0) {
++                ret = fs_reply_self(c, &above);
++                fs_node_clear(&above);
++            }
++            goto done;
++        }
++        path[len] = 0;
++        fh = CreateFileW(path, FILE_READ_ATTRIBUTES | FILE_READ_EA,
++                         FILE_SHARE_READ | FILE_SHARE_WRITE |
++                         FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                         FILE_FLAG_BACKUP_SEMANTICS |
++                         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
++        if (fh == INVALID_HANDLE_VALUE &&
++            GetLastError() == ERROR_ACCESS_DENIED) {
++            fh = CreateFileW(path, FILE_READ_ATTRIBUTES,
++                             FILE_SHARE_READ | FILE_SHARE_WRITE |
++                             FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                             FILE_FLAG_BACKUP_SEMANTICS |
++                             FILE_FLAG_OPEN_REPARSE_POINT, NULL);
++        }
++        if (fh == INVALID_HANDLE_VALUE) {
++            ret = fs_last_error();
++            goto done;
++        }
++        /* By ID, the entry needs neither the folder it is in nor its name. */
++        ret = fs_reply_entry(c, node, L"", fh, NULL);
++        CloseHandle(fh);
++done:
++        g_free(path);
++        g_free(root);
++        return ret;
++    }
++}
++
+ static int fs_op_lookup(FsCall *c)
+ {
+     FsNode parent;
+@@ -1406,12 +1804,15 @@ static int fs_op_lookup(FsCall *c)
+     size_t used;
+     const char *name = fs_arg_name(c->arg, c->arg_len, &used);
+     NTSTATUS st;
++    bool dots;
+     int n, ret;
+ 
+     if (!name) {
+         return -FE_INVAL;
+     }
+-    n = fs_name_to_host(name, used - 1, wname, false);
++    /* "." and "..", which are no names of files */
++    dots = name[0] == '.' && (used == 2 || (used == 3 && name[1] == '.'));
++    n = dots ? 0 : fs_name_to_host(name, used - 1, wname, false);
+     if (n < 0) {
+         return n == -FE_INVAL ? -FE_NOENT : n;
+     }
+@@ -1423,6 +1824,10 @@ static int fs_op_lookup(FsCall *c)
+         ret = -FE_NOTDIR;
+         goto out;
+     }
++    if (dots) {
++        ret = fs_lookup_dots(c, &parent, used == 3);
++        goto out;
++    }
+     if (c->h->drive_root && parent.nodeid == FS_ROOT_ID &&
+         (!_wcsicmp(wname, L"$RECYCLE.BIN") ||
+          !_wcsicmp(wname, L"System Volume Information"))) {
+@@ -1544,29 +1949,48 @@ static int fs_reply_attr(FsCall *c, HANDLE fh, const FsNode *node)
+ static int fs_op_getattr(FsCall *c)
+ {
+     FsNode node;
++    FsHandle *handle = NULL;
+     HANDLE fh = INVALID_HANDLE_VALUE;
+-    int ret = fs_node_get(c->h, c->in->nodeid, &node);
++    int ret;
+ 
+-    if (ret < 0) {
+-        return ret;
+-    }
+     if (c->arg_len >= sizeof(struct fuse_getattr_in)) {
+         const struct fuse_getattr_in *in = (const void *)c->arg;
+         if (in->getattr_flags & FUSE_GETATTR_FH) {
+-            FsHandle *handle = fs_handle_get(c->h, in->fh, false);
+-            if (handle) {
+-                ret = fs_reply_attr(c, handle->h, &node);
+-                fs_handle_unref(c->h, handle);
+-                goto out;
+-            }
++            handle = fs_handle_get(c->h, in->fh, false);
+         }
+     }
++    /* The open file first: it answers for a file whose name is gone too. */
++    ret = fs_node_get_open(c->h, c->in->nodeid, handle, &node);
++    if (ret == -FE_NOENT && !handle) {
++        /* macOS names no open file as it asks: any of the inode will do. */
++        handle = fs_handle_of_node(c->h, c->in->nodeid, false);
++        if (handle) {
++            ret = fs_node_get_open(c->h, c->in->nodeid, handle, &node);
++        }
++    }
++    if (handle) {
++        if (ret == 0) {
++            ret = fs_reply_attr(c, handle->h, &node);
++        }
++        fs_handle_unref(c->h, handle);
++        goto out;
++    }
++    if (ret < 0) {
++        return ret;
++    }
+     ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES | FILE_READ_EA, 0,
+                        &fh);
+     if (ret == -FE_ACCES) {
+         ret = fs_open_node(c->h, &node, FILE_READ_ATTRIBUTES, 0, &fh);
+     }
+-    if (ret == 0) {
++    if (ret == -FE_NOENT) {
++        /* By ID, Windows opens a deleted file no more: an open one is it. */
++        handle = fs_handle_of_node(c->h, c->in->nodeid, false);
++        if (handle) {
++            ret = fs_reply_attr(c, handle->h, &node);
++            fs_handle_unref(c->h, handle);
++        }
++    } else if (ret == 0) {
+         ret = fs_reply_attr(c, fh, &node);
+         CloseHandle(fh);
+     }
+@@ -1667,9 +2091,21 @@ static int fs_op_setattr(FsCall *c)
+     if (c->s->readonly) {
+         return -FE_ROFS;
+     }
+-    ret = fs_node_get(c->h, c->in->nodeid, &node);
++    if (in->valid & FATTR_FH) {
++        handle = fs_handle_get(c->h, in->fh, false);
++    }
++    /* The open file first: it reaches a file whose name is gone too. */
++    ret = fs_node_get_open(c->h, c->in->nodeid, handle, &node);
++    if (ret == -FE_NOENT && !handle) {
++        /* No open file named: any of the inode reaches it as well. */
++        handle = fs_handle_of_node(c->h, c->in->nodeid,
++                                   in->valid & FATTR_SIZE);
++        if (handle) {
++            ret = fs_node_get_open(c->h, c->in->nodeid, handle, &node);
++        }
++    }
+     if (ret < 0) {
+-        return ret;
++        goto out;
+     }
+     if (in->valid & (FATTR_MODE | FATTR_UID | FATTR_GID)) {
+         access |= FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+@@ -1681,17 +2117,15 @@ static int fs_op_setattr(FsCall *c)
+     if (in->valid & FATTR_SIZE) {
+         access |= FILE_WRITE_DATA;
+     }
+-    if (in->valid & FATTR_FH) {
++    if (handle && (node.gone || (handle->writable && handle->readable))) {
+         /*
+          * macOS sets the size through its open file before each write that
+          * grows it: that file can do all of it, with no open of its own.
++         * Nothing else reaches a file whose name is gone.
+          */
+-        handle = fs_handle_get(c->h, in->fh, false);
+-        if (handle && handle->writable && handle->readable) {
+-            fh = handle->h;
+-            ret = 0;
+-            goto opened;
+-        }
++        fh = handle->h;
++        ret = 0;
++        goto opened;
+     }
+     ret = fs_open_node(c->h, &node, access, 0, &fh);
+     if (ret == -FE_ACCES && (in->valid & FATTR_SIZE) && handle &&
+@@ -1699,6 +2133,17 @@ static int fs_op_setattr(FsCall *c)
+         /* The file may be read-only now, but open for writing by the guest */
+         ret = fs_open_node(c->h, &node, access & ~FILE_WRITE_DATA, 0, &fh);
+     }
++    if (ret == -FE_NOENT) {
++        /* By ID, Windows opens a deleted file no more: an open one is it. */
++        if (!handle) {
++            handle = fs_handle_of_node(c->h, c->in->nodeid,
++                                       in->valid & FATTR_SIZE);
++        }
++        if (handle) {
++            fh = handle->h;
++            ret = 0;
++        }
++    }
+ opened:
+     if (ret < 0) {
+         goto out;
+@@ -1835,10 +2280,12 @@ static int fs_op_mkdir(FsCall *c)
+     if (ret < 0) {
+         return ret;
+     }
++    /* A link of that name is not followed: the name exists, then. */
+     st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA |
+                     FILE_WRITE_EA | FILE_LIST_DIRECTORY,
+                     FILE_ATTRIBUTE_DIRECTORY, FS_FILE_CREATE,
+-                    FS_FILE_DIRECTORY_FILE, 0, &child, NULL);
++                    FS_FILE_DIRECTORY_FILE | FS_FILE_OPEN_REPARSE_POINT,
++                    FS_OBJ_DONT_REPARSE, &child, NULL);
+     if (!NT_SUCCESS(st)) {
+         ret = fs_nt_error(st);
+         goto out;
+@@ -1889,9 +2336,11 @@ static int fs_op_mknod(FsCall *c)
+     if (ret < 0) {
+         return ret;
+     }
++    /* A link of that name is not followed: the name exists, then. */
+     st = fs_nt_open(dir, wname, n, FILE_READ_ATTRIBUTES | FILE_READ_EA |
+                     FILE_WRITE_EA, FILE_ATTRIBUTE_NORMAL, FS_FILE_CREATE,
+-                    FS_FILE_NON_DIRECTORY_FILE, 0, &child, NULL);
++                    FS_FILE_NON_DIRECTORY_FILE | FS_FILE_OPEN_REPARSE_POINT,
++                    FS_OBJ_DONT_REPARSE, &child, NULL);
+     if (!NT_SUCCESS(st)) {
+         ret = fs_nt_error(st);
+         goto out;
+@@ -1934,6 +2383,40 @@ static int fs_delete(HANDLE fh)
+     return 0;
+ }
+ 
++/*
++ * Opens the child of the folder @dir that the guest names @name of @len
++ * bytes, without following it: by @wname of *@n characters, the name as
++ * sent, and where the folder has none such by the composed name, as LOOKUP
++ * finds it.  @wname and *@n become the composed name where the result is of
++ * that.
++ */
++static NTSTATUS fs_open_child(HANDLE dir, const char *name, size_t len,
++                              WCHAR *wname, int *n, ACCESS_MASK access,
++                              ULONG options, HANDLE *out)
++{
++    WCHAR composed[FS_NAME_MAX + 1];
++    NTSTATUS st, st2;
++    int m;
++
++    st = fs_nt_open(dir, wname, *n, access, 0, FS_FILE_OPEN,
++                    options | FS_FILE_OPEN_REPARSE_POINT, 0, out, NULL);
++    if (st != FS_STATUS_OBJECT_NAME_NOT_FOUND || !pNormalizeString) {
++        return st;
++    }
++    m = fs_name_to_host(name, len, composed, true);
++    if (m <= 0 || (m == *n && !memcmp(composed, wname, m * sizeof(WCHAR)))) {
++        return st;
++    }
++    st2 = fs_nt_open(dir, composed, m, access, 0, FS_FILE_OPEN,
++                     options | FS_FILE_OPEN_REPARSE_POINT, 0, out, NULL);
++    if (st2 == FS_STATUS_OBJECT_NAME_NOT_FOUND) {
++        return st;
++    }
++    memcpy(wname, composed, (m + 1) * sizeof(WCHAR));
++    *n = m;
++    return st2;
++}
++
+ static int fs_unlink_common(FsCall *c, bool is_dir)
+ {
+     FsNode parent;
+@@ -1961,10 +2444,30 @@ static int fs_unlink_common(FsCall *c, bool is_dir)
+     if (ret < 0) {
+         return ret;
+     }
+-    st = fs_nt_open(dir, wname, n, DELETE | FILE_READ_ATTRIBUTES, 0,
+-                    FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT |
+-                    (is_dir ? FS_FILE_DIRECTORY_FILE :
+-                              FS_FILE_NON_DIRECTORY_FILE), 0, &child, NULL);
++    st = fs_open_child(dir, name, used - 1, wname, &n,
++                       DELETE | FILE_READ_ATTRIBUTES,
++                       is_dir ? FS_FILE_DIRECTORY_FILE :
++                                FS_FILE_NON_DIRECTORY_FILE, &child);
++    if (st == FS_STATUS_FILE_IS_A_DIRECTORY && !is_dir) {
++        /*
++         * A junction or a link to a folder is a folder to Windows, and a
++         * link to the guest, as fs_stat shows it: UNLINK removes it.
++         */
++        FILE_ATTRIBUTE_TAG_INFO tag;
++        st = fs_nt_open(dir, wname, n, DELETE | FILE_READ_ATTRIBUTES, 0,
++                        FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0, &child,
++                        NULL);
++        if (NT_SUCCESS(st) &&
++            !(GetFileInformationByHandleEx(child, FileAttributeTagInfo, &tag,
++                                           sizeof(tag)) &&
++              (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
++              (tag.ReparseTag == IO_REPARSE_TAG_SYMLINK ||
++               tag.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT ||
++               tag.ReparseTag == IO_REPARSE_TAG_LX_SYMLINK))) {
++            CloseHandle(child);
++            st = FS_STATUS_FILE_IS_A_DIRECTORY;
++        }
++    }
+     if (!NT_SUCCESS(st)) {
+         ret = fs_nt_error(st);
+         goto out;
+@@ -2055,17 +2558,38 @@ static int fs_rename_common(FsCall *c, uint64_t newdir, uint32_t flags,
+     if (ret < 0) {
+         goto out;
+     }
+-    st = fs_nt_open(dir, old_name, n1, DELETE | FILE_READ_ATTRIBUTES, 0,
+-                    FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0, &child, NULL);
++    st = fs_open_child(dir, oldn, used1 - 1, old_name, &n1,
++                       DELETE | FILE_READ_ATTRIBUTES, 0, &child);
+     if (!NT_SUCCESS(st)) {
+         ret = fs_nt_error(st);
+         goto out;
+     }
++    if (pNormalizeString) {
++        /*
++         * The new name is composed, as new names are made, unless the folder
++         * has a file of the name as sent: the rename replaces that one.
++         */
++        WCHAR raw[FS_NAME_MAX + 1];
++        HANDLE there;
++        int m = fs_name_to_host(newn, used2 - 1, raw, false);
++        if (m > 0 && (m != n2 || memcmp(raw, new_name, m * sizeof(WCHAR))) &&
++            fs_nt_open(newdir_h, raw, m, FILE_READ_ATTRIBUTES, 0,
++                       FS_FILE_OPEN, FS_FILE_OPEN_REPARSE_POINT, 0, &there,
++                       NULL) != FS_STATUS_OBJECT_NAME_NOT_FOUND) {
++            if (there != INVALID_HANDLE_VALUE) {
++                CloseHandle(there);
++            }
++            memcpy(new_name, raw, (m + 1) * sizeof(WCHAR));
++            n2 = m;
++        }
++    }
+     /*
+      * NtSetInformationFile, as SetFileInformationByHandle refuses a new name
+      * relative to a folder's handle.
+      */
+     info_size = offsetof(FsRenameInfoEx, FileName) + n2 * sizeof(WCHAR);
++    /* A name of one character: Windows wants the structure's size at least. */
++    info_size = MAX(info_size, sizeof(*info));
+     info = g_malloc0(info_size + sizeof(WCHAR));
+     info->Flags = FS_FILE_RENAME_POSIX_SEMANTICS |
+                   FS_FILE_RENAME_IGNORE_READONLY |
+@@ -2190,6 +2714,8 @@ static int fs_op_link(FsCall *c)
+         goto out;
+     }
+     info_size = offsetof(FsFileLinkInformation, FileName) + n * sizeof(WCHAR);
++    /* A name of one character: Windows wants the structure's size at least. */
++    info_size = MAX(info_size, sizeof(*info));
+     info = g_malloc0(info_size + sizeof(WCHAR));
+     info->ReplaceIfExists = FALSE;
+     info->RootDirectory = dir;
+@@ -2213,13 +2739,100 @@ out:
+     return ret;
+ }
+ 
+-/* Makes @target a link of Windows', or of WSL's where Windows allows none. */
+-static int fs_make_link(FsCall *c, HANDLE dir, const WCHAR *name, int n,
+-                        const char *target, size_t target_len, HANDLE *out)
++/*
++ * How many folders the folder @parent, of the final path @dir_path, lies
++ * below the shared folder, or below its project folder: as many ".." the
++ * target of a link in it may rise.  0 where that is not known.
++ */
++static size_t fs_link_depth(FsLocalHost *h, const FsNode *parent,
++                            const WCHAR *dir_path)
++{
++    size_t depth = 0, root_len, i;
++    WCHAR *root;
++    DWORD len;
++
++    if (parent->path) {
++        /* By path: the parts of the path from the shared folder */
++        const WCHAR *sep = wcschr(parent->path, L'\\');
++        size_t first = sep ? (size_t)(sep - parent->path) :
++                             wcslen(parent->path);
++        for (i = 0; parent->path[i]; i++) {
++            if (i == 0 || parent->path[i] == L'\\') {
++                depth++;
++            }
++        }
++        if (h->projects && depth &&
++            fs_is_junction(h->root, parent->path, first)) {
++            /* The first part is the project folder, which lies elsewhere. */
++            depth--;
++        }
++        return depth;
++    }
++    /* By ID: the folder's final path, below the shared folder's */
++    root = g_new(WCHAR, FS_PATH_MAX);
++    len = GetFinalPathNameByHandleW(h->root, root, FS_PATH_MAX,
++                                    FILE_NAME_NORMALIZED);
++    if (len && len < FS_PATH_MAX) {
++        root_len = root[len - 1] == L'\\' ? len - 1 : len; /* a drive's root */
++        if (!_wcsnicmp(dir_path, root, root_len) &&
++            (dir_path[root_len] == L'\\' || !dir_path[root_len])) {
++            for (i = root_len; dir_path[i]; i++) {
++                if (dir_path[i] == L'\\' && dir_path[i + 1]) {
++                    depth++;
++                }
++            }
++        }
++    }
++    g_free(root);
++    return depth;
++}
++
++/*
++ * Whether Windows may keep the guest's link target @target of @n characters
++ * as a link of its own: a relative path that is no drive's, stream's or
++ * device's path to Windows, and that stays in the shared folder, as its ".."
++ * rise no more than the @depth folders the link's folder lies below it.
++ */
++static bool fs_link_target_inside(const WCHAR *target, int n, size_t depth)
++{
++    int i, start = 0;
++
++    if (target[0] == L'/') {
++        return false;
++    }
++    for (i = 0; i <= n; i++) {
++        if (i < n && (target[i] == L':' || target[i] == L'\\')) {
++            return false;
++        }
++        if (i == n || target[i] == L'/') {
++            int len = i - start;
++            if (len == 2 && target[start] == L'.' &&
++                target[start + 1] == L'.') {
++                if (!depth) {
++                    return false;
++                }
++                depth--;
++            } else if (len && !(len == 1 && target[start] == L'.')) {
++                depth++;
++            }
++            start = i + 1;
++        }
++    }
++    return true;
++}
++
++/*
++ * Makes @target a link of Windows', or of WSL's where Windows allows none or
++ * would follow the target out of the shared folder.  @parent is the folder
++ * open as @dir.
++ */
++static int fs_make_link(FsCall *c, const FsNode *parent, HANDLE dir,
++                        const WCHAR *name, int n, const char *target,
++                        size_t target_len, HANDLE *out)
+ {
+     WCHAR dir_path[FS_PATH_MAX], *full, *wtarget;
+     DWORD dir_len;
+-    int wn, i;
++    int wn, i, j, k;
+     NTSTATUS st;
+     FsReparseData *rd;
+     DWORD got;
+@@ -2236,9 +2849,12 @@ static int fs_make_link(FsCall *c, HANDLE dir, const WCHAR *name, int n,
+     wtarget[wn] = 0;
+     dir_len = GetFinalPathNameByHandleW(dir, dir_path, FS_PATH_MAX,
+                                         FILE_NAME_NORMALIZED);
+-    if (dir_len && dir_len + n + 2 < FS_PATH_MAX && target[0] != '/') {
+-        /* A relative target: a link Windows' programs follow too, where
+-         * Windows lets this user make one (Developer Mode, or an admin). */
++    if (dir_len && dir_len + n + 2 < FS_PATH_MAX &&
++        fs_link_target_inside(wtarget, wn,
++                              fs_link_depth(c->h, parent, dir_path))) {
++        /* A relative target inside the folder: a link Windows' programs
++         * follow too, where Windows lets this user make one (Developer
++         * Mode, or an admin). */
+         WCHAR *wslash = g_new(WCHAR, wn + 1);
+         DWORD attrs;
+         WCHAR *resolved;
+@@ -2247,8 +2863,30 @@ static int fs_make_link(FsCall *c, HANDLE dir, const WCHAR *name, int n,
+         }
+         full = g_new(WCHAR, dir_len + n + 2);
+         swprintf(full, dir_len + n + 2, L"%ls\\%ls", dir_path, name);
++        /*
++         * What the target names, to see whether it is a folder: Windows wants
++         * to be told of a link to one.  Its "." and ".." are taken out here,
++         * as Windows reads them as names in a path of this kind.
++         */
+         resolved = g_new(WCHAR, dir_len + wn + 2);
+-        swprintf(resolved, dir_len + wn + 2, L"%ls\\%ls", dir_path, wslash);
++        memcpy(resolved, dir_path, dir_len * sizeof(WCHAR));
++        k = dir_len;
++        for (i = 0; i < wn; i = j + 1) {
++            for (j = i; j < wn && wslash[j] != L'\\'; j++) {
++                /* to the part's end */
++            }
++            if (j - i == 2 && wslash[i] == L'.' && wslash[i + 1] == L'.') {
++                while (k && resolved[k - 1] != L'\\') {
++                    k--;
++                }
++                k -= !!k;
++            } else if (j > i && !(j - i == 1 && wslash[i] == L'.')) {
++                resolved[k++] = L'\\';
++                memcpy(resolved + k, wslash + i, (j - i) * sizeof(WCHAR));
++                k += j - i;
++            }
++        }
++        resolved[k] = 0;
+         attrs = GetFileAttributesW(resolved);
+         g_free(resolved);
+         if (CreateSymbolicLinkW(full, wslash,
+@@ -2331,7 +2969,7 @@ static int fs_op_symlink(FsCall *c)
+     if (ret < 0) {
+         return ret;
+     }
+-    ret = fs_make_link(c, dir, wname, n, target, used2 - 1, &child);
++    ret = fs_make_link(c, &parent, dir, wname, n, target, used2 - 1, &child);
+     if (ret == 0) {
+         ret = fs_reply_entry(c, &parent, wname, child, NULL);
+     }
+@@ -2448,7 +3086,9 @@ static int fs_op_create(FsCall *c)
+     if (ret < 0) {
+         goto out;
+     }
+-    fs_reply_open(c, fs_handle_add(c->h, child, false, true, true, nodeid, 0));
++    /* The handle reads; it writes where the flags asked for it. */
++    fs_reply_open(c, fs_handle_add(c->h, child, false, writable, true, nodeid,
++                                   0));
+     child = INVALID_HANDLE_VALUE;
+ out:
+     if (child != INVALID_HANDLE_VALUE) {
+@@ -2906,10 +3546,14 @@ static int fs_xattr_open(FsCall *c, const char *name, size_t len,
+     if (ret < 0) {
+         return ret;
+     }
+-    /* A folder's named stream is a data stream too, but not its own file. */
++    /*
++     * A folder's named stream is a data stream too, but not its own file.
++     * A link's stream is the link's: the open must not follow it.
++     */
+     st = fs_nt_open(*file, sname, n, access, FILE_ATTRIBUTE_NORMAL,
+-                    disposition, is_dir ? 0 : FS_FILE_NON_DIRECTORY_FILE, 0,
+-                    stream, NULL);
++                    disposition, FS_FILE_OPEN_REPARSE_POINT |
++                    (is_dir ? 0 : FS_FILE_NON_DIRECTORY_FILE),
++                    FS_OBJ_DONT_REPARSE, stream, NULL);
+     if (!NT_SUCCESS(st)) {
+         ret = fs_nt_error(st);
+         CloseHandle(*file);
+@@ -3027,11 +3671,14 @@ static int fs_op_setxattr(FsCall *c)
+             ret = -FE_INVAL;
+             goto out;
+         }
+-        /* AfpInfo: "AFP\0", version 1.0, backup time unset, Finder info */
++        /*
++         * AfpInfo: "AFP\0", version 0x00010000, backup time 0x80000000
++         * (unset), both little-endian, then the Finder info
++         */
+         memset(afp, 0, sizeof(afp));
+         memcpy(afp, "AFP\0", 4);
+-        afp[5] = 1;
+-        afp[12] = 0x80;
++        afp[6] = 1;
++        afp[15] = 0x80;
+         memcpy(afp + 16, value, FS_FINDERINFO_SIZE);
+         value = afp;
+     }
+@@ -3094,14 +3741,14 @@ static int fs_op_listxattr(FsCall *c)
+                            !wcsncmp(base, FS_STREAM_RESOURCE, bn)) {
+                     g_string_append_len(names, FS_XATTR_RESOURCE,
+                                         sizeof(FS_XATTR_RESOURCE));
+-                } else if (!(bn == 14 && !wcsncmp(base, L"Zone.Identifier",
+-                                                  14))) {
++                } else if (!(bn == 15 && !wcsncmp(base, L"Zone.Identifier",
++                                                  15))) {
+                     WCHAR plain[FS_NAME_MAX + 1];
+                     size_t i;
+                     int m;
+                     for (i = 0; i < bn && i < FS_NAME_MAX; i++) {
+                         WCHAR ch = base[i];
+-                        plain[i] = ch >= 0xF000 && ch < 0xF080 ? ch - 0xF000 :
++                        plain[i] = ch > 0xF000 && ch < 0xF080 ? ch - 0xF000 :
+                                    ch;
+                     }
+                     m = WideCharToMultiByte(CP_UTF8, 0, plain, i, utf8,
+@@ -3178,7 +3825,12 @@ static int fs_op_fallocate(FsCall *c)
+         if (!GetFileInformationByHandleEx(handle->h, FileStandardInfo,
+                                           &standard, sizeof(standard))) {
+             ret = fs_last_error();
+-        } else if ((uint64_t)standard.AllocationSize.QuadPart < end) {
++        } else if ((uint64_t)standard.EndOfFile.QuadPart < end &&
++                   (uint64_t)standard.AllocationSize.QuadPart < end) {
++            /*
++             * Only above the file's end: a compressed or sparse file's
++             * allocation lies below it, and one set there cuts the file.
++             */
+             FILE_ALLOCATION_INFO alloc;
+             alloc.AllocationSize.QuadPart = end;
+             if (!SetFileInformationByHandle(handle->h, FileAllocationInfo,
+@@ -3358,6 +4010,19 @@ static void fs_trace_detail(const struct fuse_in_header *hdr,
+                      in->valid, in->size, in->mode);
+         }
+         break;
++    case FUSE_LOOKUP:
++        /* No names in a log: their length, and the two that are no names */
++        snprintf(out, cap, " a name of %zu bytes%s", len ? len - 1 : 0,
++                 len == 2 && arg[0] == '.' ? ", ." :
++                 len == 3 && arg[0] == '.' && arg[1] == '.' ? ", .." : "");
++        break;
++    case FUSE_GETATTR:
++        if (len >= sizeof(struct fuse_getattr_in)) {
++            const struct fuse_getattr_in *in = (const void *)arg;
++            snprintf(out, cap, " flags 0x%x fh %" PRIu64, in->getattr_flags,
++                     in->fh);
++        }
++        break;
+     case FUSE_OPEN:
+     case FUSE_OPENDIR:
+         if (len >= sizeof(struct fuse_open_in)) {
+@@ -3391,7 +4056,19 @@ static void fs_process(FsRequest *req)
+     int ret;
+ 
+     req->reply_len = 0;
+-    if (in_size < sizeof(hdr) || in_size > FS_MAX_REQUEST) {
++    if (in_size < sizeof(hdr)) {
++        return;
++    }
++    if (in_size > FS_MAX_REQUEST) {
++        /* Too large to read: an error under its ID, or the guest waits. */
++        iov_to_buf(elem->out_sg, elem->out_num, 0, &hdr, sizeof(hdr));
++        if (room >= sizeof(out)) {
++            out.len = sizeof(out);
++            out.error = -fs_errno_linux[FE_2BIG];
++            out.unique = hdr.unique;
++            iov_from_buf(elem->in_sg, elem->in_num, 0, &out, sizeof(out));
++            req->reply_len = sizeof(out);
++        }
+         return;
+     }
+     request = g_malloc(in_size);
+diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
+index cfeb2a8..20a1b8e 100644
+--- a/hw/vmapple/vmapple.c
++++ b/hw/vmapple/vmapple.c
+@@ -650,8 +650,13 @@ static void mach_vmapple_init(MachineState *machine)
+          */
+         if (tcg_enabled()) {
+             vmapple_set_m1_features(ARM_CPU(cpu));
+-            object_property_set_bool(cpu, "sve", false, &error_fatal);
+-            object_property_set_bool(cpu, "pmu", false, &error_fatal);
++            /* A model other than the machine's own may have neither. */
++            if (object_property_find(cpu, "sve")) {
++                object_property_set_bool(cpu, "sve", false, &error_fatal);
++            }
++            if (object_property_find(cpu, "pmu")) {
++                object_property_set_bool(cpu, "pmu", false, &error_fatal);
++            }
+         }
+ 
+         /*
+@@ -875,9 +880,10 @@ static void vmapple_machine_class_init(ObjectClass *oc, const void *data)
+     /*
+      * macOS's pages are 16 KiB. TCG's TLB holds pages of this size: smaller
+      * ones would need four entries each, and flushing one would flush the
+-     * whole TLB, as for any page larger than its own. The 4 KiB pages of
+-     * Rosetta's processes still work, at the cost of a page table walk for
+-     * each access.
++     * whole TLB, as for any page larger than its own. An address space of
++     * 4 KiB pages, as Rosetta's processes have, takes a page table walk for
++     * each access, and each of its pages its own place in the 16 KiB of
++     * memory around it (tlb_set_page_full()).
+      */
+     mc->minimum_page_bits = 14;
+     mc->possible_cpu_arch_ids = vmapple_possible_cpu_arch_ids;
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index cdb464c..d860508 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -414,6 +414,12 @@ typedef struct CPUTLBCommon {
+     struct CPUTLBAsids *asids;
+     MMUIdxMap asid_mode;
+     MMUIdxMap nonglobal;
++    /*
++     * The vCPU had a page of one address space alone in the upper half of
++     * the addresses: code there is another's with another address space, and
++     * the jump cache forgets that half too as the address space changes.
++     */
++    bool nonglobal_high;
+     uint32_t asid;
+     bool asid_known;
+     uint32_t asid_clock;
+diff --git a/os-win32.c b/os-win32.c
+index ffd59d5..507371f 100644
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -77,10 +77,19 @@ static void os_raise_priority(void)
+ /* Have the calling thread run on @core alone, if no other thread has it. */
+ static bool os_take_core(const SYSTEM_CPU_SET_INFORMATION *core)
+ {
+-    /* The thread that has the core's mutex has it until it ends. */
+-    g_autofree char *name = g_strdup_printf("Local\\qemu-core-%lu",
++    /*
++     * The thread that has the core's mutex has it until it ends.  The name is
++     * one for all Windows sessions: a VM that a service started and one on the
++     * desktop must not take the same core.
++     */
++    g_autofree char *name = g_strdup_printf("Global\\qemu-core-%lu",
+                                             (long)core->CpuSet.Id);
+     HANDLE mutex = CreateMutexA(NULL, FALSE, name);
++    /*
++     * No handle: the mutex is another account's and can't be opened
++     * (ERROR_ACCESS_DENIED), or there is none to be had.  The core counts as
++     * taken either way.
++     */
+     DWORD got = mutex ? WaitForSingleObject(mutex, 0) : WAIT_FAILED;
+ 
+     if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) {
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 6e83e71..8af267c 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -2567,6 +2567,22 @@ static void gen_pauth_data_layout(TCGv_i64 ptr, TCGv_i64 field, TCGv_i64 code)
+     }
+ }
+ 
++/*
++ * Set @ext to all ones or all zeroes as the bit of @ptr that a pointer to
++ * data is extended from as it is signed: the top one of its @field, which is
++ * bit 55 where the top byte is ignored and bit 63 where it is not.
++ */
++static void gen_pauth_data_ext(TCGv_i64 ext, TCGv_i64 ptr, TCGv_i64 field)
++{
++    TCGv_i64 in = tcg_temp_ebb_new_i64();
++    TCGv_i64 below = tcg_temp_ebb_new_i64();
++
++    /* The field's bits have its top one where they are above its half. */
++    tcg_gen_and_i64(in, ptr, field);
++    tcg_gen_shri_i64(below, field, 1);
++    tcg_gen_negsetcond_i64(TCG_COND_GTU, ext, in, below);
++}
++
+ /* Sign @ptr, in place. */
+ static void gen_pauth_sign(DisasContext *s, TCGv_i64 ptr, TCGv_i64 modifier,
+                            bool data, bool key_b)
+@@ -2595,7 +2611,7 @@ static void gen_pauth_sign(DisasContext *s, TCGv_i64 ptr, TCGv_i64 modifier,
+         TCGv_i64 code = tcg_temp_ebb_new_i64();
+ 
+         gen_pauth_data_layout(ptr, t, code);
+-        tcg_gen_sextract_i64(orig, ptr, 55, 1);
++        gen_pauth_data_ext(orig, ptr, t);
+         tcg_gen_xor_i64(orig, orig, ptr);
+         tcg_gen_and_i64(orig, orig, t);
+         tcg_gen_xor_i64(orig, orig, ptr);
+@@ -3706,6 +3722,7 @@ typedef enum {
+     EL1_WRITE_OTHER,    /* its flags may change, or anything else */
+     EL1_WRITE_PLAIN,    /* nothing: what it changes is looked at when used */
+     EL1_WRITE_KICKS,    /* it ends: if there is more to do, the next TB leaves */
++    EL1_WRITE_FLUSHES,  /* the same, and the next TB is found by its PC anew */
+ } EL1Write;
+ 
+ static EL1Write el1_write(DisasContext *s, const ARMCPRegInfo *ri)
+@@ -3715,7 +3732,11 @@ static EL1Write el1_write(DisasContext *s, const ARMCPRegInfo *ri)
+         return EL1_WRITE_OTHER;
+     }
+     if (ri->opc0 == 1) {
+-        return ri->crn == 8 ? EL1_WRITE_KICKS : EL1_WRITE_OTHER;
++        /*
++         * TLBI: the code that follows may be in another page of memory by
++         * now, which a jump from this TB to the one it knows would miss.
++         */
++        return ri->crn == 8 ? EL1_WRITE_FLUSHES : EL1_WRITE_OTHER;
+     }
+     if (ri->opc0 == 3 && ri->opc1 == 0) {
+         switch (ri->crn) {
+@@ -4187,6 +4208,9 @@ static void handle_sys(DisasContext *s, bool isread,
+         case EL1_WRITE_KICKS:
+             s->base.is_jmp = DISAS_TOO_MANY;
+             return;
++        case EL1_WRITE_FLUSHES:
++            s->base.is_jmp = DISAS_UPDATE_NOCHAIN;
++            return;
+         case EL1_WRITE_OTHER:
+             break;
+         }
+diff --git a/tcg/region.c b/tcg/region.c
+index a018623..9bc54f2 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -542,6 +542,14 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+      * Try to have more regions than threads, with each region being >= 2 MB.
+      * If we can't, then just allocate one region per vCPU thread.
+      */
++    if (tb_size > 2 * GiB) {
++        /*
++         * Regions of one size, of which 2 GiB is a boundary: the one below
++         * it ends at region.hole, and the one above it has the prologue.
++         * Any other size could have a region begin in the hole.
++         */
++        return tb_size / TCG_REGION_SIZE;
++    }
+     n_regions = tb_size / (2 * MiB);
+     if (n_regions <= max_threads) {
+         return max_threads;

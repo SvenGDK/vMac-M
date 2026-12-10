@@ -11,16 +11,17 @@ vMac-M's build of Ambrosia 0.1.3: 0.1.3+vmac-m.1.
 - The image is built for speed and without strict alignment; the MMU comes on before anything
   else runs, and until then the page tables are written one entry at a time.
 - A configuration patch looks for its first byte before it compares the rest.
+- The LZFSE decoder forms no address from the distance of a command without a match.
 
 CHANGELOG.md has the details.
 
 Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 1a4962b..6924f4c 100644
+index 1a4962b..c73210f 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -5,6 +5,46 @@ Every release of Ambrosia, newest first. The format follows
+@@ -5,6 +5,50 @@ Every release of Ambrosia, newest first. The format follows
  follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each
  release's image is published with the release.
  
@@ -63,6 +64,10 @@ index 1a4962b..6924f4c 100644
 +  MMU off, requires.
 +- A configuration patch looks for its first byte before it compares the
 +  rest.
++- The LZFSE decoder forms no address from the distance of a command that has
++  no match. Such a command may carry any distance, and the decoder computed
++  a pointer that far before the output for it: nothing was read through it,
++  but the rules of the language forbid the pointer itself.
 +
  ## 0.1.3 - Restore boot and multiple displays
  
@@ -310,10 +315,10 @@ index 1c462b9..415d95b 100644
  pub mod pac;
 diff --git a/crates/ambrosia/src/lzfse.rs b/crates/ambrosia/src/lzfse.rs
 new file mode 100644
-index 0000000..00fd9c6
+index 0000000..aa40a23
 --- /dev/null
 +++ b/crates/ambrosia/src/lzfse.rs
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,587 @@
 +//! A decoder of LZFSE, which the kernel collection's IM4P payload is packed
 +//! with, that writes straight into the buffer the collection runs from.
 +//!
@@ -554,11 +559,15 @@ index 0000000..00fd9c6
 +            unsafe {
 +                copy8(dst.as_mut_ptr().add(pos), literals.as_ptr().add(lit), l);
 +                let to = dst.as_mut_ptr().add(pos + l);
-+                if d >= 8 || d >= m {
-+                    copy8(to, to.sub(d), m);
-+                } else {
-+                    for i in 0..m {
-+                        *to.add(i) = *to.add(i).sub(d);
++                // A command without a match may carry any distance, and no
++                // address is formed from it.
++                if m > 0 {
++                    if d >= 8 || d >= m {
++                        copy8(to, to.sub(d), m);
++                    } else {
++                        for i in 0..m {
++                            *to.add(i) = *to.add(i).sub(d);
++                        }
 +                    }
 +                }
 +            }

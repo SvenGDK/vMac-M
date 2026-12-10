@@ -106,7 +106,7 @@ namespace VMacM
                     {
                         msg = Json.Parse(line);
                     }
-                    catch (ArgumentException)
+                    catch (Exception e) when (e is ArgumentException || e is InvalidOperationException)
                     {
                         continue;
                     }
@@ -237,6 +237,14 @@ namespace VMacM
                 reader = new StreamReader(stream, new UTF8Encoding(false));
                 Sync(syncTimeoutMs);
             }
+            catch (SocketException e)
+            {
+                Release();
+                // QEMU takes one program at a time here, and learns that one has gone only once
+                // macOS's agent reads: until then the next waits in a queue of one, and Windows
+                // refuses the one after it with an error about buffer space.
+                throw new VMacException("macOS does not answer vMac-M: it has not started yet, or it hangs.", e);
+            }
             catch
             {
                 Release();
@@ -295,8 +303,17 @@ namespace VMacM
                         line = line.Trim('ÿ', ' ', '\t');
                         if (line.Length == 0)
                             continue;
-                        var r = Json.Parse(line);
-                        if (r.Get("return") is object v && Convert.ToInt64(v) == id)
+                        Dictionary<string, object> r;
+                        try
+                        {
+                            r = Json.Parse(line);
+                        }
+                        catch (Exception e) when (e is ArgumentException || e is InvalidOperationException)
+                        {
+                            // The rest of an answer that a program before this one did not wait for.
+                            continue;
+                        }
+                        if (IsNumber(r.Get("return"), id))
                             return;
                     }
                 }
@@ -304,6 +321,22 @@ namespace VMacM
                 {
                     // no answer yet: ask again
                 }
+            }
+        }
+
+        /// <summary>
+        /// Whether an answer is the number asked back. Any other answer is one to what a program
+        /// before this one asked and did not wait for: a number of its own, a list, a set of values.
+        /// </summary>
+        static bool IsNumber(object answer, long number)
+        {
+            switch (answer)
+            {
+                case int i: return i == number;
+                case long l: return l == number;
+                case decimal m: return m == number;
+                case double d: return d == number;
+                default: return false;
             }
         }
 
@@ -338,7 +371,15 @@ namespace VMacM
                 line = line.Trim('ÿ', ' ', '\t');
                 if (line.Length == 0)
                     continue;
-                var r = Json.Parse(line);
+                Dictionary<string, object> r;
+                try
+                {
+                    r = Json.Parse(line);
+                }
+                catch (Exception e) when (e is ArgumentException || e is InvalidOperationException)
+                {
+                    throw new VMacException($"macOS answered {command} with something vMac-M cannot read.", e);
+                }
                 if (r.Obj("error") is Dictionary<string, object> err)
                     throw new VMacException($"macOS refused {command}: {err.Str("desc")}");
                 return r.Get("return");
