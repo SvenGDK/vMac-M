@@ -14,7 +14,7 @@ using System.Windows.Forms;
 namespace VMacM.App
 {
     /// <summary>A VM's or template's settings.</summary>
-    sealed class VmSettingsForm : AppForm
+    sealed partial class VmSettingsForm : AppForm
     {
         readonly AppHost host;
         readonly Vm vm;
@@ -39,6 +39,9 @@ namespace VMacM.App
         // The rates the list offers, in hertz: 0 is the PC's screen's. A rate set by vmacmctl joins them.
         readonly List<int> refreshRates = new List<int> { 60, 120, 0 };
         readonly NumericUpDown ssh = new NumericUpDown { Width = 100, Minimum = 0, Maximum = 65535 };
+        readonly ComboBox gpu = new ComboBox { Width = 320, DropDownStyle = ComboBoxStyle.DropDownList };
+        // The graphics adapters of this PC, as the list offers them after "Automatic".
+        List<HostGpu> gpus = new List<HostGpu>();
 
         // Sharing
         readonly CheckBox clipboard = new CheckBox { Text = "Copy and paste between Windows and macOS", AutoSize = true };
@@ -70,6 +73,7 @@ namespace VMacM.App
             tabs.TabPages.Add(Page("General", General()));
             tabs.TabPages.Add(Page("Hardware", Hardware()));
             tabs.TabPages.Add(Page("Sharing", Sharing()));
+            tabs.TabPages.Add(Page("Coherence", Coherence()));
             tabs.TabPages.Add(Page("Devices", Devices()));
             tabs.TabPages.Add(Page("Backup and rollback", Backup()));
             tabs.TabPages.Add(Page("Advanced", Advanced()));
@@ -165,6 +169,8 @@ namespace VMacM.App
             Row(g, "Displays", displays, "Each display has a window of its own; Coherence shows the first.");
             Row(g, "Window size", resolution, "WIDTHxHEIGHT in points, such as 1920x1080; macOS follows the window's size.");
             Row(g, "Pictures a second", refresh, "macOS draws one for each while anything on its screen moves. More than 60 take its emulated processor longer than there is time: windows then follow the mouse later.");
+            Row(g, "Graphics adapter", gpu, "The adapter of this PC that draws macOS's screen and decodes and encodes its video. Automatic takes the only " +
+                                            "one, or a graphics card before the processor's own.");
             Row(g, "SSH from Windows", ssh, "localhost:NUMBER on Windows leads to macOS's SSH (Remote Login in macOS); 0 for none.");
             g.Controls.Add(new Label());
             g.Controls.Add(Note("Changes to the hardware take effect at the VM's next start."));
@@ -322,12 +328,28 @@ namespace VMacM.App
                 refresh.Items.Add(hz == 0 ? "As many as the PC's screen shows" : hz == VmSettings.DefaultDisplayRefresh ? $"{hz} (recommended)" : hz.ToString(CultureInfo.InvariantCulture));
             refresh.SelectedIndex = refreshRates.IndexOf(s.DisplayRefresh);
             ssh.Value = vm.SshPort ?? 0;
+            gpu.Items.Clear();
+            gpu.Items.Add("Automatic");
+            try
+            {
+                gpus = HostGpus.All();
+            }
+            catch (VMacException e)
+            {
+                Log.Warn("graphics adapters: " + e.Message);
+                gpus = new List<HostGpu>();
+            }
+            foreach (HostGpu a in gpus)
+                gpu.Items.Add(a.Name);
+            HostGpu chosen = HostGpus.Of(vm, gpus);
+            gpu.SelectedIndex = chosen == null ? 0 : gpus.IndexOf(chosen) + 1;
             bool template = vm.IsTemplate;
-            foreach (Control c in new Control[] { cpus, memory, displays, resolution, refresh, ssh })
+            foreach (Control c in new Control[] { cpus, memory, displays, resolution, refresh, ssh, gpu })
                 c.Enabled = !template;
 
             clipboard.Checked = s.ShareClipboard;
             docker.Checked = s.ShareDocker;
+            LoadCoherence(s);
             foreach (SharedFolder f in s.SharedFolders)
                 shares.Items.Add(new ListViewItem(new[] { f.Name, f.Path, f.ReadOnly ? "read only" : "read and write" }));
 
@@ -424,6 +446,10 @@ namespace VMacM.App
                     reims.AddRange(new[] { "--resolution", resolution.Text.Trim() });
                 if (port != (vm.SshPort ?? 0))
                     reims.AddRange(new[] { "--ssh-port", port.ToString(CultureInfo.InvariantCulture) });
+                HostGpu now = HostGpus.Of(vm, gpus), wanted = gpu.SelectedIndex > 0 && gpu.SelectedIndex <= gpus.Count ? gpus[gpu.SelectedIndex - 1] : null;
+                // An adapter the VM is set to that this PC lacks now stays the VM's until another is chosen.
+                if (wanted != now && !(wanted == null && now == null && HostGpus.Chosen(vm) != null && gpu.SelectedIndex != 0))
+                    reims.AddRange(new[] { "--gpu", wanted == null ? "auto" : wanted.Number.ToString(CultureInfo.InvariantCulture) });
                 if (reims.Count > 0)
                     VmControl.Set(vm, reims.ToArray());
             }
@@ -440,6 +466,7 @@ namespace VMacM.App
             s.StartupDelay = (int)delay.Value;
             s.ShareClipboard = clipboard.Checked;
             s.ShareDocker = docker.Checked;
+            SaveCoherence(s);
             s.SharedFolders = folders;
             s.SmartCardReaders = readers.CheckedItems.Cast<string>().Select(r => r == "Every reader (*)" ? "*" : r).ToList();
             s.SmartCardExclusive = exclusive.Checked;

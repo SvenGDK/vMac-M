@@ -1,0 +1,1147 @@
+{
+  "name": "vmac-m",
+  "displayName": "vMac-M",
+  "description": "Swift and Objective-C apps for macOS and iOS on Windows: Xcode in a vMac-M VM builds, runs, tests and debugs them.",
+  "version": "1.0.0",
+  "publisher": "svengdk",
+  "license": "GPL-2.0-or-later",
+  "icon": "images/vmac-m.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "swift",
+    "objective-c",
+    "xcode",
+    "macos",
+    "ios",
+    "vmac-m"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "vMac-M builds and runs the projects of a workspace, so it works in trusted workspaces only."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "vMac-M copies a project's folder of this PC to macOS, so it needs a folder on a drive."
+    }
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:*.xcodeproj/project.pbxproj",
+    "workspaceContains:*/*.xcodeproj/project.pbxproj",
+    "workspaceContains:*/*/*.xcodeproj/project.pbxproj",
+    "workspaceContains:*/*/*/*.xcodeproj/project.pbxproj",
+    "workspaceContains:*.xcworkspace/contents.xcworkspacedata",
+    "workspaceContains:*/*.xcworkspace/contents.xcworkspacedata",
+    "workspaceContains:*/*/*.xcworkspace/contents.xcworkspacedata",
+    "workspaceContains:*/*/*/*.xcworkspace/contents.xcworkspacedata",
+    "workspaceContains:Package.swift",
+    "workspaceContains:*/Package.swift",
+    "workspaceContains:*/*/Package.swift",
+    "workspaceContains:*/*/*/Package.swift",
+    "workspaceContains:*.macproj",
+    "workspaceContains:*/*.macproj",
+    "workspaceContains:*/*/*.macproj",
+    "workspaceContains:*/*/*/*.macproj",
+    "onDebugResolve:vmac-m",
+    "onDebugDynamicConfigurations:vmac-m",
+    "onTaskType:vmac-m"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "vmac-m.build",
+        "title": "Build",
+        "category": "vMac-M",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "vmac-m.clean",
+        "title": "Clean",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.test",
+        "title": "Test",
+        "category": "vMac-M",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "vmac-m.run",
+        "title": "Run Without Debugging",
+        "category": "vMac-M",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vmac-m.debug",
+        "title": "Start Debugging",
+        "category": "vMac-M",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "vmac-m.archive",
+        "title": "Archive...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.openInXcode",
+        "title": "Open in Xcode",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.sync",
+        "title": "Copy to macOS Now",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.selectProject",
+        "title": "Select Project...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.useProject",
+        "title": "Make Active Project",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.selectScheme",
+        "title": "Select Scheme...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.selectDestination",
+        "title": "Select Destination...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.selectConfiguration",
+        "title": "Select Configuration...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.selectVm",
+        "title": "Select VM...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.newProject",
+        "title": "New Project...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.showMac",
+        "title": "Show macOS",
+        "category": "vMac-M",
+        "icon": "$(device-desktop)"
+      },
+      {
+        "command": "vmac-m.openControlCenter",
+        "title": "Open Control Center",
+        "category": "vMac-M",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vmac-m.newVm",
+        "title": "New VM...",
+        "category": "vMac-M",
+        "icon": "$(add)"
+      },
+      {
+        "command": "vmac-m.restartLanguageServer",
+        "title": "Restart Language Server",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.showDeviceLog",
+        "title": "Show Device Log",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.showGuide",
+        "title": "Show Guide",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.boot",
+        "title": "Simulator: Boot",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.shutdown",
+        "title": "Simulator: Shut Down",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.erase",
+        "title": "Simulator: Erase...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.screenshot",
+        "title": "Simulator: Screenshot",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.record",
+        "title": "Simulator: Record Video...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.openUrl",
+        "title": "Simulator: Open URL...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.simulator.push",
+        "title": "Simulator: Send Push Notification...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vms.refresh",
+        "title": "Refresh Virtual Macs",
+        "category": "vMac-M",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vmac-m.vm.start",
+        "title": "Start VM",
+        "category": "vMac-M",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vmac-m.vm.startWindow",
+        "title": "Start VM in a Window",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.startCoherence",
+        "title": "Start VM in Coherence",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.startHeadless",
+        "title": "Start VM with No Window",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.showWindow",
+        "title": "Show VM in Its Window",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.coherence",
+        "title": "Show VM in Coherence",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.pause",
+        "title": "Pause VM",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.resume",
+        "title": "Resume VM",
+        "category": "vMac-M",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "vmac-m.vm.restart",
+        "title": "Restart VM",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.shutDown",
+        "title": "Shut Down VM",
+        "category": "vMac-M",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "vmac-m.vm.turnOff",
+        "title": "Turn Off VM...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.reset",
+        "title": "Reset VM...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.snapshot",
+        "title": "Take a Snapshot...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.snapshotSwitch",
+        "title": "Go Back to a Snapshot...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.snapshotDelete",
+        "title": "Delete a Snapshot...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.settings",
+        "title": "VM Settings...",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.installTools",
+        "title": "Install vMac-M's Tools Again",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.vm.backup",
+        "title": "Back Up VM Now",
+        "category": "vMac-M"
+      },
+      {
+        "command": "vmac-m.destinations.refresh",
+        "title": "Refresh Destinations",
+        "category": "vMac-M",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vmac-m.destination.use",
+        "title": "Use as Destination",
+        "category": "vMac-M"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "vmac-m.projectMenu",
+        "label": "vMac-M"
+      },
+      {
+        "id": "vmac-m.vm.startMenu",
+        "label": "Start"
+      },
+      {
+        "id": "vmac-m.vm.snapshotMenu",
+        "label": "Snapshots"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "vmac-m.destination.use",
+          "when": "false"
+        },
+        {
+          "command": "vmac-m.useProject",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "vmac-m.vms.refresh",
+          "when": "view == vmac-m.vms",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vmac-m.newVm",
+          "when": "view == vmac-m.vms",
+          "group": "navigation@2"
+        },
+        {
+          "command": "vmac-m.openControlCenter",
+          "when": "view == vmac-m.vms",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vmac-m.destinations.refresh",
+          "when": "view == vmac-m.destinations",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vmac-m.showMac",
+          "when": "view == vmac-m.destinations",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "vmac-m.vm.start",
+          "when": "view == vmac-m.vms && viewItem == vm.stopped",
+          "group": "inline@1"
+        },
+        {
+          "command": "vmac-m.vm.resume",
+          "when": "view == vmac-m.vms && viewItem == vm.paused",
+          "group": "inline@1"
+        },
+        {
+          "command": "vmac-m.vm.shutDown",
+          "when": "view == vmac-m.vms && viewItem =~ /^vm\\.(running|paused)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "vmac-m.vm.start",
+          "when": "view == vmac-m.vms && viewItem == vm.stopped",
+          "group": "1_start@1"
+        },
+        {
+          "submenu": "vmac-m.vm.startMenu",
+          "when": "view == vmac-m.vms && viewItem == vm.stopped",
+          "group": "1_start@2"
+        },
+        {
+          "command": "vmac-m.vm.resume",
+          "when": "view == vmac-m.vms && viewItem == vm.paused",
+          "group": "1_start@3"
+        },
+        {
+          "command": "vmac-m.vm.pause",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "1_start@4"
+        },
+        {
+          "command": "vmac-m.vm.showWindow",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "2_show@1"
+        },
+        {
+          "command": "vmac-m.vm.coherence",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "2_show@2"
+        },
+        {
+          "command": "vmac-m.vm.shutDown",
+          "when": "view == vmac-m.vms && viewItem =~ /^vm\\.(running|paused)$/",
+          "group": "3_power@1"
+        },
+        {
+          "command": "vmac-m.vm.restart",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "3_power@2"
+        },
+        {
+          "command": "vmac-m.vm.turnOff",
+          "when": "view == vmac-m.vms && viewItem =~ /^vm\\.(running|paused)$/",
+          "group": "3_power@3"
+        },
+        {
+          "command": "vmac-m.vm.reset",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "3_power@4"
+        },
+        {
+          "submenu": "vmac-m.vm.snapshotMenu",
+          "when": "view == vmac-m.vms && viewItem == vm.stopped",
+          "group": "4_keep@1"
+        },
+        {
+          "command": "vmac-m.vm.backup",
+          "when": "view == vmac-m.vms && viewItem == vm.stopped",
+          "group": "4_keep@2"
+        },
+        {
+          "command": "vmac-m.vm.installTools",
+          "when": "view == vmac-m.vms && viewItem == vm.running",
+          "group": "4_keep@3"
+        },
+        {
+          "command": "vmac-m.vm.settings",
+          "when": "view == vmac-m.vms && viewItem =~ /^vm\\./",
+          "group": "9_settings@1"
+        },
+        {
+          "command": "vmac-m.destination.use",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\./",
+          "group": "1_use@1"
+        },
+        {
+          "command": "vmac-m.showDeviceLog",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.(mac|device|simulator)/",
+          "group": "1_use@2"
+        },
+        {
+          "command": "vmac-m.simulator.boot",
+          "when": "view == vmac-m.destinations && viewItem == destination.simulator.off",
+          "group": "2_simulator@1"
+        },
+        {
+          "command": "vmac-m.simulator.shutdown",
+          "when": "view == vmac-m.destinations && viewItem == destination.simulator.booted",
+          "group": "2_simulator@2"
+        },
+        {
+          "command": "vmac-m.simulator.erase",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.simulator/",
+          "group": "2_simulator@3"
+        },
+        {
+          "command": "vmac-m.simulator.screenshot",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.simulator/",
+          "group": "3_simulator@1"
+        },
+        {
+          "command": "vmac-m.simulator.record",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.simulator/",
+          "group": "3_simulator@2"
+        },
+        {
+          "command": "vmac-m.simulator.openUrl",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.simulator/",
+          "group": "3_simulator@3"
+        },
+        {
+          "command": "vmac-m.simulator.push",
+          "when": "view == vmac-m.destinations && viewItem =~ /^destination\\.simulator/",
+          "group": "3_simulator@4"
+        }
+      ],
+      "vmac-m.vm.startMenu": [
+        {
+          "command": "vmac-m.vm.startWindow",
+          "group": "1_view@1"
+        },
+        {
+          "command": "vmac-m.vm.startCoherence",
+          "group": "1_view@2"
+        },
+        {
+          "command": "vmac-m.vm.startHeadless",
+          "group": "1_view@3"
+        }
+      ],
+      "vmac-m.vm.snapshotMenu": [
+        {
+          "command": "vmac-m.vm.snapshot",
+          "group": "1_take@1"
+        },
+        {
+          "command": "vmac-m.vm.snapshotSwitch",
+          "group": "2_use@1"
+        },
+        {
+          "command": "vmac-m.vm.snapshotDelete",
+          "group": "2_use@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "submenu": "vmac-m.projectMenu",
+          "when": "vmac-m.hasProjects && resourceExtname =~ /^\\.(xcodeproj|xcworkspace|macproj)$/ || vmac-m.hasProjects && resourceFilename == Package.swift",
+          "group": "7_vmac-m@1"
+        }
+      ],
+      "vmac-m.projectMenu": [
+        {
+          "command": "vmac-m.useProject",
+          "group": "1_project@1"
+        },
+        {
+          "command": "vmac-m.build",
+          "group": "2_build@1"
+        },
+        {
+          "command": "vmac-m.clean",
+          "group": "2_build@2"
+        },
+        {
+          "command": "vmac-m.archive",
+          "group": "2_build@3"
+        },
+        {
+          "command": "vmac-m.run",
+          "group": "3_run@1"
+        },
+        {
+          "command": "vmac-m.debug",
+          "group": "3_run@2"
+        },
+        {
+          "command": "vmac-m.test",
+          "group": "3_run@3"
+        },
+        {
+          "command": "vmac-m.openInXcode",
+          "group": "4_mac@1"
+        },
+        {
+          "command": "vmac-m.sync",
+          "group": "4_mac@2"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "vmac-m.run",
+          "when": "vmac-m.hasProjects && resourceLangId =~ /^(swift|objective-c|objective-cpp)$/",
+          "group": "vmac-m@1"
+        },
+        {
+          "command": "vmac-m.debug",
+          "when": "vmac-m.hasProjects && resourceLangId =~ /^(swift|objective-c|objective-cpp)$/",
+          "group": "vmac-m@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "vmac-m.build",
+        "key": "ctrl+shift+b",
+        "when": "vmac-m.buildKey"
+      },
+      {
+        "command": "vmac-m.debug",
+        "key": "f5",
+        "when": "vmac-m.debugKeys && !inDebugMode && focusedView != vmac-m.vms && focusedView != vmac-m.destinations"
+      },
+      {
+        "command": "vmac-m.run",
+        "key": "ctrl+f5",
+        "when": "vmac-m.debugKeys && !inDebugMode"
+      },
+      {
+        "command": "vmac-m.vms.refresh",
+        "key": "f5",
+        "when": "focusedView == vmac-m.vms"
+      },
+      {
+        "command": "vmac-m.destinations.refresh",
+        "key": "f5",
+        "when": "focusedView == vmac-m.destinations"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vmac-m",
+          "title": "vMac-M",
+          "icon": "resources/vmac-m.svg"
+        }
+      ]
+    },
+    "views": {
+      "vmac-m": [
+        {
+          "id": "vmac-m.vms",
+          "name": "Virtual Macs",
+          "contextualTitle": "vMac-M"
+        },
+        {
+          "id": "vmac-m.destinations",
+          "name": "Destinations",
+          "contextualTitle": "vMac-M"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "vmac-m.vms",
+        "contents": "vMac-M's vmacmctl.exe was not found. Turn on vMac-M's developer tools: Settings > Developer tools in the Control Center, or run vmacmsrvctl set --developer-tools on. Then choose Refresh in this view's title.\n[Show Guide](command:vmac-m.showGuide)",
+        "when": "vmac-m.tool == missing"
+      },
+      {
+        "view": "vmac-m.vms",
+        "contents": "vMac-M runs on Windows, and so does this extension.",
+        "when": "vmac-m.tool == unsupported"
+      },
+      {
+        "view": "vmac-m.vms",
+        "contents": "There is no VM yet.\n[New VM](command:vmac-m.newVm)\n[Open Control Center](command:vmac-m.openControlCenter)",
+        "when": "vmac-m.tool == found && vmac-m.vmList == none"
+      },
+      {
+        "view": "vmac-m.destinations",
+        "contents": "vMac-M's vmacmctl.exe was not found. Turn on vMac-M's developer tools: Settings > Developer tools in the Control Center, or run vmacmsrvctl set --developer-tools on. Then choose Refresh in this view's title.\n[Show Guide](command:vmac-m.showGuide)",
+        "when": "vmac-m.tool == missing"
+      },
+      {
+        "view": "vmac-m.destinations",
+        "contents": "vMac-M runs on Windows, and so does this extension.",
+        "when": "vmac-m.tool == unsupported"
+      },
+      {
+        "view": "vmac-m.destinations",
+        "contents": "vMac-M's developer tools are off. Turn them on: Settings > Developer tools in the Control Center, or run vmacmsrvctl set --developer-tools on. Then choose Refresh in this view's title.\n[Show Guide](command:vmac-m.showGuide)",
+        "when": "vmac-m.tool == found && vmac-m.destinationList == developerToolsOff"
+      }
+    ],
+    "configuration": {
+      "title": "vMac-M",
+      "properties": {
+        "vmac-m.vmacmctlPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Another vMac-M's `vmacmctl.exe`, instead of the one vMac-M registered as its developer tools came on. Empty: the registered one, else the one on the PATH."
+        },
+        "vmac-m.defaultVm": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "markdownDescription": "The VM of workspaces where you chose none, by the name `vmacmctl list -a` shows. Empty: `vmacmctl` chooses, which is the only VM, the only running one, or the one named `macos`."
+        },
+        "vmac-m.startVmWithWindow": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "markdownDescription": "A build, a test run or a debug session starts a VM that is off with its window instead of without one (`--window`)."
+        },
+        "vmac-m.languageServer.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "Code completion, hover, Go to Definition, references, rename and errors as you type, from Xcode's language server in the VM."
+        },
+        "vmac-m.languageServer.log": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "markdownDescription": "Writes every message of the language server to `vmac-lsp.log` in the extension's log folder. The **vMac-M Language Server** output says where it is."
+        },
+        "vmac-m.debugAdapter.log": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "markdownDescription": "Writes every message of the debugger to `vmac-dap.log` in the extension's log folder. The **vMac-M** output says where it is. With this off, the environment variable `VMACM_DAP_LOG` can name a log file instead."
+        },
+        "vmac-m.build.verbose": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "markdownDescription": "Builds, test runs and archives show every line Xcode's tools print (`--verbose`) instead of one line for each step."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "vmac-m",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "build",
+              "clean",
+              "test",
+              "run",
+              "archive"
+            ],
+            "description": "What Xcode does with the project."
+          },
+          "project": {
+            "type": "string",
+            "description": "The Xcode project, the workspace or Package.swift, relative to the workspace folder. Without it: the active project."
+          },
+          "scheme": {
+            "type": "string",
+            "description": "The scheme, or a package's product. Without it: the active scheme, else the first one."
+          },
+          "configuration": {
+            "type": "string",
+            "description": "Debug or Release. Without it: the active configuration; an archive takes Release."
+          },
+          "destination": {
+            "type": "string",
+            "description": "mac, simulator:NAME-OR-ID, device:ID or generic:PLATFORM. Without it: the active destination."
+          },
+          "vm": {
+            "type": "string",
+            "description": "The VM. Without it: the selected VM, else the one vmacmctl chooses."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "debugging",
+              "release-testing",
+              "app-store-connect",
+              "enterprise",
+              "developer-id",
+              "mac-application"
+            ],
+            "description": "For archive: how Xcode exports the archive. Without it: debugging."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For run: the program's arguments."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "vmac-m",
+        "label": "vMac-M: Xcode's errors and warnings",
+        "owner": "vmac-m",
+        "source": "Xcode",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^\\s*((?:[A-Za-z]:[\\\\/]|\\\\\\\\)[^:]*?)\\((\\d+(?:,\\d+)?)\\): (error|warning) : (.*)$",
+          "file": 1,
+          "location": 2,
+          "severity": 3,
+          "message": 4
+        }
+      },
+      {
+        "name": "vmac-m-file",
+        "label": "vMac-M: Xcode's errors and warnings about a whole file",
+        "owner": "vmac-m",
+        "source": "Xcode",
+        "fileLocation": "absolute",
+        "pattern": {
+          "kind": "file",
+          "regexp": "^\\s*((?:[A-Za-z]:[\\\\/]|\\\\\\\\)[^:]*[^:)]): (error|warning) : (.*)$",
+          "file": 1,
+          "severity": 2,
+          "message": 3
+        }
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "swift"
+      },
+      {
+        "language": "objective-c"
+      },
+      {
+        "language": "objective-cpp"
+      },
+      {
+        "language": "c"
+      },
+      {
+        "language": "cpp"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "vmac-m",
+        "label": "vMac-M (Xcode in macOS)",
+        "languages": [
+          "swift",
+          "objective-c",
+          "objective-cpp"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "The Xcode project, the workspace or Package.swift, or the folder that holds one. Without it: the active project."
+              },
+              "scheme": {
+                "type": "string",
+                "description": "The scheme, or a package's product. Without it: the active scheme, else the first one."
+              },
+              "configuration": {
+                "type": "string",
+                "description": "Debug or Release. Without it: the active configuration.",
+                "default": "Debug"
+              },
+              "destination": {
+                "type": "string",
+                "description": "Where the program runs: mac, simulator:NAME-OR-ID or device:ID. Without it: the active destination.",
+                "default": "mac"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The program's arguments.",
+                "default": []
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables for the program.",
+                "default": {}
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The folder of Windows a Mac program runs in. Without it: the project's folder."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stops at the program's start.",
+                "default": false
+              },
+              "noBuild": {
+                "type": "boolean",
+                "description": "Starts what the last build made, without building first.",
+                "default": false
+              },
+              "vm": {
+                "type": "string",
+                "description": "The VM. Without it: the selected VM, else the one vmacmctl chooses."
+              },
+              "xcode": {
+                "type": "string",
+                "description": "The Xcode in macOS, by its path or version. Without it: the newest one."
+              },
+              "syncRoot": {
+                "type": "string",
+                "description": "The folder whose copy macOS builds from, where the project uses files next to its own folder."
+              },
+              "syncExclude": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Files the copy leaves out: name/ for folders, * and **."
+              },
+              "initCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run before the program is made ready."
+              },
+              "preRunCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run before the program starts."
+              },
+              "postRunCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run after the program started."
+              },
+              "stopCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run each time the program stops."
+              },
+              "exitCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run as the program ends."
+              },
+              "terminateCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run as the debug session ends."
+              },
+              "sourceMap": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": "Pairs of folders of macOS: where the program was built, and where its sources are now."
+              },
+              "debuggerRoot": {
+                "type": "string",
+                "description": "The folder of macOS LLDB works in."
+              },
+              "timeout": {
+                "type": "number",
+                "description": "How many seconds LLDB waits for the program to start."
+              }
+            }
+          },
+          "attach": {
+            "properties": {
+              "pid": {
+                "type": "number",
+                "description": "The process ID, in macOS or in the simulated device."
+              },
+              "processName": {
+                "type": "string",
+                "description": "The program's name, where no process ID is given."
+              },
+              "waitFor": {
+                "type": "boolean",
+                "description": "With processName: waits for the program to start.",
+                "default": false
+              },
+              "destination": {
+                "type": "string",
+                "description": "Where the program runs: mac or simulator:NAME-OR-ID. Without it: the active destination.",
+                "default": "mac"
+              },
+              "vm": {
+                "type": "string",
+                "description": "The VM. Without it: the selected VM, else the one vmacmctl chooses."
+              },
+              "xcode": {
+                "type": "string",
+                "description": "The Xcode in macOS, by its path or version. Without it: the newest one."
+              },
+              "initCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run before it attaches."
+              },
+              "preRunCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run before it attaches to the program."
+              },
+              "postRunCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run after it attached."
+              },
+              "stopCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run each time the program stops."
+              },
+              "exitCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run as the program ends."
+              },
+              "terminateCommands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "LLDB commands to run as the debug session ends."
+              },
+              "sourceMap": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": "Pairs of folders of macOS: where the program was built, and where its sources are now."
+              },
+              "debuggerRoot": {
+                "type": "string",
+                "description": "The folder of macOS LLDB works in."
+              },
+              "timeout": {
+                "type": "number",
+                "description": "How many seconds LLDB waits for the program."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "vmac-m",
+            "request": "launch",
+            "name": "Debug in macOS"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "vMac-M: Launch the active project",
+            "description": "Builds the active project and starts it under Xcode's debugger, for the active scheme and destination.",
+            "body": {
+              "type": "vmac-m",
+              "request": "launch",
+              "name": "${1:Debug in macOS}"
+            }
+          },
+          {
+            "label": "vMac-M: Launch a project",
+            "description": "Builds one project and starts it under Xcode's debugger on this Mac.",
+            "body": {
+              "type": "vmac-m",
+              "request": "launch",
+              "name": "${1:Debug MyApp}",
+              "project": "^\"\\${workspaceFolder}/${2:MyApp.xcodeproj}\"",
+              "scheme": "${3:MyApp}",
+              "configuration": "Debug",
+              "destination": "mac",
+              "args": [],
+              "env": {},
+              "stopOnEntry": false
+            }
+          },
+          {
+            "label": "vMac-M: Launch in a simulated device",
+            "description": "Builds an iOS app, installs it in a simulated device and starts it under Xcode's debugger.",
+            "body": {
+              "type": "vmac-m",
+              "request": "launch",
+              "name": "${1:Debug in iPhone 17}",
+              "project": "^\"\\${workspaceFolder}/${2:MyApp.xcodeproj}\"",
+              "scheme": "${3:MyApp}",
+              "destination": "simulator:${4:iPhone 17}"
+            }
+          },
+          {
+            "label": "vMac-M: Attach to a program",
+            "description": "Attaches Xcode's debugger to a program that runs in macOS or in a simulated device.",
+            "body": {
+              "type": "vmac-m",
+              "request": "attach",
+              "name": "${1:Attach in macOS}",
+              "processName": "${2:MyApp}",
+              "waitFor": false,
+              "destination": "mac"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit -p .",
+    "bundle": "node esbuild.mjs",
+    "compile": "tsc -p .",
+    "test:unit": "mocha --timeout 30000 \"out/test/unit/**/*.test.js\"",
+    "test:integration": "node out/test/integration/runTest.js",
+    "test": "npm run compile && npm run bundle && npm run test:unit && npm run test:integration",
+    "vscode:prepublish": "npm run bundle",
+    "package": "vsce package --no-dependencies --allow-missing-repository -o out/vmac-m-vscode.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "mocha": "12.0.3",
+    "typescript": "7.0.2"
+  }
+}

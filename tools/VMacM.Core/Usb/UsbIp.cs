@@ -142,7 +142,7 @@ namespace VMacM.Usb
                 if (GetU16(reply, 2) != 0x0003)
                     throw new VMacException("usbipd-win answered the import with an unknown reply.");
                 if (status != 0)
-                    throw new VMacException(ImportError(status, busId, attachedElsewhere));
+                    throw ImportFailure(status, busId, attachedElsewhere);
                 byte[] d = ReadExactly(s, 312);
                 var device = new UsbIpDevice
                 {
@@ -180,22 +180,25 @@ namespace VMacM.Usb
             }
         }
 
-        static string ImportError(uint status, string busId, bool attachedElsewhere)
+        /// <summary>Why usbipd-win did not give a device to this client, by the status of its answer (usbipd-win's ConnectedClient).</summary>
+        static VMacException ImportFailure(uint status, string busId, bool attachedElsewhere)
         {
             switch (status)
             {
                 case 2:
-                    // usbipd-win answers busy for a device another client has, and for one a program of Windows keeps open.
-                    return attachedElsewhere
+                    // Busy: another client has the device, or Windows refused its restart while a program keeps it open.
+                    return new VMacException(attachedElsewhere
                         ? $"Another computer or VM has the USB device {busId} already."
-                        : $"Windows keeps the USB device {busId} busy: close the programs that use it, then connect it again.";
+                        : $"Windows keeps the USB device {busId} busy: close the programs that use it, then connect it again.");
                 case 4:
-                    return $"There is no shared USB device {busId}: it was unplugged, or it is no longer shared.";
-                case 1:
+                    return new VMacException($"There is no shared USB device {busId}: it was unplugged, or it is no longer shared.");
                 case 3:
-                    return $"Windows still uses the USB device {busId}: close the programs that use it, then connect it again.";
+                    // Windows started the device anew, and it came back with a driver of Windows, not usbipd-win's.
+                    return new UsbHeldException($"Windows' driver of the USB device {busId} does not let go of it.");
+                case 1:
+                    return new VMacException($"Windows still uses the USB device {busId}: close the programs that use it, then connect it again.");
                 default:
-                    return $"usbipd-win could not take the USB device {busId} from Windows (status {status}).";
+                    return new VMacException($"usbipd-win could not take the USB device {busId} from Windows (status {status}).");
             }
         }
 

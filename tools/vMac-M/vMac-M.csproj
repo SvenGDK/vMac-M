@@ -13,5 +13,7 @@
     <Reference Include="System.Drawing" />
     <EmbeddedResource Include="vmac-m.ico" LogicalName="vmac-m.ico" />
     <None Remove="make-icon.ps1;vmac-m.png" />
+    <!-- The icon as a picture, beside the app: Windows shows it with vMac-M's notifications (Setup.cs). -->
+    <Content Include="vmac-m.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

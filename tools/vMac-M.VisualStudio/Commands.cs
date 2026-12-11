@@ -37,6 +37,11 @@ namespace VMacM.VisualStudio
             ProjectButton(mcs, CommandIds.SyncToMac, SyncToMac, false);
             ProjectButton(mcs, CommandIds.ContextOpenInXcode, OpenInXcode, true);
             ProjectButton(mcs, CommandIds.ContextSyncToMac, SyncToMac, true);
+            ProjectButton(mcs, CommandIds.Archive, Archive, false);
+            ProjectButton(mcs, CommandIds.ContextArchive, Archive, true);
+            ProjectButton(mcs, CommandIds.DeviceLog, DeviceLog, false);
+            ProjectButton(mcs, CommandIds.SimulatorScreenshot, SimulatorScreenshot, false);
+            ProjectButton(mcs, CommandIds.SimulatorOpenUrl, SimulatorOpenUrl, false);
             DestinationBox.Register(mcs);
             // The destination box's list, ready before its first opening
             Microsoft.VisualStudio.Shell.Interop.IVsHierarchy h = MacProjects.ForDestination();
@@ -112,6 +117,160 @@ namespace VMacM.VisualStudio
                 args.AddRange(new[] { "--vm", p.Vm });
             args.AddRange(p.SyncOptions());
             Job.Run($"Copying {p.Name} to macOS", args);
+        }
+
+        /// <summary>The ways Xcode exports an archive, as vmacmctl xcode-archive names them.</summary>
+        static readonly string[][] ArchiveMethods =
+        {
+            new[] { "Debugging: for your own devices", "debugging" },
+            new[] { "Release testing: for the devices of your testers", "release-testing" },
+            new[] { "App Store Connect: TestFlight and the App Store", "app-store-connect" },
+            new[] { "Enterprise: for the devices of your organization", "enterprise" },
+            new[] { "Developer ID: a Mac app outside the App Store, notarized by Apple", "developer-id" },
+            new[] { "Mac application: the app as it is", "mac-application" },
+        };
+
+        /// <summary>Archives the project in Xcode and brings what Xcode exports to build\archive beside the project file.</summary>
+        static void Archive(MacProjectInfo p)
+        {
+            string method = Dialogs.Choose("Archive " + p.Name, "How Xcode exports the archive:", ArchiveMethods);
+            if (method == null)
+                return;
+            string folder = System.IO.Path.Combine(p.Folder, "build", "archive");
+            var args = new List<string> { "xcode-archive", p.MacProject };
+            if (!string.IsNullOrWhiteSpace(p.Scheme))
+                args.AddRange(new[] { "--scheme", p.Scheme });
+            args.AddRange(p.VmOptions());
+            args.AddRange(p.SyncOptions());
+            args.AddRange(new[] { "--method", method, "--out", folder, "--msbuild" });
+            VMacMPackage.Instance.ShowOutput();
+            Job.Run($"Archiving {p.Name}", args, r =>
+            {
+                if (r.Ok && System.IO.Directory.Exists(folder))
+                    System.Diagnostics.Process.Start("explorer.exe", "\"" + folder + "\"")?.Dispose();
+            });
+        }
+
+        /// <summary>The simulated device the project runs in, by its name or ID; null, with a word to the person, where its destination is none.</summary>
+        static string SimulatorOf(MacProjectInfo p)
+        {
+            const string prefix = "simulator:";
+            string d = (p.Destination ?? "").Trim();
+            if (d.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && d.Length > prefix.Length)
+                return d.Substring(prefix.Length);
+            VMacMPackage.Tell($"{p.Name} runs on {(OnMac(d) ? "this Mac" : d)}. Choose a simulated device as the Mac destination in vMac-M's toolbar first.");
+            return null;
+        }
+
+        /// <summary>Whether a destination is the Mac itself: "mac", or none named.</summary>
+        static bool OnMac(string destination) => destination.Length == 0 || destination.Equals("mac", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Shows the log of the Mac, or of the simulated device the project runs in, in the Output window until the person stops it.</summary>
+        static void DeviceLog(MacProjectInfo p)
+        {
+            string d = (p.Destination ?? "").Trim();
+            if (d.StartsWith("device:", StringComparison.OrdinalIgnoreCase) || d.StartsWith("generic:", StringComparison.OrdinalIgnoreCase))
+            {
+                VMacMPackage.Tell("vMac-M shows the log of this Mac and of simulated devices. Xcode's Devices window shows the log of a connected device.");
+                return;
+            }
+            var args = new List<string> { "xcode-log" };
+            if (!OnMac(d))
+                args.AddRange(new[] { "--destination", d });
+            args.AddRange(p.VmOptions());
+            const string simulator = "simulator:";
+            string where = OnMac(d) ? "this Mac" : d.StartsWith(simulator, StringComparison.OrdinalIgnoreCase) ? d.Substring(simulator.Length) : d;
+            VMacMPackage.Instance.ShowOutput();
+            VMacMPackage.Instance.Say($"The log of {where} follows until you stop it: the task status center, at the left end of the status bar, has its Cancel.");
+            Job.Run($"The log of {where}", args);
+        }
+
+        static void SimulatorScreenshot(MacProjectInfo p)
+        {
+            string device = SimulatorOf(p);
+            if (device == null)
+                return;
+            string file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "vMac-M",
+                $"{p.Name} {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png");
+            var args = new List<string> { "xcode-simulator", "screenshot", device, "--out", file };
+            if (!string.IsNullOrWhiteSpace(p.Vm))
+                args.AddRange(new[] { "--vm", p.Vm });
+            Job.Run($"A picture of {device}'s screen", args, r =>
+            {
+                if (r.Ok && System.IO.File.Exists(file))
+                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + file + "\"")?.Dispose();
+            });
+        }
+
+        static void SimulatorOpenUrl(MacProjectInfo p)
+        {
+            string device = SimulatorOf(p);
+            if (device == null)
+                return;
+            string url = Dialogs.Ask("Open a link in " + device, "A web address, or a link of the app such as myapp://item/1:", "https://");
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            var args = new List<string> { "xcode-simulator", "open-url", device, url.Trim() };
+            if (!string.IsNullOrWhiteSpace(p.Vm))
+                args.AddRange(new[] { "--vm", p.Vm });
+            Job.Run($"Opening {url.Trim()} in {device}", args);
+        }
+    }
+
+    /// <summary>Two small questions to the person, in windows of Visual Studio's own look: one of a list, and a line of text.</summary>
+    static class Dialogs
+    {
+        static System.Windows.Window Frame(string title, string prompt, System.Windows.FrameworkElement input, out System.Windows.Controls.Button ok)
+        {
+            var panel = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(14) };
+            panel.Children.Add(new System.Windows.Controls.TextBlock { Text = prompt, Margin = new System.Windows.Thickness(0, 0, 0, 8), TextWrapping = System.Windows.TextWrapping.Wrap });
+            panel.Children.Add(input);
+            var buttons = new System.Windows.Controls.StackPanel
+            {
+                Orientation = System.Windows.Controls.Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                Margin = new System.Windows.Thickness(0, 14, 0, 0),
+            };
+            ok = new System.Windows.Controls.Button { Content = "OK", IsDefault = true, MinWidth = 86, MinHeight = 24, Margin = new System.Windows.Thickness(0, 0, 8, 0) };
+            var cancel = new System.Windows.Controls.Button { Content = "Cancel", IsCancel = true, MinWidth = 86, MinHeight = 24 };
+            buttons.Children.Add(ok);
+            buttons.Children.Add(cancel);
+            panel.Children.Add(buttons);
+            var window = new Microsoft.VisualStudio.PlatformUI.DialogWindow
+            {
+                Title = title, Content = panel, Width = 480, SizeToContent = System.Windows.SizeToContent.Height,
+                ResizeMode = System.Windows.ResizeMode.NoResize, WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner,
+                ShowInTaskbar = false, HasMaximizeButton = false, HasMinimizeButton = false,
+            };
+            var w = window;
+            ok.Click += (s, e) => w.DialogResult = true;
+            return window;
+        }
+
+        /// <summary>One of a list: each entry is what the person reads and the value it stands for. Null where the person gave up.</summary>
+        public static string Choose(string title, string prompt, string[][] choices)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var list = new System.Windows.Controls.ListBox { MinHeight = 120 };
+            foreach (string[] c in choices)
+                list.Items.Add(c[0]);
+            list.SelectedIndex = 0;
+            var window = (Microsoft.VisualStudio.PlatformUI.DialogWindow)Frame(title, prompt, list, out var ok);
+            list.MouseDoubleClick += (s, e) => window.DialogResult = true;
+            return window.ShowModal() == true && list.SelectedIndex >= 0 ? choices[list.SelectedIndex][1] : null;
+        }
+
+        /// <summary>A line of text. Null where the person gave up.</summary>
+        public static string Ask(string title, string prompt, string value)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var box = new System.Windows.Controls.TextBox { Text = value ?? "" };
+            var window = (Microsoft.VisualStudio.PlatformUI.DialogWindow)Frame(title, prompt, box, out var ok);
+            window.Loaded += (s, e) =>
+            {
+                box.Focus();
+                box.CaretIndex = box.Text.Length;
+            };
+            return window.ShowModal() == true ? box.Text : null;
         }
     }
 

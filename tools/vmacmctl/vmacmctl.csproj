@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\VMacM.Core\VMacM.Core.csproj" />
+    <Reference Include="System.Drawing" />
   </ItemGroup>
 </Project>

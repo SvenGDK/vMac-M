@@ -153,6 +153,12 @@ namespace VMacM.App
         public static extern bool GetCursorPos(out POINT point);
 
         [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+        [DllImport("user32.dll")]
         public static extern bool FlashWindowEx(ref FLASHWINFO info);
 
         [StructLayout(LayoutKind.Sequential)]

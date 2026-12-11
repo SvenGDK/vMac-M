@@ -1,0 +1,78 @@
+#!/bin/sh
+# vMac-M by SvenGDK
+# Copyright (C) 2026 SvenGDK
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Opens files of this Mac in a program of Windows: the one Windows has for the file's type, or,
+# with --choose, one the person picks in Windows. vMac-M's agent takes the request from the
+# cache folder and answers it there (agent.m, "open in Windows").
+
+usage() {
+  echo "vmac-open [--choose] FILE..."
+  echo "Opens files of this Mac in Windows, with the program Windows has for their type."
+  echo "  --choose   Windows asks which program opens them"
+  echo "A file in a folder Windows shares opens where it is. Any other opens as a copy, and what"
+  echo "the program of Windows saves comes back to the file. The app \"Open in Windows\" does the"
+  echo "same for files dropped on it, and for Open With in Finder."
+}
+
+verb=open
+case "$1" in
+  --choose) verb=choose; shift ;;
+  -h|--help) usage; exit 0 ;;
+  --) shift ;;
+  -?*) echo "vmac-open: there is no option $1." >&2; usage >&2; exit 2 ;;
+esac
+if [ $# -eq 0 ]; then
+  usage >&2
+  exit 2
+fi
+
+newline='
+'
+for f in "$@"; do
+  case "$f" in
+    *"$newline"*) echo "vmac-open: a name with a line break in it can't be named here: rename the file first." >&2; exit 2 ;;
+  esac
+  if [ ! -e "$f" ]; then
+    echo "vmac-open: there is no file $f." >&2
+    exit 1
+  fi
+done
+
+dir="$HOME/Library/Caches/vMac-M/Open"
+mkdir -p "$dir" || exit 1
+id=$(/usr/bin/uuidgen) || exit 1
+tmp="$dir/$id.tmp"
+trap 'rm -f "$tmp" "$dir/$id.open" "$dir/$id.done"' EXIT
+{
+  echo "$verb"
+  for f in "$@"; do
+    case "$f" in
+      /*) printf '%s\n' "$f" ;;
+      *) printf '%s\n' "$PWD/$f" ;;
+    esac
+  done
+} > "$tmp" || exit 1
+mv -f "$tmp" "$dir/$id.open" || exit 1
+
+# The agent takes the request within a moment; a large file's copy for Windows takes its time after that.
+n=0
+while [ ! -f "$dir/$id.done" ]; do
+  n=$((n + 1))
+  if [ -f "$dir/$id.open" ] && [ "$n" -gt 50 ]; then
+    echo "vmac-open: vMac-M's agent does not run in this session. It starts as you sign in; vMac-M on Windows puts it into macOS." >&2
+    exit 1
+  fi
+  if [ "$n" -gt 9000 ]; then
+    echo "vmac-open: vMac-M did not answer within 15 minutes." >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+answer=$(cat "$dir/$id.done")
+if [ "$answer" = ok ]; then
+  exit 0
+fi
+echo "vmac-open: $answer" >&2
+exit 1

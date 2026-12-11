@@ -83,8 +83,11 @@ namespace VMacM.App
     /// the screen it was on; each macOS window shows the part of it where that window is, as a
     /// live DWM thumbnail. Mouse and keyboard go to macOS through the VM's input monitor.
     /// </summary>
-    sealed class CoherenceController : IDisposable
+    sealed partial class CoherenceController : IDisposable
     {
+        /// <summary>A format of vMac-M's own in a drag of Windows: what it carries is a drag of macOS's, on its way through Windows (DragDrop.cs).</summary>
+        public const string OwnDrag = "vMac-M drag of macOS";
+
         static readonly uint CloakMessage = Win32.RegisterWindowMessage("vMac-M.Window");
 
         readonly AppHost host;
@@ -111,6 +114,8 @@ namespace VMacM.App
         readonly System.Windows.Forms.Timer settled = new System.Windows.Forms.Timer { Interval = 700 };
         public long FrontWindow { get; private set; }
         public int FrontPid { get; private set; }
+        /// <summary>The bundle ID of the app in front in macOS, which the keymap's rules for single apps go by; "" where it has none.</summary>
+        public string FrontBundle { get; private set; } = "";
 
         public bool Active { get; private set; }
         public IntPtr Cursor => cursor;
@@ -175,6 +180,7 @@ namespace VMacM.App
 
             qmp = new QmpClient(Vm.Socket("input"), 5000);
             input = new InputQueue(qmp, this);
+            ReloadKeymap();
             menuBar = new MenuBarStrip(this);
             Active = true;
             Session.Coherence = true;
@@ -191,6 +197,8 @@ namespace VMacM.App
         {
             if (!Active)
                 return;
+            // What was on its way between Windows and macOS by drag and drop stops here (DragDrop.cs).
+            EndDragDrop();
             Active = false;
             try
             {
@@ -225,6 +233,23 @@ namespace VMacM.App
             if (!resume)
                 ClearState(Vm);
             Log.Info(resume ? $"{Vm.Name}: Coherence off until the app starts again" : $"{Vm.Name}: Coherence off");
+        }
+
+        /// <summary>Takes the VM's keymap and a person's own rules anew: as Coherence begins, and as the settings change.</summary>
+        public void ReloadKeymap()
+        {
+            if (input == null)
+                return;
+            try
+            {
+                input.SetKeymap(Keymap.Rules(Vm.Settings.Keymap));
+            }
+            catch (VMacException e)
+            {
+                // A rule of the person's own that can't be read: vMac-M's rules alone, and why.
+                Log.Warn($"{Vm.Name}: the keymap: {e.Message}");
+                input.SetKeymap(string.Equals(Vm.Settings.Keymap, Keymap.Windows, StringComparison.OrdinalIgnoreCase) ? Keymap.BuiltIn() : new List<KeyRule>());
+            }
         }
 
         static string StateFile(Vm vm) => Path.Combine(vm.Dir, "coherence.json");
@@ -370,6 +395,12 @@ namespace VMacM.App
                     continue;
                 if (w.Y + w.H <= menuBarHeight + 1 && w.Layer >= 20)
                     continue; // the menu bar and its items: the strip shows them
+                // The picture of a drag: a clear window as large as the one the drag began in, at macOS's
+                // level for drags (500). macOS's windows show the picture as it passes over them. As a
+                // window of Windows it would cover Windows' windows with macOS's screen, and lie under
+                // the pointer where the drag leaves for Windows (DragDrop.cs).
+                if (w.Layer == 500)
+                    continue;
                 if (w.X >= screenW || w.Y >= screenH || w.X + w.W <= 0 || w.Y + w.H <= 0)
                     continue;
                 shown.Add(w);
@@ -378,6 +409,8 @@ namespace VMacM.App
                               shown.FirstOrDefault(w => w.Layer == 0 && !w.IsSystemUi);
             long previousFront = FrontWindow;
             FrontWindow = front?.Id ?? 0;
+            // The app in front by macOS's word, with the bundle ID of one of its windows.
+            FrontBundle = list.FirstOrDefault(w => w.Pid == FrontPid && !string.IsNullOrEmpty(w.Bundle))?.Bundle ?? front?.Bundle ?? "";
             input?.FrontChanged(FrontWindow);
 
             var keep = new HashSet<long>(shown.Select(w => w.Id));
@@ -409,9 +442,25 @@ namespace VMacM.App
                     f.SetIcon(icon, iconFiles.TryGetValue(w.Pid, out string file) ? file : null);
             }
             // macOS brought another window to the front: Windows does too, while vMac-M's are in front.
-            if (ours && FrontWindow != 0 && FrontWindow != previousFront && forms.TryGetValue(FrontWindow, out CoherenceWindow top) && !top.ContainsFocus)
+            bool asked = DateTime.UtcNow < bringUpUntil;
+            if ((ours || asked) && FrontWindow != 0 && FrontWindow != previousFront && forms.TryGetValue(FrontWindow, out CoherenceWindow top) && !top.ContainsFocus)
                 top.BringForward();
             UpdateMenuBar();
+        }
+
+        // Until when the window macOS brings to the front comes to the front in Windows too, whatever Windows has in front.
+        DateTime bringUpUntil;
+
+        /// <summary>
+        /// Brings the window macOS has in front to the front in Windows, and the one it brings in
+        /// front within the next seconds: a notification's click opens its app in macOS, whose
+        /// window may come a moment later.
+        /// </summary>
+        public void BringFrontUp()
+        {
+            bringUpUntil = DateTime.UtcNow.AddSeconds(4);
+            if (FrontWindow != 0 && forms.TryGetValue(FrontWindow, out CoherenceWindow top))
+                top.BringForward();
         }
 
         public bool OwnsForeground()
@@ -651,10 +700,10 @@ namespace VMacM.App
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = !bare;
-            TopMost = overlay;
             AutoScaleMode = AutoScaleMode.None;
             Text = TitleFor(mac);
             Icon = AppHost.AppIcon;
+            AllowDrop = true;
             moved.Tick += (s, e) =>
             {
                 moved.Stop();
@@ -665,6 +714,39 @@ namespace VMacM.App
 
         static string TitleFor(MacWindow m) =>
             string.IsNullOrEmpty(m.Title) || m.Title == m.App ? m.App : m.Title + " - " + m.App;
+
+        // Drag and drop (DragDrop.cs): what Windows drags over the window is dropped in macOS at the
+        // pointer; a drag of macOS's own that comes back from Windows goes on in macOS.
+        protected override void OnDragEnter(DragEventArgs e) => OnDragOver(e);
+
+        protected override void OnDragOver(DragEventArgs e)
+        {
+            var at = new Point(e.X, e.Y);
+            if (owner.DragCameBack(e.Data, at))
+            {
+                e.Effect = DragDropEffects.Copy;
+            }
+            else if (owner.Takes(e.Data))
+            {
+                owner.Hover(at);
+                e.Effect = DragDropEffects.Copy;
+            }
+            else
+            {
+                e.Effect = DragDropEffects.None;
+            }
+        }
+
+        protected override void OnDragLeave(EventArgs e) => owner.DragLeftAgain();
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            var at = new Point(e.X, e.Y);
+            if (e.Data.GetDataPresent(CoherenceController.OwnDrag))
+                owner.DropCameBack(at);
+            else if (owner.Takes(e.Data))
+                owner.DropFromWindows(e.Data, at, this);
+        }
 
         protected override bool ShowWithoutActivation => true;
 
@@ -681,6 +763,11 @@ namespace VMacM.App
                     cp.ExStyle |= 0x80 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
                 else
                     cp.ExStyle |= 0x40000; // WS_EX_APPWINDOW
+                // Above Windows' windows by its style, not by the form's TopMost: a form with TopMost takes the
+                // keyboard as it shows. A menu, or the picture of a drag, that did so took the foreground from
+                // the window under the pointer, and with it the mouse button macOS held: the drag ended there.
+                if (overlay)
+                    cp.ExStyle |= 0x8; // WS_EX_TOPMOST
                 return cp;
             }
         }
@@ -952,7 +1039,7 @@ namespace VMacM.App
             bool extended = ((l >> 24) & 1) != 0;
             if (scan == 0 || scan > 0x7F)
                 return false;
-            input.KeyEvent(scan | (extended ? 0x80 : 0), m.Msg == 0x100 || m.Msg == 0x104);
+            input.KeyEvent(scan | (extended ? 0x80 : 0), (int)(long)m.WParam & 0xFF, m.Msg == 0x100 || m.Msg == 0x104);
             return true;
         }
     }
@@ -980,7 +1067,6 @@ namespace VMacM.App
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
-            TopMost = true;
             BackColor = Color.Black;
             AutoScaleMode = AutoScaleMode.None;
             Text = "macOS menu bar";
@@ -995,8 +1081,10 @@ namespace VMacM.App
                 var cp = base.CreateParams;
                 cp.Style = unchecked((int)0x80000000);
                 // A tool window: no taskbar button. It takes the keyboard only where a click asks for it
-                // while nothing of macOS is in front (WM_MOUSEACTIVATE below).
-                cp.ExStyle |= 0x80;
+                // while nothing of macOS is in front (WM_MOUSEACTIVATE below). Topmost by its style, not by
+                // the form's TopMost, with which it took the foreground as it showed: from the macOS window
+                // a click had just brought to the front, whose click was lost.
+                cp.ExStyle |= 0x80 | 0x8;
                 return cp;
             }
         }
@@ -1179,8 +1267,14 @@ namespace VMacM.App
                     }
                     return false;
                 case WM_MOUSEMOVE:
-                    input.Move(Screen(form, m.LParam));
-                    return true;
+                    {
+                        Point at = Screen(form, m.LParam);
+                        input.Move(at);
+                        // With the left button down, a drag of macOS may leave for Windows here (DragDrop.cs).
+                        if (((long)m.WParam & 1) != 0)
+                            owner.PointerMoved(form, at);
+                        return true;
+                    }
                 case WM_LBUTTONDOWN:
                 case WM_LBUTTONDBLCLK:
                     Press(form, input, m.LParam, "left", true, raiseWindow);
@@ -1254,7 +1348,7 @@ namespace VMacM.App
         readonly object moveGate = new object();
         Point? pendingMove;
         int lastX = -1, lastY = -1;
-        readonly HashSet<int> keysDown = new HashSet<int>();
+        readonly KeyTranslator translator = new KeyTranslator();
         readonly HashSet<string> buttonsDown = new HashSet<string>();
         readonly ManualResetEventSlim frontChanged = new ManualResetEventSlim(false);
         long front;
@@ -1300,8 +1394,32 @@ namespace VMacM.App
             ["data"] = new Dictionary<string, object> { ["down"] = down, ["key"] = new Dictionary<string, object> { ["type"] = "number", ["data"] = qnum } },
         };
 
+        volatile bool held;
+
+        /// <summary>
+        /// Holds macOS's pointer where it is, or lets it follow Windows' again: while the agent
+        /// drops something at it, and while a drag of macOS is over Windows.
+        /// </summary>
+        public void Hold(bool on)
+        {
+            held = on;
+            if (on)
+            {
+                lock (moveGate)
+                    pendingMove = null;
+            }
+        }
+
+        /// <summary>Lets what was sent so far take effect in macOS before what comes next goes out.</summary>
+        public void Pause(int milliseconds)
+        {
+            Add(() => Thread.Sleep(milliseconds));
+        }
+
         public void Move(Point screen)
         {
+            if (held)
+                return;
             lock (moveGate)
             {
                 bool queued = pendingMove != null;
@@ -1376,7 +1494,28 @@ namespace VMacM.App
                     buttonsDown.Add(button);
                 else if (!buttonsDown.Remove(button))
                     return;
+                // The keymap's say on a click with Ctrl held: macOS's modifier keys before the button, and as held again after it.
+                if (button == "left")
+                    SendKeys(translator.Button(down, owner.FrontBundle));
                 Send(Btn(button, down));
+                if (button == "left" && !down)
+                    SendKeys(translator.AfterButton());
+            });
+        }
+
+        void SendKeys(List<KeyTranslator.Out> events)
+        {
+            foreach (KeyTranslator.Out e in events)
+                Send(Key(e.Qnum, e.Down));
+        }
+
+        /// <summary>The keymap's rules, from the next key on: every key macOS holds is let go first.</summary>
+        public void SetKeymap(List<KeyRule> rules)
+        {
+            Add(() =>
+            {
+                SendKeys(translator.ReleaseAll());
+                translator.SetRules(rules);
             });
         }
 
@@ -1404,19 +1543,14 @@ namespace VMacM.App
             });
         }
 
-        public void KeyEvent(int qnum, bool down)
+        /// <summary>
+        /// A key went down or up: QEMU's number of it and Windows' virtual key, by which the keymap
+        /// knows it. The keymap says what macOS gets: the key as it is, or macOS's shortcut for
+        /// Windows' (Keymap.cs).
+        /// </summary>
+        public void KeyEvent(int qnum, int vk, bool down)
         {
-            Add(() =>
-            {
-                if (down)
-                {
-                    if (!keysDown.Add(qnum))
-                        return; // Windows' repeat: macOS repeats a held key by itself
-                }
-                else if (!keysDown.Remove(qnum))
-                    return;
-                Send(Key(qnum, down));
-            });
+            Add(() => SendKeys(translator.Key(qnum, vk, down, owner.FrontBundle)));
         }
 
         /// <summary>Lets go of every key and button macOS holds down: the keyboard went to another window.</summary>
@@ -1424,9 +1558,7 @@ namespace VMacM.App
         {
             Add(() =>
             {
-                foreach (int k in keysDown.ToList())
-                    Send(Key(k, false));
-                keysDown.Clear();
+                SendKeys(translator.ReleaseAll());
                 foreach (string b in buttonsDown.ToList())
                     Send(Btn(b, false));
                 buttonsDown.Clear();
@@ -1488,10 +1620,15 @@ namespace VMacM.App
                 CoherenceController owner = ownerOf(Win32.GetForegroundWindow());
                 if (owner?.Input != null && !Passes(k))
                 {
+                    // AltGr is two keys to Windows: a left Ctrl that no finger presses, with a scan
+                    // code of its own, and the right Alt. macOS gets the right Alt, its Option key,
+                    // alone: with Control held too, Option types nothing.
+                    if (k.VkCode == 0xA2 && k.ScanCode == 0x21D)
+                        return (IntPtr)1;
                     int qnum = Qnum(k);
                     if (qnum > 0)
                     {
-                        owner.Input.KeyEvent(qnum, !up);
+                        owner.Input.KeyEvent(qnum, (int)k.VkCode, !up);
                         return (IntPtr)1;
                     }
                 }
@@ -1519,6 +1656,9 @@ namespace VMacM.App
                 case 0x13: return 0xC6; // Pause
                 case 0x90: return 0x45; // Num Lock
                 case 0x2C: return 0xB7; // Print Screen
+                // The Shift keys by their names: the hook marks the right one as an extended key, which it is not to macOS.
+                case 0xA0: return Keymap.LeftShift;
+                case 0xA1: return Keymap.RightShift;
             }
             uint scan = k.ScanCode;
             bool extended = (k.Flags & Win32.LLKHF_EXTENDED) != 0;

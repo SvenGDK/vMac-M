@@ -71,7 +71,7 @@ namespace VMacM
         public static List<(SharedFolder Folder, string Tag)> ShareTags(Vm vm, bool warn = false)
         {
             var list = new List<(SharedFolder, string)>();
-            var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Xcode.ProjectFolders.Tag };
+            var tags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Xcode.ProjectFolders.Tag, Transfer.Tag };
             foreach (SharedFolder f in vm.Settings.SharedFolders)
             {
                 if (!Directory.Exists(f.Path))
@@ -103,6 +103,7 @@ namespace VMacM
             {
                 ["qemu"] = pid.Value,
                 ["projects"] = true,
+                ["transfer"] = true,
                 ["shares"] = shares.Select(s => new Dictionary<string, object>
                 {
                     ["path"] = Path.GetFullPath(s.Folder.Path), ["tag"] = s.Tag, ["readonly"] = s.Folder.ReadOnly,
@@ -172,6 +173,9 @@ namespace VMacM
                 a.AddRange(new[] { "-device", $"virtio-fs-local-pci,id=vmacshare{n++},tag={Opt(tag)},path={Opt(Path.GetFullPath(f.Path))}" +
                                               (f.ReadOnly ? ",readonly=on" : "") });
             }
+            // The transfer folder: drag and drop between Windows and macOS's windows, and files of Windows open in Mac apps (Transfer.cs).
+            Transfer.Prepare(vm);
+            a.AddRange(new[] { "-device", $"virtio-fs-local-pci,id=vmactransfer,tag={Transfer.Tag},path={Opt(Transfer.Root(vm))}" });
             // The project folders Visual Studio and vmacmctl build, with the developer tools: vMac-M links each into this one (Xcode\ProjectFolders.cs).
             if (DeveloperTools.On)
             {

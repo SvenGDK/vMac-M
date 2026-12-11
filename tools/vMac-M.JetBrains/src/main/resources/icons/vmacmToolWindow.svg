@@ -1,0 +1,6 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 13 13">
+  <rect x="1.5" y="2" width="10" height="6.5" rx="1" fill="none" stroke="#6E6E6E"/>
+  <rect x="5" y="4.2" width="5" height="3" fill="#6E6E6E"/>
+  <path d="M5.8 9h1.4v1.5H5.8zM4 10.5h5v1H4z" fill="#6E6E6E"/>
+</svg>

@@ -149,6 +149,13 @@ namespace VMacM.App
                     r["vm"] = Need(args, 1, "launch VM BUNDLE");
                     r["bundle"] = Need(args, 2, "launch VM BUNDLE");
                     break;
+                case "open":
+                    // As Windows' "Open with" starts it for a Mac app, and vmacmctl open: "-" stands for the app macOS has for each file.
+                    r["command"] = "open";
+                    r["vm"] = Need(args, 1, "open VM BUNDLE FILE...");
+                    r["bundle"] = Need(args, 2, "open VM BUNDLE FILE...");
+                    r["files"] = args.Skip(3).Select(System.IO.Path.GetFullPath).ToArray();
+                    break;
                 case "settings":
                     r["command"] = "settings";
                     r["vm"] = Need(args, 1, "settings VM");
@@ -160,8 +167,8 @@ namespace VMacM.App
                     r["command"] = first;
                     break;
                 default:
-                    throw new ArgumentException("vMac-M takes: show, start VM, coherence VM, window VM, settings VM, launch VM BUNDLE, new, " +
-                                                "cleanup, memory, media, --tray. vmacmctl does all else from a terminal.");
+                    throw new ArgumentException("vMac-M takes: show, start VM, coherence VM, window VM, settings VM, launch VM BUNDLE, " +
+                                                "open VM BUNDLE FILE..., new, cleanup, memory, media, --tray. vmacmctl does all else from a terminal.");
             }
             return r;
         }

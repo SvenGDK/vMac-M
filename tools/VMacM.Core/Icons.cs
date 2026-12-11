@@ -8,6 +8,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace VMacM
 {
@@ -68,6 +69,62 @@ namespace VMacM
                 throw new VMacException($"{file} is no picture Windows can read: give an .ico, .png, .jpg, .bmp or .gif file.");
             }
         }
+
+        /// <summary>
+        /// Makes an .ico file's pictures the icon of a program file that has none: Windows shows a
+        /// program by the icon inside it wherever it lists programs, "Open with" among them.
+        /// </summary>
+        public static void Embed(string exe, string ico)
+        {
+            byte[] data = File.ReadAllBytes(ico);
+            if (data.Length < 22 || BitConverter.ToUInt16(data, 2) != 1)
+                throw new VMacException($"{ico} is no icon file.");
+            int count = BitConverter.ToUInt16(data, 4);
+            IntPtr update = BeginUpdateResource(exe, false);
+            if (update == IntPtr.Zero)
+                throw new IOException($"{exe} can't be changed: " + new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message);
+            bool ok = true;
+            using (var group = new MemoryStream())
+            using (var w = new BinaryWriter(group))
+            {
+                w.Write((ushort)0);
+                w.Write((ushort)1);
+                w.Write((ushort)count);
+                for (int i = 0; i < count && ok; i++)
+                {
+                    int entry = 6 + 16 * i;
+                    int size = BitConverter.ToInt32(data, entry + 8), offset = BitConverter.ToInt32(data, entry + 12);
+                    if (size <= 0 || offset < 0 || offset + (long)size > data.Length)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    // The entry as the file has it, with the picture's number in place of its offset.
+                    w.Write(data, entry, 12);
+                    w.Write((ushort)(i + 1));
+                    var picture = new byte[size];
+                    Buffer.BlockCopy(data, offset, picture, 0, size);
+                    ok = UpdateResource(update, (IntPtr)RtIcon, (IntPtr)(i + 1), 0, picture, size);
+                }
+                w.Flush();
+                byte[] g = group.ToArray();
+                ok = ok && UpdateResource(update, (IntPtr)RtGroupIcon, (IntPtr)MainIcon, 0, g, g.Length);
+            }
+            int error = Marshal.GetLastWin32Error();
+            if (!EndUpdateResource(update, !ok) || !ok)
+                throw new IOException($"{exe} did not take its icon: " + new System.ComponentModel.Win32Exception(ok ? Marshal.GetLastWin32Error() : error).Message);
+        }
+
+        const int RtIcon = 3, RtGroupIcon = 14, MainIcon = 32512;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr BeginUpdateResource(string file, bool deleteExisting);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool UpdateResource(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool EndUpdateResource(IntPtr update, bool discard);
 
         /// <summary>An .ico file with the picture at every size Windows asks for, each as PNG.</summary>
         public static void WriteIco(Image image, string file)

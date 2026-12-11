@@ -1,0 +1,152 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<idea-plugin>
+  <id>com.svengdk.vmacm</id>
+  <name>vMac-M</name>
+  <vendor>SvenGDK</vendor>
+
+  <description><![CDATA[
+    <p>vMac-M runs macOS in a VM on Windows. This plugin builds, runs, tests and debugs Swift and Objective-C apps for
+    macOS and iOS from Rider and the other IDEs of the IntelliJ Platform. Xcode in the VM does the work.</p>
+    <ul>
+      <li><b>Projects of the Mac:</b> the Xcode projects, Xcode workspaces and Swift packages of the open folder, with
+      an active project, scheme, configuration, destination and VM in the status bar and the main toolbar.</li>
+      <li><b>Run configurations "vMac-M":</b> Run, Debug and Tests. Xcode's errors and warnings are links to their lines.</li>
+      <li><b>Xcode's debugger, LLDB:</b> breakpoints, stepping, the call stack, variables, watches and Evaluate, on the
+      Mac, in a simulated iPhone or iPad, or on a connected device.</li>
+      <li><b>Tests</b> in the IDE's test tree, with each test's time and the message of a failure, Rerun Failed Tests,
+      and a run marker beside each test.</li>
+      <li><b>Code completion,</b> documentation, navigation, usages, rename and errors as you type, from Xcode's
+      language server.</li>
+      <li><b>Virtual Macs:</b> a tool window that starts, pauses, shuts down and restarts VMs, shows them in a window
+      or in Coherence, takes snapshots and opens their settings.</li>
+      <li><b>Tools &gt; vMac-M:</b> Build, Clean, Archive, Open in Xcode, Copy to macOS Now, the device log, and
+      Xcode's Simulator with screenshots, videos, URLs and push notifications.</li>
+    </ul>
+    <p>It needs Windows, vMac-M with its developer tools turned on, and Xcode in the VM. Tools &gt; vMac-M &gt; Guide
+    opens the guide.</p>
+    <p>Free software under the GNU General Public License, version 2 or later.</p>
+  ]]></description>
+
+  <change-notes><![CDATA[
+    <ul>
+      <li><b>1.0.0:</b> the first version. Projects of the Mac, the run configurations, Xcode's debugger and language
+      server, tests in the test tree, and the Virtual Macs tool window.</li>
+    </ul>
+  ]]></change-notes>
+
+  <!-- The platform alone: the plugin loads in Rider, Android Studio and every other IDE of the IntelliJ Platform.
+       What an IDE may lack is optional, and the part that uses it stays out there. -->
+  <depends>com.intellij.modules.platform</depends>
+  <depends optional="true" config-file="vmacm-debugger.xml">com.intellij.modules.xdebugger</depends>
+  <depends optional="true" config-file="vmacm-testrunner.xml">intellij.testRunner.plugin</depends>
+  <depends optional="true" config-file="vmacm-lsp.xml">com.intellij.modules.lsp</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <postStartupActivity implementation="com.svengdk.vmacm.project.VmacStartup"/>
+    <notificationGroup id="vMac-M" displayType="BALLOON"/>
+    <applicationConfigurable parentId="tools" id="com.svengdk.vmacm.settings" displayName="vMac-M"
+                             instance="com.svengdk.vmacm.settings.VmacConfigurable"/>
+    <toolWindow id="Virtual Macs" anchor="right" icon="/icons/vmacmToolWindow.svg"
+                factoryClass="com.svengdk.vmacm.vms.VirtualMacsToolWindowFactory"/>
+    <statusBarWidgetFactory id="vMac-M" implementation="com.svengdk.vmacm.ui.MacStatusWidgetFactory"/>
+    <configurationType implementation="com.svengdk.vmacm.run.VmacConfigurationType"/>
+    <programRunner implementation="com.svengdk.vmacm.run.VmacRunner"/>
+    <runConfigurationProducer implementation="com.svengdk.vmacm.run.VmacRunProducer"/>
+  </extensions>
+
+  <projectListeners>
+    <listener class="com.svengdk.vmacm.ui.MacUiUpdater" topic="com.svengdk.vmacm.project.MacWorkspaceListener"/>
+  </projectListeners>
+
+  <actions>
+    <!-- What the vMac-M menu holds: the choices for the active project of the Mac, and the commands -->
+    <group id="VMacM.Items">
+      <action id="VMacM.ChooseProject" class="com.svengdk.vmacm.actions.ChooseProjectAction" text="Project"
+              description="The active project of the Mac: the one the commands below work on"/>
+      <action id="VMacM.ChooseScheme" class="com.svengdk.vmacm.actions.ChooseSchemeAction" text="Scheme"
+              description="The scheme of the active project that builds and runs"/>
+      <action id="VMacM.ChooseConfiguration" class="com.svengdk.vmacm.actions.ChooseConfigurationAction" text="Configuration"
+              description="Debug or Release"/>
+      <action id="VMacM.ChooseDestination" class="com.svengdk.vmacm.actions.ChooseDestinationAction" text="Destination"
+              description="Where the active project builds and runs: this Mac, a simulated device or a connected one"/>
+      <action id="VMacM.ChooseVm" class="com.svengdk.vmacm.actions.ChooseVmAction" text="VM"
+              description="The VM whose Xcode builds the active project"/>
+      <separator/>
+      <action id="VMacM.Run" class="com.svengdk.vmacm.actions.MacRunAction" text="Run" icon="AllIcons.Actions.Execute"
+              description="Builds the active project of the Mac and starts what it built"/>
+      <action id="VMacM.Build" class="com.svengdk.vmacm.actions.MacBuildAction" text="Build" icon="AllIcons.Actions.Compile"
+              description="Builds the active project of the Mac with Xcode"/>
+      <action id="VMacM.Clean" class="com.svengdk.vmacm.actions.MacCleanAction" text="Clean"
+              description="Deletes what Xcode built of the active project"/>
+      <action id="VMacM.Test" class="com.svengdk.vmacm.actions.MacTestAction" text="Test" icon="AllIcons.RunConfigurations.TestState.Run"
+              description="Runs the tests of the active project, with the results in the test tree"/>
+      <action id="VMacM.Archive" class="com.svengdk.vmacm.actions.MacArchiveAction" text="Archive..."
+              description="Archives the scheme and brings what Xcode exports of it to Windows"/>
+      <separator/>
+      <action id="VMacM.OpenInXcode" class="com.svengdk.vmacm.actions.OpenInXcodeAction" text="Open in Xcode"
+              description="Opens the project in Xcode, on macOS's screen"/>
+      <action id="VMacM.CopyToMac" class="com.svengdk.vmacm.actions.CopyToMacAction" text="Copy to macOS Now"
+              description="Brings the project's copy in macOS up to date, and back what builds wrote into it"/>
+      <action id="VMacM.ShowMac" class="com.svengdk.vmacm.actions.ShowMacAction" text="Show macOS"
+              description="Shows the VM of the active project in its window, and starts it where it is off"/>
+      <separator/>
+      <action id="VMacM.NewProject" class="com.svengdk.vmacm.actions.NewMacProjectAction" text="New Project of the Mac..."
+              description="Makes an app, a command line tool or a Swift package from a template"/>
+      <separator/>
+      <action id="VMacM.DeviceLog" class="com.svengdk.vmacm.actions.DeviceLogAction" text="Show Device Log..."
+              description="Shows the log of the Mac, a simulated device or a connected device"/>
+      <group id="VMacM.Simulator" text="Simulator" description="Xcode's Simulator in the VM" popup="true">
+        <action id="VMacM.Simulator.Boot" class="com.svengdk.vmacm.actions.SimulatorBootAction" text="Boot..."
+                description="Starts a simulated device"/>
+        <action id="VMacM.Simulator.Shutdown" class="com.svengdk.vmacm.actions.SimulatorShutdownAction" text="Shut Down..."
+                description="Shuts a simulated device down"/>
+        <action id="VMacM.Simulator.Erase" class="com.svengdk.vmacm.actions.SimulatorEraseAction" text="Erase..."
+                description="Erases a simulated device: its apps and everything they keep"/>
+        <separator/>
+        <action id="VMacM.Simulator.Screenshot" class="com.svengdk.vmacm.actions.SimulatorScreenshotAction" text="Take Screenshot..."
+                description="Saves a picture of a simulated device's screen on Windows"/>
+        <action id="VMacM.Simulator.Record" class="com.svengdk.vmacm.actions.SimulatorRecordAction" text="Record Video..."
+                description="Records a simulated device's screen into a file of Windows"/>
+        <separator/>
+        <action id="VMacM.Simulator.OpenUrl" class="com.svengdk.vmacm.actions.SimulatorOpenUrlAction" text="Open URL..."
+                description="Opens a web page or an app's own link in a simulated device"/>
+        <action id="VMacM.Simulator.Push" class="com.svengdk.vmacm.actions.SimulatorPushAction" text="Send Push Notification..."
+                description="Sends a test push notification to an app in a simulated device"/>
+      </group>
+      <separator/>
+      <action id="VMacM.VirtualMacs" class="com.svengdk.vmacm.actions.VirtualMacsAction" text="Virtual Macs"
+              description="Shows the tool window with vMac-M's VMs"/>
+      <action id="VMacM.ControlCenter" class="com.svengdk.vmacm.actions.ControlCenterAction" text="Control Center"
+              description="Opens vMac-M's Control Center"/>
+      <action id="VMacM.NewVm" class="com.svengdk.vmacm.actions.NewVmAction" text="New VM..."
+              description="Makes a new VM in vMac-M"/>
+      <separator/>
+      <action id="VMacM.Guide" class="com.svengdk.vmacm.actions.VmacGuideAction" text="Guide"
+              description="Opens the guide of vMac-M in this IDE"/>
+      <action id="VMacM.Settings" class="com.svengdk.vmacm.actions.VmacSettingsAction" text="Settings..."
+              description="Opens Settings > Tools > vMac-M"/>
+    </group>
+
+    <!-- Tools > vMac-M, which the status bar opens too -->
+    <group id="VMacM.Menu" text="vMac-M" description="Projects of the Mac, and vMac-M's VMs" popup="true" icon="/icons/vmacm.svg">
+      <reference ref="VMacM.Items"/>
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
+    </group>
+
+    <!-- The same menu in the main toolbar, under the active project's name and destination -->
+    <group id="VMacM.Toolbar" class="com.svengdk.vmacm.ui.MacToolbarGroup" text="vMac-M"
+           description="The active project of the Mac, and what to do with it" popup="true">
+      <reference ref="VMacM.Items"/>
+      <add-to-group group-id="MainToolbarRight" anchor="first"/>
+      <add-to-group group-id="NavBarToolBar" anchor="first"/>
+    </group>
+
+    <!-- For a file or folder of a project of the Mac -->
+    <group id="VMacM.Context">
+      <separator/>
+      <reference ref="VMacM.OpenInXcode"/>
+      <reference ref="VMacM.CopyToMac"/>
+      <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+    </group>
+  </actions>
+</idea-plugin>

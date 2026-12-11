@@ -19,4 +19,8 @@
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Finds a project's tests in its sources: Visual Studio's test adapter, which loads without this library, compiles the same file. -->
+    <Compile Include="..\VMacM.TestAdapter\StaticTests.cs" Link="Xcode\StaticTests.cs" />
+  </ItemGroup>
 </Project>

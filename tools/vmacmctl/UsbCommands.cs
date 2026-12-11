@@ -24,7 +24,7 @@ namespace VMacM.Vmacmctl
             p.Add("usb-disconnect", "VM DEVICE [--forget]", "Gives a USB device back to Windows.", Disconnect, ValueKind.Vm, ValueKind.Usb)
                 .Opt("forget", help: "the VM no longer takes it at its start");
             p.Add("usb-unshare", "DEVICE", "Ends the sharing of a USB device with vMac-M's VMs: no VM takes it until it is connected again. " +
-                    "An iPhone or iPad is Windows' again only then. A device that is not plugged in goes by its name, or by the end of its ID.",
+                    "A device that is kept for macOS, as an iPhone, is Windows' again only then. A device that is not plugged in goes by its name, or by the end of its ID.",
                     Unshare, ValueKind.Usb);
             p.Add("usb-bridge", "VM BUSID", "", Bridge, ValueKind.Vm, ValueKind.Text).Hidden = true;
             // Install.cmd's: every device goes back to Windows before the programs it runs from are replaced.
@@ -34,7 +34,7 @@ namespace VMacM.Vmacmctl
         static string State(UsbDevice d) =>
             d.Vm != null ? "VM " + d.Vm :
             d.Client != null ? "USB/IP client " + d.Client :
-            d.Shared ? (d.AppleMobile ? "shared, kept for macOS" : "Windows (shared)") : "Windows";
+            d.Shared ? (d.Kept ? "shared, kept for macOS" : "Windows (shared)") : "Windows";
 
         static string Note(UsbDevice d) =>
             d.Refusal != null ? "no VM can have it: " + d.Refusal :
@@ -59,6 +59,7 @@ namespace VMacM.Vmacmctl
                     ["instanceId"] = d.InstanceId,
                     ["vm"] = d.Vm ?? "",
                     ["shared"] = d.Shared,
+                    ["kept"] = d.Kept,
                     ["client"] = d.Client ?? "",
                     ["available"] = d.Refusal == null,
                     ["refusal"] = d.Refusal ?? "",
@@ -66,6 +67,11 @@ namespace VMacM.Vmacmctl
                     ["atStart"] = Vm.All(true).Where(v => v.Settings.UsbDevices.Any(e => string.Equals(e.InstanceId, d.InstanceId, StringComparison.OrdinalIgnoreCase)))
                         .Select(v => v.Name).ToList(),
                 }).ToList());
+                return 0;
+            }
+            if (vm != null && devices.Count == 0)
+            {
+                Console.WriteLine($"{vm.DisplayName} has no USB device of this PC, and takes none at its start. \"vmacmctl usb-list\" lists them all.");
                 return 0;
             }
             Output.Table(new[] { "BUS ID", "VID:PID", "NAME", "WHERE", "NOTE" },
@@ -105,7 +111,8 @@ namespace VMacM.Vmacmctl
                 return 0;
             }
             UsbDevices.Connect(vm, d, s => Console.WriteLine(s + "..."));
-            Console.WriteLine($"{vm.DisplayName} has {d.Name} now. Windows gets it back with: vmacmctl usb-disconnect {vm.Name} {d.BusId}");
+            Console.WriteLine($"{vm.DisplayName} has {d.Name} now. Windows gets it back with: vmacmctl usb-disconnect {vm.Name} {d.BusId}" +
+                (d.Kept ? " (Windows asks for administrator rights then)" : ""));
             return 0;
         }
 
@@ -180,7 +187,7 @@ namespace VMacM.Vmacmctl
                 foreach (UsbDevices.Connection c in UsbDevices.Connections(vm))
                 {
                     UsbDevices.Disconnect(vm, c.InstanceId);
-                    Console.WriteLine($"Windows has {c.Name} again; vMac-M gives it back to {vm.DisplayName} after the update where the VM takes it at its start.");
+                    Console.WriteLine($"{vm.DisplayName} no longer has {c.Name}; vMac-M gives it back to the VM after the update where the VM takes it at its start.");
                 }
             return 0;
         }

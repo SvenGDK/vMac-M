@@ -44,11 +44,14 @@ namespace VMacM.Xcode
             public Dictionary<string, long[]> Files = new Dictionary<string, long[]>(StringComparer.Ordinal);
         }
 
-        /// <summary>What every copy leaves out: version control, build output, user state of Xcode and Visual Studio.</summary>
+        /// <summary>
+        /// What every copy leaves out: version control, build output, user state of Xcode and Visual
+        /// Studio, and what xcode-archive exported to Windows (build\archive in a project's folder).
+        /// </summary>
         public static readonly string[] DefaultExcludes =
         {
             ".git/", ".svn/", ".hg/", ".vs/", ".vmac-m/", ".build/", ".swiftpm/", "DerivedData/", "xcuserdata/", "*.xcuserstate",
-            ".DS_Store", "Thumbs.db", "desktop.ini", "/bin/", "/obj/", "*.macproj.user",
+            ".DS_Store", "Thumbs.db", "desktop.ini", "/bin/", "/obj/", "build/archive/", "*.macproj.user",
         };
 
         ProjectMirror(MacBridge bridge, string windowsRoot, string macRoot, IEnumerable<string> extraExcludes)

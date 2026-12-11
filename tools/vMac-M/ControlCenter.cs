@@ -393,6 +393,18 @@ namespace VMacM.App
                         Actions.Stop(host, vm, true);
                 });
                 items.Add(new ToolStripSeparator());
+                Add("Open a file in macOS...", () =>
+                {
+                    using (var d = new OpenFileDialog { Title = "Open in " + vm.DisplayName, Multiselect = true, CheckFileExists = true })
+                        if (d.ShowDialog(this) == DialogResult.OK)
+                            host.OpenFiles(vm, null, d.FileNames);
+                });
+                Add("Save a picture of its screen", () =>
+                {
+                    string file = ScreenPicture.DefaultFile(vm);
+                    ScreenPicture.Save(vm, file);
+                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + file + "\"")?.Dispose();
+                });
                 Add("Ask macOS for permissions", () => host.AskPermissions(vm));
                 Add("Put vMac-M's tools into macOS again", () => ProgressForm.Run(this, "vMac-M's tools", (p, c) =>
                 {
@@ -462,6 +474,7 @@ namespace VMacM.App
                     throw new VMacException("The guide is in the docs folder of vMac-M.");
                 Actions.OpenFile(guide);
             }));
+            help.DropDownItems.Add("Check this installation...", null, (s, e) => Run(() => new CheckForm().Show(this)));
             help.DropDownItems.Add("Open the log", null, (s, e) => Run(() => Actions.OpenFile(Log.File)));
             help.DropDownItems.Add("Open the data folder", null, (s, e) => Actions.OpenFolder(Paths.Data));
             help.DropDownItems.Add(new ToolStripSeparator());

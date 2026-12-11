@@ -90,9 +90,9 @@ namespace VMacM.App
             bool running = vm.IsRunning;
             connect.Enabled = have && running && d != null && d.Refusal == null && d.Vm == null && d.Client == null && d.Present;
             disconnect.Enabled = have && d != null && d.Vm == vm.Name;
-            // An iPhone or iPad that is shared is kept from Windows' apps, with no VM too.
-            giveBack.Visible = have && devices.Any(x => x.AppleMobile && x.Shared);
-            giveBack.Enabled = have && d != null && d.AppleMobile && d.Shared && d.Vm == null && d.Client == null;
+            // A device kept for macOS is kept from Windows and its apps, with no VM too.
+            giveBack.Visible = have && devices.Any(x => x.Kept);
+            giveBack.Enabled = have && d != null && d.Kept && d.Vm == null && d.Client == null;
             refresh.Enabled = have;
         }
 
@@ -142,14 +142,18 @@ namespace VMacM.App
         const string UsbNote = "macOS has a device while the VM runs, and Windows can't use it meanwhile. Windows gets it back as you disconnect it " +
                             "or the VM stops. Checked devices go to macOS at each start, and as you plug them in while the VM runs.";
 
-        /// <summary>An iPhone or iPad has drivers of its own while it is shared: Windows' apps have it again only once it is given back.</summary>
-        const string AppleNote = " An iPhone or iPad that a VM takes at its start stays kept for macOS between starts: " +
-                                 "Apple Devices and iTunes on Windows see it again once you give it back to Windows.";
+        /// <summary>
+        /// An iPhone or iPad, and a device taken over from its driver on Windows, has drivers for macOS on it
+        /// while it is shared: Windows and its apps have it again only once it is given back.
+        /// </summary>
+        const string KeptNote = " An iPhone or iPad, and a device whose driver on Windows does not let go of it, as some Android phones, " +
+                                "stays kept for macOS between starts where a VM takes it at its start: Windows and its apps see it again " +
+                                "once you give it back to Windows.";
 
         new void Show()
         {
             filling = true;
-            note.Text = UsbNote + (devices.Any(x => x.AppleMobile && x.Present) ? AppleNote : "");
+            note.Text = UsbNote + (devices.Any(x => x.AppleMobile && x.Present || x.Kept) ? KeptNote : "");
             string selected = Selected?.InstanceId;
             list.BeginUpdate();
             list.Items.Clear();
@@ -160,7 +164,7 @@ namespace VMacM.App
                     d.Vm == vm.Name ? "macOS in this VM" :
                     d.Vm != null ? "the VM " + d.Vm :
                     d.Client != null ? "a USB/IP client at " + d.Client :
-                    d.AppleMobile && d.Shared ? "kept for macOS; not Windows' until given back" : "Windows";
+                    d.Kept ? "kept for macOS; not Windows' until given back" : "Windows";
                 var item = new ListViewItem(new[] { "", d.Name, d.VidPid, where })
                 {
                     Tag = d,

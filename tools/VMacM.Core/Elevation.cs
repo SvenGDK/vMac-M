@@ -38,7 +38,7 @@ namespace VMacM
             }
             catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
             {
-                throw new VMacException("Nothing changed: the request for administrator rights was declined.");
+                throw new VMacException("Nothing changed: Windows' request for administrator rights was declined, or nobody answered it.");
             }
         }
     }

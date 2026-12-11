@@ -1,0 +1,34 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    vMac-M's Setup for Windows: Setup.exe, one file. It works beside Install.cmd and the dist folder, and as
+    the single download dist\vMac-M-Setup.exe, which has vMac-M's files appended as a ZIP archive
+    (Setup.exe /pack makes it). The folder Tests holds its tests.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Setup</AssemblyName>
+    <AssemblyTitle>vMac-M Setup</AssemblyTitle>
+    <RootNamespace>VMacMSetup</RootNamespace>
+    <ApplicationIcon>..\vMac-M\vmac-m.ico</ApplicationIcon>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <!-- No Setup.exe.config: Setup is one file, and Windows 10 and 11 bring the .NET Framework it runs on. -->
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Compiled against, never loaded from beside Setup.exe: Setup starts alone and loads
+         data\bin\VMacM.Core.dll once it has unpacked vMac-M's tools (CoreBridge.cs). -->
+    <ProjectReference Include="..\VMacM.Core\VMacM.Core.csproj" Private="false" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Management" />
+    <Reference Include="System.ServiceProcess" />
+    <EmbeddedResource Include="..\vMac-M\vmac-m.ico" LogicalName="vmac-m.ico" />
+    <Compile Remove="Tests\**" />
+    <None Remove="Tests\**" />
+    <InternalsVisibleTo Include="Setup.Tests" />
+  </ItemGroup>
+</Project>

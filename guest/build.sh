@@ -46,16 +46,17 @@ stub "$SDK/usr/lib/libSystem.tbd" /usr/lib/libSystem.B.dylib \
   _pthread_mutex_init _pthread_mutex_lock _pthread_mutex_unlock _mach_absolute_time \
   _mach_timebase_info _CC_SHA256 _posix_spawn _waitpid __NSGetEnviron \
   ___error ___stack_chk_fail ___stack_chk_guard \
-  _pipe _dup2 _chmod _chdir _stat _fork _setsid _execve _execvp __exit _kill _killpg _geteuid \
+  _pipe _dup2 _chmod _chdir _stat _lstat _futimes _fork _setsid _execve _execvp __exit _kill _killpg _geteuid \
   _setuid _setgid _initgroups _getpwuid _getpwnam _socket _setsockopt _bind _listen _accept _connect \
   _shutdown _arc4random_buf _confstr _setenv _strerror _strtol _sleep _localtime_r _strftime \
-  _clock_gettime _dlopen _dlsym _sysctlbyname
+  _clock_gettime _dlopen _dlsym _sysctlbyname _getxattr _listxattr _setxattr
 stub "$SDK/usr/lib/libobjc.tbd" /usr/lib/libobjc.A.dylib \
   _objc_msgSend _objc_getClass _objc_retain _objc_release _objc_autorelease \
   _objc_autoreleasePoolPush _objc_autoreleasePoolPop _objc_retainAutoreleasedReturnValue \
   _objc_autoreleaseReturnValue _objc_retainAutoreleaseReturnValue _objc_retainAutorelease \
   _objc_storeStrong _objc_alloc _objc_alloc_init _objc_opt_new _objc_opt_class \
-  _objc_claimAutoreleasedReturnValue _objc_unsafeClaimAutoreleasedReturnValue
+  _objc_claimAutoreleasedReturnValue _objc_unsafeClaimAutoreleasedReturnValue \
+  _objc_allocateClassPair _objc_registerClassPair _class_addMethod _sel_registerName
 framework CoreFoundation A \
   _CFArrayGetCount _CFArrayGetValueAtIndex _CFDictionaryGetValue _CFNumberGetValue \
   _CFBooleanGetValue _CFStringGetCString _CFStringGetLength _CFStringGetMaximumSizeForEncoding \
@@ -68,11 +69,13 @@ framework CoreGraphics A \
   _CGDisplayBounds _CGDisplayCopyDisplayMode _CGDisplayModeGetPixelWidth \
   _CGDisplayModeGetPixelHeight _CGDisplayModeRelease _CGSessionCopyCurrentDictionary \
   _CGPreflightScreenCaptureAccess _CGRequestScreenCaptureAccess _CGImageGetWidth _CGImageGetHeight \
-  _CGEventSourceSecondsSinceLastEventType
+  _CGEventSourceSecondsSinceLastEventType _CGEventSourceButtonState _CGEventCreateMouseEvent \
+  _CGEventPost
 framework ApplicationServices A \
   _AXUIElementCreateApplication _AXUIElementCopyElementAtPosition \
   _AXUIElementCopyAttributeValue _AXUIElementSetAttributeValue \
-  _AXUIElementPerformAction _AXUIElementSetMessagingTimeout _AXValueCreate _AXValueGetValue \
+  _AXUIElementPerformAction _AXUIElementCopyActionNames _AXUIElementSetMessagingTimeout \
+  _AXValueCreate _AXValueGetValue \
   _AXIsProcessTrusted _AXIsProcessTrustedWithOptions
 # Linked for their classes, which the agent looks up by name as it runs
 framework Foundation C _NSLog

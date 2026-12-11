@@ -211,14 +211,20 @@ namespace VMacM.Xcode
         static bool IsPattern(string filter) => filter.IndexOfAny(new[] { '*', '+', '?', '[', ']', '{', '}', '^', '$', '|', '\\' }) >= 0;
 
         public static BuildOutcome Run(MacBridge bridge, MacPathMap map, BuildRequest r, string developerDir, string home,
+            Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default) =>
+            RunCommand(bridge, map, Command(r, developerDir, home), r.Verbose, onLine, rawLog, cancel);
+
+        /// <summary>
+        /// Runs a command of xcodebuild or swift in macOS as Run does a request: its lines in their
+        /// short form, the compilers' messages with the files of Windows they are about.
+        /// </summary>
+        public static BuildOutcome RunCommand(MacBridge bridge, MacPathMap map, RemoteCommand cmd, bool verbose,
             Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default)
         {
-            RemoteCommand cmd = Command(r, developerDir, home);
-            // Destinations by name: xcodebuild takes identifiers alone.
             var started = DateTime.UtcNow;
             var outcome = new BuildOutcome();
             var seen = new HashSet<string>();
-            var parser = new OutputParser(map, r.Verbose, onLine, d =>
+            var parser = new OutputParser(map, verbose, onLine, d =>
             {
                 if (seen.Add(d.Severity + "|" + d.MacFile + "|" + d.Line + "|" + d.Column + "|" + d.Message))
                     outcome.Diagnostics.Add(d);

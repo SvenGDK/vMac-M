@@ -390,6 +390,10 @@ namespace VMacM.Xcode
         {
             if (!IsFileUri(uri))
                 return null;
+            // Visual Studio Code and other editors write a drive's colon as %3A (file:///c%3A/Users/...).
+            if (uri.Length > 12 && uri[9] == '%' && uri[10] == '3' && (uri[11] == 'A' || uri[11] == 'a') && char.IsLetter(uri[8]) &&
+                uri.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+                uri = uri.Substring(0, 9) + ":" + uri.Substring(12);
             Uri u;
             if (!Uri.TryCreate(uri, UriKind.Absolute, out u) || !u.IsFile)
                 return null;

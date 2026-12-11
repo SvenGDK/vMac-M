@@ -1,12 +1,18 @@
 # vMac-M guide
 
-Each feature of vMac-M in detail. [README.md](../README.md) has the overview and the installation, and [CLI.md](CLI.md) the commands of `vmacmctl` and `vmacmsrvctl`.
+Each feature of vMac-M in detail. [README.md](../README.md) has the overview and the installation, and [CLI.md](CLI.md) the commands of `vmacmctl` and `vmacmsrvctl`, the PowerShell module and the commands in WSL. The editors have guides of their own: [Visual Studio](VISUAL-STUDIO.md), [Visual Studio Code](VISUAL-STUDIO-CODE.md) and the [JetBrains IDEs](JETBRAINS.md).
 
 - [The Control Center](#the-control-center)
 - [Views: window, Coherence, no window](#views-window-coherence-no-window)
 - [Coherence](#coherence)
+- [Shortcuts of Windows in macOS](#shortcuts-of-windows-in-macos)
+- [Drag and drop](#drag-and-drop)
+- [Notifications](#notifications)
+- [Mac apps in Windows' Open with](#mac-apps-in-windows-open-with)
+- [Files of macOS in Windows' programs](#files-of-macos-in-windows-programs)
 - [Clipboard](#clipboard)
 - [Shared folders](#shared-folders)
+- [Copying files, and pictures of the screen](#copying-files-and-pictures-of-the-screen)
 - [Docker](#docker)
 - [SSH and the network](#ssh-and-the-network)
 - [New VMs](#new-vms)
@@ -20,11 +26,13 @@ Each feature of vMac-M in detail. [README.md](../README.md) has the overview and
 - [USB devices](#usb-devices)
 - [Drives of the PC](#drives-of-the-pc)
 - [Smart cards and security keys](#smart-cards-and-security-keys)
+- [Video and the graphics adapter](#video-and-the-graphics-adapter)
 - [Disk cleanup](#disk-cleanup)
 - [Free memory](#free-memory)
 - [Media download and conversion](#media-download-and-conversion)
 - [No window: build agents and the service](#no-window-build-agents-and-the-service)
 - [VMs inside macOS](#vms-inside-macos)
+- [Checking the installation](#checking-the-installation)
 - [vMac-M's tools in macOS](#vmac-ms-tools-in-macos)
 - [Where vMac-M keeps what](#where-vmac-m-keeps-what)
 
@@ -34,7 +42,7 @@ Each feature of vMac-M in detail. [README.md](../README.md) has the overview and
 
 The Control Center shows each VM as a tile with its icon, its state and its hardware, grouped by the groups you give them, then the templates and the archived VMs. Double-click a VM to start it or to bring it to the front. Right-click it, or open the **VM** menu, for everything you can do with it. The search box finds VMs by name, group and description.
 
-<p align="center"><img src="images/vm-menu.png" width="640" alt="The Control Center's VM menu: show, Coherence, shut down, restart, pause, reset, permissions, tools, settings, snapshots, USB devices, clone, back up, archive, folder, delete"></p>
+<p align="center"><img src="images/vm-menu.png" width="640" alt="The Control Center's VM menu: show, Coherence, shut down, restart, pause, reset, turn off, open a file in macOS, save a picture of the screen, permissions, tools, settings, snapshots, USB devices, clone, back up, archive, folder, delete"></p>
 
 | Menu | |
 |---|---|
@@ -42,7 +50,7 @@ The Control Center shows each VM as a tile with its icon, its state and its hard
 | VM | What the right-click menu of the selected VM has |
 | Tools | Disk cleanup, free memory, media download and conversion |
 | Settings | vMac-M at sign-in, macOS's menu bar in Coherence, the backup folder, the Windows service, `vmacmctl` in terminals |
-| Help | This guide, the log, the data folder |
+| Help | This guide, the check of the installation, the log, the data folder |
 
 Quitting vMac-M leaves running VMs running, with no Coherence and no shared clipboard until vMac-M starts again. VMs in Coherence show in their windows then.
 
@@ -81,7 +89,7 @@ In Coherence the VM's window stays, hidden from the screen and as large as the s
 - Snap layouts, **Win+arrow keys** and the window menu's **Move** move and size the macOS window too.
 - macOS's own pieces between the windows, such as the handle between two tiled windows, show where macOS puts them, with no taskbar button.
 
-**The keyboard and the mouse.** While a macOS window is in front, every key goes to macOS. The Windows key is Command. **Alt+Tab** switches between the windows of Windows and macOS alike, **Ctrl+Esc** opens the Start menu, and the volume and media keys stay with Windows. What Windows types without keys, from its emoji panel or an input method, doesn't reach macOS: use macOS's own there, **Control+Command+Space** for emoji and the input sources of System Settings > Keyboard. The wheel and the touchpad scroll as in Windows: Windows turns them as you set it, and vMac-M turns macOS's **Natural scrolling** off once for each account, so that macOS doesn't turn them round again. System Settings > Mouse turns it on where you prefer it.
+**The keyboard and the mouse.** While a macOS window is in front, every key goes to macOS, as the shortcut the VM's keymap makes of it ([Shortcuts of Windows in macOS](#shortcuts-of-windows-in-macos)). The Windows key is Command. **Alt+Tab** switches between the windows of Windows and macOS alike, **Ctrl+Esc** opens the Start menu, and the volume and media keys stay with Windows. What Windows types without keys, from its emoji panel or an input method, doesn't reach macOS: use macOS's own there, **Control+Command+Space** for emoji and the input sources of System Settings > Keyboard. The wheel and the touchpad scroll as in Windows: Windows turns them as you set it, and vMac-M turns macOS's **Natural scrolling** off once for each account, so that macOS doesn't turn them round again. System Settings > Mouse turns it on where you prefer it.
 
 **Permissions.** macOS lets vMac-M raise, move and close its windows, and read their titles, only with the permission **Accessibility**. Without it, Coherence shows the windows without titles, and a click on a window that another covers in macOS brings its app to the front first. To allow it: in the Control Center, right-click the running VM and choose **Ask macOS for permissions**. The VM switches to its window and macOS asks: choose **Open System Settings**, switch **vMac-M Agent** on under Device Control and Data Access (Accessibility before macOS 27), confirm with your macOS password, then choose **Coherence** again. vMac-M's agent notices the permission within seconds and starts again with it.
 
@@ -90,6 +98,109 @@ In Coherence the VM's window stays, hidden from the screen and as large as the s
 The permission stays through updates of vMac-M's tools: each VM signs its agent with a certificate of its own, made at the first installation, and macOS knows the agent by it. An entry **vmac-agent** in that list comes from an earlier build of the tools: remove it with **-**.
 
 **What Coherence takes from macOS.** Coherence shows the main display of macOS. The Dock stays hidden: the taskbar takes its place. When macOS restarts or signs out, the VM switches to its window, and back to Coherence once you signed in.
+
+## Shortcuts of Windows in macOS
+
+A Mac's shortcuts use Command where Windows' use Ctrl, and differ in other places too. In Coherence, where macOS's windows sit among Windows' own, a VM's keymap decides what macOS gets for a shortcut. Choose it in the VM's **Settings > Coherence**, or with `vmacmctl set VM --keymap windows|mac`.
+
+| Keymap | |
+|---|---|
+| Shortcuts of Windows | The default. vMac-M gives macOS the shortcut a Mac has for the same thing. |
+| Shortcuts of the Mac | Every key goes to macOS as it is. The Windows key is Command, as with the other keymap. |
+
+With the shortcuts of Windows:
+
+| In Windows | In macOS | |
+|---|---|---|
+| Ctrl with a letter, a digit or another key that types | Command with that key | Copy, paste, cut, undo, save, find, select all, new, open, print and every other shortcut of this kind, with Shift and Alt too |
+| Ctrl+Y | Command+Shift+Z | Redo |
+| Alt+F4, Ctrl+F4 | Command+Q, Command+W | Quit the app; close the window or tab |
+| F5, F11 | Command+R, Control+Command+F | Reload; full screen |
+| Home, End | Command+Left, Command+Right | The ends of the line; with Shift, select to there |
+| Ctrl+Home, Ctrl+End | Command+Up, Command+Down | The ends of the text |
+| Ctrl+Left, Ctrl+Right | Option+Left, Option+Right | By words; with Shift, select them |
+| Ctrl+Backspace, Ctrl+Delete | Option+Backspace, Option+Delete | Delete a word |
+| Ctrl+Insert, Shift+Insert, Shift+Delete | Command+C, Command+V, Command+X | Copy, paste, cut |
+| Ctrl+click | Command+click | Select one more item |
+| Alt+Left, Alt+Right | Command+Left, Command+Right | Back and forward |
+| PrintScreen, Alt+PrintScreen | Command+Shift+3, Command+Shift+4 | A picture of the screen, or of a part |
+| Ctrl+Shift+Esc | Command+Option+Esc | Force Quit |
+| In Finder: F2, Delete, Shift+Delete, Alt+Enter, Alt+Up | Enter, Command+Backspace, Command+Option+Backspace, Command+I, Command+Up | Rename, move to the Trash, delete at once, Get Info, the folder above |
+
+Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Space stay as they are: macOS uses them itself, for the tabs of a window and its input menu.
+
+**Terminal apps.** In Terminal, iTerm and other terminal apps, Ctrl+C ends a command, so Ctrl with a key goes to macOS as it is. **Ctrl+Shift+C** and **Ctrl+Shift+V** copy and paste, as in Windows Terminal, and Ctrl+Shift+F, T, N and W find, open a tab or a window, and close the tab.
+
+**Rules of your own.** **Shortcuts** under **Settings > Coherence** lists every rule, yours first, and **Add a rule** takes a shortcut of Windows, what macOS gets for it, and the app it holds in: every app, the terminal apps, or one app by its bundle ID. `vmacmctl keymap --add Ctrl+Shift+Z=Cmd+Shift+Z` does the same from a terminal. The first rule that fits a shortcut is taken. Your rules are in `keymap.json` in the data folder and hold for every VM; VMs in Coherence take a change at once.
+
+The right Alt key of a keyboard with AltGr types its characters as before.
+
+## Drag and drop
+
+In Coherence, drag files, folders and text between Windows and macOS's windows.
+
+**From Windows to macOS.** Drag from Explorer, the desktop or a program onto a window of macOS, and let go where the Mac app is to take it: a folder in Finder, a document, a message. macOS's pointer follows the drag, so the app shows what lies under it.
+
+- A file in a folder you share with the VM arrives as that file: what the Mac app saves there is the file of Windows.
+- Any other file or folder arrives as a copy. vMac-M brings it to the Mac's own disk first, and a note beside the pointer shows how far a large copy is, with **Cancel**. An app that keeps working on the copy, as an editor does, finds it for a day, and for good once you changed it.
+- Text arrives as text.
+
+**From macOS to Windows.** Drag out of a macOS window and on over the Windows desktop, an Explorer window or a program. Windows shows its own drag from there. Let go, and the files come out of macOS; Explorer copies them beside its own work, and a note shows how far a large one is. Move back over a macOS window before you let go, and the drag is macOS's own again. Esc gives it up.
+
+**The first time**, macOS asks whether **vMac-M Agent** may access files on a network volume, because it counts the folders Windows shares as network volumes: choose **Allow**. For files in your Desktop, Documents or Downloads folder of macOS, it asks for that folder too. **Ask macOS for permissions** in the VM's menu asks ahead of time. Where you chose **Don't Allow**, switch **vMac-M Agent** on under System Settings > Privacy & Security > Files & Folders.
+
+Drag and drop needs the **Accessibility** permission that Coherence asks for anyway. The VM's **Settings > Coherence**, or `vmacmctl set VM --drag-and-drop off`, turns it off.
+
+## Notifications
+
+macOS's notifications show in Windows' notification center, under **vMac-M**: the Mac app's name and icon, the notification's title and text, and its buttons, such as **Reply** or **Accept**. A click on the notification opens it in macOS, a click on a button presses that button there, and closing it in Windows closes it in macOS. A notification that macOS takes away leaves Windows too.
+
+| Setting | |
+|---|---|
+| While in Coherence | The default: in the VM's own window, macOS shows them itself. |
+| Always | Also while the VM shows in its window, or runs with none |
+| Never | |
+
+Choose it in the VM's **Settings > Coherence**, or with `vmacmctl set VM --notifications coherence|always|off`. Focus assist and the notification settings of Windows hold for them as for any program.
+
+Windows lists a program's notifications under its name once the program is set up, which Setup, `Install.cmd` and `vmacmsrvctl setup` do. In a portable installation they show as notes of vMac-M's icon in the notification area, without buttons.
+
+## Mac apps in Windows' Open with
+
+Windows can offer Mac apps for files, in Explorer's **Open with** menu and in its dialog for the program a kind of file opens with.
+
+1. In the VM's **Settings > Coherence**, under **Mac apps in Windows' "Open with"**, choose **Add**. vMac-M reads the apps of macOS, which takes some seconds the first time and needs the VM running.
+2. Choose an app. The line below lists the file name extensions it says it opens; change them as you like. With none, Windows lists the app for every file under **Choose another app**.
+3. In Explorer, right-click a file and choose **Open with > TextEdit (macOS)**. Each app shows under its name with the VM's after it, and with its own icon.
+
+The file opens in the Mac app. A VM that is off starts in Coherence first, and the file opens once someone is signed in.
+
+- A file in a folder you share with the VM opens where it lies.
+- For any other file, vMac-M keeps a copy that macOS can reach, and carries what the Mac app saves back to the file of Windows within about two seconds. Where the file changed in Windows meanwhile too, it writes over neither: macOS's version goes beside the file, with "(from macOS)" in its name, and vMac-M says so. A folder opens only from a shared folder.
+- **Open a file in macOS** in the VM's menu, and `vmacmctl open VM FILE`, open a file in the app macOS has for it; `vmacmctl open VM --app Preview FILE` in the one you name.
+
+<p align="center"><img src="images/settings-open-with.png" width="520" alt="The lower part of the Coherence tab: macOS's files in programs of Windows, and the list of Mac apps in Windows' Open with, with Add, Change files and Remove"></p>
+
+`vmacmctl open-with VM --add APP` adds an app from a terminal, `--apps` lists the apps of macOS, and `--remove` takes one out ([CLI.md](CLI.md#open-open-with)). Each app is a small program in `openwith` in the data folder, which hands the file to vMac-M; Windows offers no app of a VM that is archived, deleted or a template.
+
+## Files of macOS in Windows' programs
+
+macOS opens its files in programs of Windows, three ways:
+
+- In Finder, right-click a file and choose **Open With > Open in Windows**. Finder lists the app for documents of the kinds macOS knows: text, pictures, PDF, Office files, audio, video, archives. For any other file, choose **Open With > Other** and pick **Open in Windows**. **Get Info > Open with > Change All** makes Windows the place where a kind of file always opens.
+- Drop files on the app **Open in Windows** in the Applications folder, or on its icon in the Dock.
+- In Terminal, type `vmac-open FILE...`. With `--choose`, Windows asks which program opens the files.
+
+Windows opens each file with the program it has for its type; where it has none, it asks for one.
+
+- A file in a folder you share with the VM opens where it is, and so does a shared folder itself.
+- For any other file, vMac-M's agent puts a copy where Windows can reach it, and carries what the program of Windows saves back to the file in macOS within about two seconds. The file keeps its permissions, its tags and its Finder comment. Where the file changed in macOS meanwhile too, it writes over neither: Windows' version goes beside the file, with "(from Windows)" in its name, vMac-M says so in Windows, and what the program saves after that goes to that version. A copy that nobody opened or changed for three days goes.
+- A file macOS has from the internet stays marked as a download in Windows, so Windows' programs treat it with the same care.
+- Windows opens documents for macOS, and no programs, scripts, shortcuts or other files that run when they open. vMac-M names the reason in macOS; open such a file in Windows yourself.
+
+The first time a VM asks, vMac-M asks you in Windows whether the VM may open its files there. **Settings > Coherence > macOS opens its files in programs of Windows** holds the answer, and so does `vmacmctl set VM --open-in-windows on|off`. vMac-M's app must run on Windows for this; the VM can be in its window or in Coherence.
+
+The first time, macOS may ask whether **vMac-M Agent** may access files in a folder of yours, such as Documents, and files on a network volume: choose **Allow** for both, as the agent reads the file and writes its copy where Windows shares it.
 
 ## Clipboard
 
@@ -120,6 +231,19 @@ What you copy in Windows, macOS pastes, and the other way round, in every runnin
 
 macOS reads and writes a shared folder at about 50 MB/s. A large build is quicker on macOS's own disk.
 
+## Copying files, and pictures of the screen
+
+`vmacmctl copy` copies files and folders between Windows and a running macOS without a shared folder, which suits scripts and build agents. A path of macOS has `mac:` before it:
+
+```powershell
+vmacmctl copy macos C:\Build\Assets mac:/Users/Shared/
+vmacmctl copy macos mac:~/Library/Logs/DiagnosticReports C:\Reports
+```
+
+Copies to macOS belong to the person signed in at the Mac, or to the user `--user` names. Out of macOS, the command reads as macOS's own guest agent does: a person's Desktop, Documents and Downloads folders are closed to it, and a copy from there says so.
+
+`vmacmctl screenshot VM` saves a picture of the VM's screen as QEMU has it, also in Coherence, where the screen is hidden, and for a VM with no window. **Save a picture of its screen** in the VM's menu does the same and shows the file in Explorer.
+
 ## Docker
 
 macOS can't run Docker Desktop for Mac in a VM on a PC (see [VMs inside macOS](#vms-inside-macos)). vMac-M lets the `docker` command of macOS use Docker Desktop on Windows instead:
@@ -140,7 +264,7 @@ macOS uses the internet connection of the PC, whichever Windows has, and shows i
 
 - **SSH:** set a number in **Settings > Hardware > SSH from Windows**, such as 2222, and turn on **Remote Login** in macOS's System Settings > General > Sharing. `ssh -p 2222 you@localhost` then reaches macOS; `vmacmctl enter VM` opens the same shell. Each VM needs a number of its own: a clone gets none until you give it one.
 
-<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size and the port for SSH"></p>
+<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the graphics adapter and SSH from Windows"></p>
 - **Folders shared over the network:** in Finder, Command+K and `smb://10.0.2.2` reach the folders that Windows shares; macOS asks for your user name and password of Windows. Shared folders of the VM's settings are quicker.
 
 ## New VMs
@@ -238,9 +362,12 @@ Two devices of one name, as two iPhones, show what tells them apart: their port 
 | Boards | A Raspberry Pi Pico in its boot mode shows in Finder as the drive `RPI-RP2`. |
 | The mouse and keyboard of Windows | Windows can't use them while macOS has them: vMac-M warns before. |
 | iPhones and iPads | macOS has them as a Mac has them by cable, several at once: Xcode installs and runs apps, its debugger attaches, Instruments records, Device Hub shows the screen, and Finder sees the device. macOS switches an iPhone to the mode its developer tools need; the iPhone leaves USB for a second and is back. Each one gets drivers of its own for macOS the first time, which Windows asks administrator rights for, and keeps them until you choose **Give back to Windows** ([README](../README.md#xcode-and-your-iphone)). |
+| Android phones | With **USB debugging** on, `adb` and Android Studio in macOS work with the phone as on a Mac: shell commands, installing and removing apps, the log, screenshots, forwarded connections, and files at 118 MB/s to the phone and 51 MB/s back in the test. A phone whose driver on Windows does not let go of it, as Samsung's, is set up for macOS at its first connection, which Windows asks administrator rights for, and stays so until you give it back. When adb restarts its server, the phone leaves USB for a second and vMac-M takes it back. |
 | Bluetooth adapters | macOS for Apple silicon has no driver for them: the adapter shows on macOS's USB and stays unused. Leave it with Windows. |
 
 Windows can't use a device while macOS has it. A device goes back to Windows as you disconnect it, as the VM stops, and as vMac-M updates its programs; vMac-M gives a running VM its checked devices again after an update. An iPhone or iPad that a VM takes at its start stays set up for macOS in between, and Windows' apps see it again once you give it back.
+
+For a device that does not work in macOS, the environment variable `VMACM_USB_TRACE` names a file that vMac-M writes a line into for each request of macOS to the device and each answer, without the data they carry: set it before `vmacmctl usb-connect`.
 
 ## Drives of the PC
 
@@ -264,6 +391,23 @@ macOS gets the card of a reader of the PC: a YubiKey or another security key, a 
 3. Start the VM. A reader plugged in later, and a card put in later, reach macOS when they reach Windows.
 
 Windows' programs keep the card too. **Windows does not use the cards while macOS has them** gives the card to macOS alone while the VM runs.
+
+## Video and the graphics adapter
+
+The PC's graphics adapter draws macOS's screen, and decodes and encodes its video: macOS's own video framework, VideoToolbox, finds a hardware decoder and a hardware encoder, as on a Mac.
+
+| | |
+|---|---|
+| Decoding | H.264 and HEVC; AV1 where the adapter decodes it |
+| Encoding | H.264 in the Constrained Baseline, Main and High profiles; HEVC in Main and Main 10 (10 bits). Tested up to 3840x2160. |
+| What uses it | Every app that asks VideoToolbox for an encoder. Tested with macOS's `avconvert`, the recordings of Xcode's Simulator (`vmacmctl xcode-simulator record`) and a test program that decodes each picture again and compares it. |
+| Adapters | NVIDIA and Intel, tested with a GeForce RTX 4080 SUPER and an Intel UHD Graphics 770. An AMD adapter goes the same way and is not tested. |
+
+As a VM starts, vMac-M's graphics card tries each encoder profile with two small pictures and offers macOS those the driver codes; the VM's log says which (`logs` in the VM's folder, the line with "encoders"). An app that asks for a profile the adapter lacks gets macOS's software encoder, as before.
+
+Eight encoders run at once on an adapter; a ninth gets the software encoder. NVIDIA's driver allows 12 encoder sessions on a PC, counting those of other programs such as a screen recorder.
+
+**Which adapter.** On a PC with a graphics card and a processor with graphics of its own, a VM takes the graphics card. **Settings > Hardware > Graphics adapter**, or `vmacmctl set VM --gpu NAME`, gives it the other one, from the VM's next start; `vmacmsrvctl info` lists the adapters. The adapter the PC's screen is plugged into shows the picture with the least effort.
 
 ## Disk cleanup
 
@@ -326,16 +470,35 @@ macOS runs on an emulated Apple processor. A real Apple chip lets macOS run VMs 
 | iOS and watchOS Simulators | They need no virtualization: they run, slowly. A real iPhone, connected by USB, is the better choice. |
 | UTM | UTM's emulation without virtualization runs, very slowly |
 
+## Checking the installation
+
+**Help > Check this installation** in the Control Center, and `vmacmsrvctl check` in a terminal, look over the PC, vMac-M and each VM, and change nothing:
+
+| It looks at | |
+|---|---|
+| Windows | Its version, the memory and the processors |
+| Programs | QEMU, reims-ctl and vMac-M's tools for macOS |
+| Data folder | The free room on its drive |
+| Graphics | The graphics adapters VMs can draw with, and which one they take |
+| Setup in Windows | The PATH, Tab completion, the PowerShell module, the Start menu, the notifications |
+| App, service | Whether they run, and whether a VM set to start as Windows starts has the service |
+| Developer tools | Whether they are on, the editors found, and the extensions this vMac-M came with |
+| USB devices | usbipd-win |
+| Each VM | Its disk, its shared folders, Docker, the Mac apps under Open with; for a running VM, whether macOS answers, vMac-M's tools are current and its agent runs |
+
+Each line says `ok`, `note` for what works and could be better, or `problem`, with what to do under it. **Copy** puts the list on the clipboard, for a report of a problem.
+
 ## vMac-M's tools in macOS
 
 vMac-M puts its tools into macOS at the installation, and anew where vMac-M brings newer ones:
 
 | Tool | |
 |---|---|
-| vMac-M Agent | Runs in the session of the person signed in. Shares the clipboard, tells vMac-M where macOS's windows are for Coherence, sets up the Docker context, and turns Natural scrolling off once for each account. Its log is `~/Library/Logs/vMac-M/agent.log`. |
+| vMac-M Agent | Runs in the session of the person signed in. Shares the clipboard, tells vMac-M where macOS's windows are for Coherence, passes on macOS's notifications, drops what you drag in from Windows and copies out what you drag to it, sets up the Docker context, and turns Natural scrolling off once for each account. Its log is `~/Library/Logs/vMac-M/agent.log`; the copies of dropped files are in `~/Library/Caches/vMac-M/Drops`. |
 | vMac-M Shared Folders | Mounts the shared folders, and starts the agent where macOS puts its start off. Its log is `/Library/Logs/vMac-M-shares.log`. |
 | vMac-M Docker | Passes the connections of the socket `/var/run/vmac-m-docker.sock` on to vMac-M's Docker bridge on Windows. macOS starts it for each connection. Its log is `/Library/Logs/vMac-M-docker.log`. |
-| vmac-xcode | With the developer tools: builds, runs and debugs for Visual Studio and `vmacmctl xcode-...`. Its log is `/var/log/vmac-xcode.log`. |
+| vmac-xcode | With the developer tools: builds, runs and debugs for Visual Studio, Visual Studio Code, the JetBrains IDEs and `vmacmctl xcode-...`. Its log is `/var/log/vmac-xcode.log`. |
+| vmac-open, Open in Windows | `/usr/local/bin/vmac-open` and the app **Open in Windows** in Applications hand files of macOS to programs of Windows ([Files of macOS in Windows' programs](#files-of-macos-in-windows-programs)). |
 
 They live in `/Library/Application Support/vMac-M`, and System Settings > General > Login Items & Extensions lists the first three. vMac-M talks to them through a serial line of the VM, and to macOS itself through macOS's own guest agent. The agent carries a signature of its own VM's certificate, which macOS keeps its permissions by.
 
@@ -347,12 +510,14 @@ In the data folder: `data` in vMac-M's folder, or the folder that `data.txt` nam
 
 | Folder | |
 |---|---|
-| `vms` | A folder for each VM: its disk, its settings (`vm.toml` for QEMU, `vmac.json` for vMac-M), its logs |
+| `vms` | A folder for each VM: its disk, its settings (`vm.toml` for QEMU, `vmac.json` for vMac-M), its logs, and `transfer`, which drag and drop, `vmacmctl copy`, the files of Windows open in Mac apps and the files of macOS open in programs of Windows pass through. It empties at each start of the VM, but for the copies programs of Windows have open, which go three days after their last use. |
 | `templates` | The templates, as the VMs |
 | `bases` | Shared disks of linked clones and snapshots |
 | `archives` | Archived VMs |
 | `programs` | QEMU, Reims, reims-ctl |
-| `bin` | vMac-M's programs for Windows, and its tools for macOS |
+| `bin` | vMac-M's programs for Windows, its PowerShell module, the extensions for the editors, and its tools for macOS |
+| `openwith` | The programs of the Mac apps Windows offers under **Open with**, a folder for each VM |
+| `keymap.json` | Your own rules for the shortcuts of Windows in macOS, once you made one |
 | `media` | yt-dlp and FFmpeg, once downloaded |
 | `logs` | `vmac-m.log`: what vMac-M's programs did |
 | `installers`, `downloads`, `cache` | Downloads of macOS, and caches |

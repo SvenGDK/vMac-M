@@ -37,9 +37,9 @@ namespace VMacM
     public static class Installer
     {
         public const string MacosVersion = "27.2.1";
-        const string IpswName = "UniversalMac_27.2.1_26B131_Restore.ipsw";
+        public const string IpswName = "UniversalMac_27.2.1_26B131_Restore.ipsw";
         const string IpswUrl = "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/" + IpswName;
-        const long IpswSize = 25595954706;
+        public const long IpswSize = 25595954706;
         const string IpswSha256 = "233e85a09887579d47d0b195e7db72be7f204261059c6946f719acf6b300814f";
         const long GiB = 1L << 30;
 

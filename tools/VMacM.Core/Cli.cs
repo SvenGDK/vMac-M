@@ -143,6 +143,9 @@ namespace VMacM.Cli
                 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
             if (Console.IsErrorRedirected)
                 Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+            // For a shell of WSL: paths of Linux, and lines that end as Linux ends them (Wsl.cs).
+            if (Wsl.Enter(argv) is int done)
+                return done;
             if (argv.Length > 0 && argv[0] == "__complete")
                 return Complete(argv.Skip(1).ToArray());
             if (argv.Length == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" || argv[0] == "/?")
@@ -171,6 +174,7 @@ namespace VMacM.Cli
                 if (argv.Skip(1).Any(a => a == "--help" || a == "-h") && !cmd.RestIsCommand)
                     return HelpOf(cmd.Name);
                 Args args = Parse(cmd, argv.Skip(1).ToList());
+                Wsl.Current?.Arguments(cmd, args);
                 return cmd.Run(args);
             }
             catch (UsageException e)
@@ -334,7 +338,8 @@ namespace VMacM.Cli
             string bare = partial.Trim('"', '\'');
             foreach (string c in candidates.Where(c => c.Trim('"').StartsWith(bare, StringComparison.OrdinalIgnoreCase)).Distinct()
                          .OrderBy(c => c.Trim('"'), StringComparer.OrdinalIgnoreCase))
-                Console.WriteLine(c);
+                // The shells of Linux quote a value themselves, each in its own way.
+                Console.WriteLine(Wsl.On ? c.Trim('"') : c);
             return 0;
         }
 

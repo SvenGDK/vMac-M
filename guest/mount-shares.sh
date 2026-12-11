@@ -11,6 +11,17 @@ ioreg -r -c AppleVirtIOFS -l 2>/dev/null | sed -n 's/.*"AppleVirtIOFSTag" = "\(.
 while IFS= read -r tag; do
   [ -n "$tag" ] || continue
   dir="/Volumes/$tag"
+  # The transfer folder of drag and drop is no volume of the person's: it lies with vMac-M's tools,
+  # and Finder does not list it.
+  if [ "$tag" = vMacTransfer ]; then
+    dir="/Library/Application Support/vMac-M/Transfer"
+    mount | grep -F " on $dir (" >/dev/null && continue
+    mkdir -p "$dir"
+    if /sbin/mount -t virtiofs -o nobrowse "$tag" "$dir" 2>/dev/null || /sbin/mount_virtiofs "$tag" "$dir"; then
+      echo "mounted the transfer folder"
+    fi
+    continue
+  fi
   mount | grep -F " on $dir (" >/dev/null && continue
   if mkdir -p "$dir" && /sbin/mount_virtiofs "$tag" "$dir"; then
     echo "mounted $tag at $dir"

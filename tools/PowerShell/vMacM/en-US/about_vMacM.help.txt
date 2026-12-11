@@ -1,0 +1,259 @@
+TOPIC
+    about_vMacM
+
+SHORT DESCRIPTION
+    vMac-M's macOS VMs as objects in PowerShell: the cmdlets of the vMacM
+    module, what they return, and how they report what happens.
+
+LONG DESCRIPTION
+    vMac-M runs macOS in a VM on Windows. Its command line tools vmacmctl.exe
+    (the VMs) and vmacmsrvctl.exe (vMac-M on this PC) print text. This module
+    runs them for you and returns objects, so VMs go through the pipeline:
+
+        Get-VMac | Where-Object State -eq running | Stop-VMac
+
+    The module works in Windows PowerShell 5.1 and in PowerShell 7.
+
+    Get-Command -Module vMacM lists the cmdlets, and Get-Help NAME -Full
+    shows each one's parameters and examples.
+
+  WHERE THE TOOLS ARE
+    The module looks for vmacmctl.exe in this order and takes the first place
+    that has it:
+
+      1. The folder in the environment variable VMACM_BIN.
+      2. The folder two above the module. Install.cmd puts the module into
+         bin\PowerShell\vMacM of vMac-M's data folder, and the tools into bin.
+      3. The folder that vMac-M's developer tools register:
+         HKEY_CURRENT_USER\Software\vMac-M, value Bin.
+      4. The PATH.
+
+    Where VMACM_BIN is set, the module looks nowhere else. The environment
+    variable VMACM_DATA names another data folder, as it does for the tools.
+
+  THE CMDLETS
+    VMs
+        Get-VMac, Start-VMac, Stop-VMac, Restart-VMac, Reset-VMac,
+        Suspend-VMac, Resume-VMac, Show-VMac, New-VMac, Copy-VMac,
+        Remove-VMac, Set-VMac
+
+    What a VM has of this PC
+        Add-VMacSharedFolder, Set-VMacSharedFolder, Remove-VMacSharedFolder,
+        Add-VMacSmartCard, Remove-VMacSmartCard, Add-VMacDrive,
+        Remove-VMacDrive
+
+    In macOS
+        Invoke-VMacCommand, Enter-VMac, Install-VMacTools
+
+    Windows and macOS together
+        Save-VMacScreenshot, Copy-VMacItem, Open-VMacFile, Get-VMacApp,
+        Get-VMacOpenWith, Add-VMacOpenWith, Remove-VMacOpenWith,
+        Get-VMacKeymapRule, Add-VMacKeymapRule, Remove-VMacKeymapRule,
+        Reset-VMacKeymap
+
+    Snapshots
+        Get-VMacSnapshot, New-VMacSnapshot, Restore-VMacSnapshot,
+        Remove-VMacSnapshot
+
+    Archives and backups
+        Compress-VMac, Expand-VMac, Backup-VMac, Get-VMacBackup, Restore-VMac
+
+    USB devices
+        Get-VMacUsbDevice, Connect-VMacUsbDevice, Disconnect-VMacUsbDevice,
+        Unregister-VMacUsbDevice
+
+    This PC
+        Get-VMacHost, Set-VMacHost, Test-VMacInstallation, Get-VMacDisk,
+        Get-VMacSmartCardReader, Clear-VMacDisk, Clear-VMacMemory,
+        Save-VMacMedia, Convert-VMacMedia, Get-VMacWsl, Install-VMacWsl,
+        Uninstall-VMacWsl
+
+    Xcode projects (they need vMac-M's developer tools:
+    Set-VMacHost -DeveloperTools $true)
+        Invoke-VMacBuild, Test-VMacProject, Start-VMacProject,
+        Clear-VMacBuild, Export-VMacArchive, Get-VMacScheme, Get-VMacTest,
+        Get-VMacDestination, Get-VMacXcode, New-VMacProject,
+        Open-VMacProject, Sync-VMacProject, Get-VMacLog
+
+    Simulated devices of Xcode's Simulator (they need the developer tools
+    too)
+        Get-VMacSimulator, Start-VMacSimulator, Stop-VMacSimulator,
+        Reset-VMacSimulator, Set-VMacSimulator,
+        Save-VMacSimulatorScreenshot, Save-VMacSimulatorVideo,
+        Install-VMacSimulatorApp, Uninstall-VMacSimulatorApp,
+        Start-VMacSimulatorApp, Stop-VMacSimulatorApp,
+        Open-VMacSimulatorUrl, Send-VMacSimulatorNotification
+
+  OBJECTS AND THE PIPELINE
+    A VM goes by the name of its folder, as Get-VMac shows it in Name, or by
+    the name Windows shows of it. Every cmdlet for a VM takes that name from
+    the pipeline: from a string, or from the Name of an object.
+
+        'test-1', 'test-2' | Start-VMac -View Headless
+        Get-VMac test-* | Set-VMac -Group Tests
+
+    What belongs to a VM names its VM in VMName: snapshots, shared folders,
+    drives, USB devices, Mac apps. Such objects go into the cmdlets for them
+    with nothing more to type:
+
+        Get-VMacSnapshot macos | Where-Object Name -like 'Weekly*' |
+            Remove-VMacSnapshot
+        Get-VMacApp macos | Where-Object Name -eq TextEdit | Add-VMacOpenWith
+
+    Files go down the pipeline into the cmdlets that take files:
+
+        Get-ChildItem C:\Scans -Filter *.pdf | Open-VMacFile -VMName macos
+
+    The values are the tools' own. State is running, paused, stopped or
+    template; View is window, coherence or headless; Autostart is off,
+    user-logon or start-host; Notifications is coherence, always or off;
+    Keymap is windows or mac; GraphicsAdapter is auto, or the ID or name of
+    the adapter set for the VM. Sizes come in GB with one decimal (DiskGB)
+    and in bytes (DiskBytes).
+
+    Format-List * shows every property of an object. A table shows the
+    columns that say the most.
+
+  WHAT THE TOOLS SAY
+    A cmdlet that changes something passes on what the tool says about it:
+
+      - Steps, such as "Copying the disk: 40%", move PowerShell's progress
+        display.
+      - Other lines, such as "The changes to its hardware take effect at its
+        next start.", are information: the console shows them, and they stay
+        out of the pipeline. 6>$null or -InformationAction Ignore hides them.
+      - Notes of a tool that succeeded are warnings.
+      - -Verbose shows the command line of each tool the cmdlet runs.
+
+    Cmdlets that list something say nothing: they return objects.
+
+  ERRORS
+    Where a tool fails, the cmdlet ends with an error that has the tool's own
+    message. The error ends the cmdlet and the rest of its pipeline; a script
+    goes on with its next line unless it catches the error or
+    $ErrorActionPreference is Stop. Each error has an ID a script can test:
+
+        VMNotFound          there is no VM, template or archived VM of that name
+        VMNotRunning        the VM must run for this, and doesn't
+        VMacUsage           the tool did not take an argument (exit code 2)
+        VMacFailed          anything else the tool refused or could not do
+        VMacStopped         Ctrl+C stopped the tool (exit code 130)
+        VMacBuildFailed     a build failed where a cmdlet needs its result
+        VMacWaitTimedOut    macOS did not answer in time (Start-VMac -Wait)
+        VMacToolNotFound    the module can't find vmacmctl.exe
+
+        try { Stop-VMac ci-mac }
+        catch {
+            if ($_.FullyQualifiedErrorId -like 'VMNotFound,*') { 'No such VM.' }
+            else { throw }
+        }
+
+    The exception of such an error carries the tool, its arguments and its
+    exit code in its Data: $_.Exception.Data['ExitCode'].
+
+    Some results are no errors, as a script reads them itself:
+    Invoke-VMacBuild returns Succeeded, Test-VMacProject returns each test's
+    Outcome, and Test-VMacInstallation returns each finding's State: ok,
+    note or problem.
+
+  COMMANDS IN MACOS
+    Invoke-VMacCommand returns the lines a command prints and puts its exit
+    code into $LASTEXITCODE, as a program of Windows does. Where the command
+    fails, its error output is the message of an error that does not end a
+    script. -PassThru returns one object with ExitCode, Output and
+    ErrorOutput instead, and writes no error for a command that failed.
+
+        Invoke-VMacCommand macos 'sw_vers -productVersion'
+        $r = Invoke-VMacCommand macos -User me 'brew outdated' -PassThru
+        if ($r.ExitCode -ne 0) { $r.ErrorOutput }
+
+  FILES OF WINDOWS IN MACOS
+    Copy-VMacItem copies files and folders into a running macOS, and out of
+    it. A path of macOS has mac: before it, and mac:~/ is the home folder of
+    the person signed in at the Mac:
+
+        Copy-VMacItem macos C:\Notes.txt, C:\Pictures mac:/Users/Shared/
+        Copy-VMacItem macos mac:~/Reports C:\Logs
+
+    Open-VMacFile opens files of Windows in a Mac app, and what the app
+    saves reaches the file of Windows. Add-VMacOpenWith has Windows offer a
+    Mac app under "Open with", for the files the app opens or for the
+    extensions you name:
+
+        Open-VMacFile macos C:\Notes\Plan.md -App TextEdit
+        Add-VMacOpenWith macos TextEdit -Extension txt, md
+
+  QUESTIONS BEFORE A LOSS
+    Cmdlets that change something take -WhatIf and -Confirm. PowerShell asks
+    by itself before these, which lose data, unsaved work or settings of
+    your own:
+
+        Remove-VMac, Reset-VMac, Stop-VMac -Kill, Restore-VMacSnapshot,
+        Remove-VMacSnapshot, Clear-VMacDisk, Reset-VMacSimulator,
+        Remove-VMacOpenWith -All, Reset-VMacKeymap
+
+    -Confirm:$false answers for a script:
+
+        Get-VMac test-* | Remove-VMac -Confirm:$false
+
+  ADMINISTRATOR RIGHTS
+    Windows asks for administrator rights where a tool needs them: for the
+    first connection of a USB device and for each iPhone or iPad
+    (Connect-VMacUsbDevice, Disconnect-VMacUsbDevice,
+    Unregister-VMacUsbDevice), for a VM with drives of this PC
+    (Start-VMac), and for Clear-VMacMemory -Standby. PowerShell itself needs
+    none.
+
+EXAMPLES
+    A build agent: start a VM with no window, build, and shut it down.
+
+        Start-VMac ci-mac -View Headless -Wait
+        try {
+            $build = Invoke-VMacBuild C:\Source\App -Configuration Release
+            if (-not $build.Succeeded) { throw 'The build failed.' }
+        }
+        finally {
+            Stop-VMac ci-mac
+        }
+
+    VMs from a template:
+
+        Copy-VMac macos -NewName base -Template
+        1..2 | ForEach-Object { Copy-VMac base -NewName "test-$_" -Linked }
+        Get-VMac test-* | Format-Table Name, State, DiskGB
+
+    A snapshot before a change, and the way back:
+
+        Stop-VMac macos
+        $before = New-VMacSnapshot macos 'Before the update'
+        Start-VMac macos
+        # ... later, with the VM shut down again:
+        $before | Restore-VMacSnapshot
+
+    A shared folder and Docker:
+
+        Add-VMacSharedFolder macos Projects C:\Users\me\Projects
+        Set-VMac macos -Docker $true
+        Start-VMac macos -Wait
+        Invoke-VMacCommand macos -User me 'docker run --rm hello-world'
+
+    A shortcut of your own for macOS's windows in Coherence:
+
+        Add-VMacKeymapRule Ctrl+Shift+Z Cmd+Shift+Z -Note Redo
+        Get-VMacKeymapRule | Where-Object Own
+
+    A check of this installation in a script:
+
+        $problems = Test-VMacInstallation | Where-Object State -eq problem
+        if ($problems) { $problems | Format-List Area, Text, Fix; exit 1 }
+
+NOTE
+    vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. Free software under the GNU
+    General Public License, version 2 or later (GPL-2.0-or-later).
+
+SEE ALSO
+    Get-VMac
+    Invoke-VMacCommand
+    Invoke-VMacBuild
+    vmacmctl help
+    vmacmsrvctl help

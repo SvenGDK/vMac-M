@@ -67,6 +67,8 @@ struct stat_ {
 #define EAGAIN      35
 #define EBUSY       16
 #define ENOENT      2
+#define EPERM       1
+#define EACCES      13
 #define EEXIST      17
 #define TCSANOW     0
 #define TCIOFLUSH   3
@@ -94,6 +96,13 @@ int unlink(const char *path);
 int rmdir(const char *path);
 int rename(const char *from, const char *to);
 int stat(const char *path, struct stat_ *st) __asm("_stat");
+int lstat(const char *path, struct stat_ *st) __asm("_lstat");
+struct timeval { long tv_sec; int tv_usec; };
+int futimes(int fd, const struct timeval *times);
+int chmod(const char *path, mode_t mode);
+ssize_t getxattr(const char *path, const char *name, void *value, size_t size, uint32_t position, int options);
+ssize_t listxattr(const char *path, char *names, size_t size, int options);
+int setxattr(const char *path, const char *name, const void *value, size_t size, uint32_t position, int options);
 int usleep(unsigned int usec);
 int nanosleep(const struct timespec *req, struct timespec *rem);
 uid_t getuid(void);
@@ -104,6 +113,9 @@ typedef void *posix_spawnattr_t;
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
                 const posix_spawnattr_t *attrs, char *const argv[], char *const envp[]);
 pid_t waitpid(pid_t pid, int *status, int options);
+#define WNOHANG 1
+int kill(pid_t pid, int sig);
+#define SIGTERM 15
 char ***_NSGetEnviron(void);
 void *malloc(size_t n);
 void *calloc(size_t n, size_t size);
@@ -217,6 +229,17 @@ CFDictionaryRef CGSessionCopyCurrentDictionary(void);
 /* Seconds since the session's last event of a kind: state 0 is the session's own and the hardware's
  * together (kCGEventSourceStateCombinedSessionState), kind ~0 any input (kCGAnyInputEventType). */
 double CGEventSourceSecondsSinceLastEventType(int32_t state, uint32_t kind);
+/* Whether a mouse button is down, by every source of input (state 0); button 0 is the left one. */
+bool CGEventSourceButtonState(int32_t state, uint32_t button);
+/* Mouse events of the agent's own, as a person's: kinds 1 down, 2 up, 5 moved, 6 dragged with the
+ * left button; tap 0 is where a person's own events enter (kCGHIDEventTap). */
+typedef struct __CGEvent *CGEventRef;
+CGEventRef CGEventCreateMouseEvent(void *source, uint32_t kind, CGPoint position, uint32_t button);
+void CGEventPost(uint32_t tap, CGEventRef event);
+#define kCGEventLeftMouseDown 1
+#define kCGEventLeftMouseUp 2
+#define kCGEventMouseMoved 5
+#define kCGEventLeftMouseDragged 6
 bool CGPreflightScreenCaptureAccess(void);
 bool CGRequestScreenCaptureAccess(void);
 size_t CGImageGetWidth(CGImageRef i);
@@ -236,6 +259,7 @@ AXError AXUIElementCopyElementAtPosition(AXUIElementRef application, float x, fl
 AXError AXUIElementCopyAttributeValue(AXUIElementRef e, CFStringRef attr, CFTypeRef *value);
 AXError AXUIElementSetAttributeValue(AXUIElementRef e, CFStringRef attr, CFTypeRef value);
 AXError AXUIElementPerformAction(AXUIElementRef e, CFStringRef action);
+AXError AXUIElementCopyActionNames(AXUIElementRef e, CFArrayRef *names);
 AXError AXUIElementSetMessagingTimeout(AXUIElementRef e, float seconds);
 AXValueRef AXValueCreate(int type, const void *value);
 bool AXValueGetValue(AXValueRef v, int type, void *out);
@@ -253,8 +277,16 @@ typedef unsigned long NSUInteger;
 typedef CGPoint NSPoint;
 typedef CGSize NSSize;
 typedef CGRect NSRect;
+typedef struct { NSUInteger location, length; } NSRange;
+#define NSNotFound ((NSUInteger)0x7fffffffffffffffL)
 
 id objc_getClass(const char *name);
+/* A class of the agent's own, made as it runs: the view a drag of its starts in. */
+typedef void (*IMP)(void);
+Class objc_allocateClassPair(Class superclass, const char *name, size_t extra);
+void objc_registerClassPair(Class cls);
+BOOL class_addMethod(Class cls, SEL name, IMP imp, const char *types);
+SEL sel_registerName(const char *name);
 
 #define NSUTF8StringEncoding 4
 #define NSBitmapImageFileTypePNG 4
@@ -304,6 +336,7 @@ id objc_getClass(const char *name);
 - (id)pasteboardItems;
 - (id)componentsJoinedByString:(id)separator;
 - (BOOL)isEqual:(id)other;
+- (BOOL)isKindOfClass:(Class)aClass;
 - (id)dataForType:(id)type;
 - (id)stringForType:(id)type;
 - (BOOL)setData:(id)data forType:(id)type;
@@ -315,6 +348,39 @@ id objc_getClass(const char *name);
 - (id)frontmostApplication;
 - (BOOL)openURL:(id)url;
 + (id)runningApplicationWithProcessIdentifier:(pid_t)pid;
++ (id)runningApplicationsWithBundleIdentifier:(id)bundle;
+- (BOOL)hasPrefix:(id)prefix;
+- (id)stringByAppendingString:(id)other;
+- (id)substringFromIndex:(NSUInteger)index;
+- (id)substringToIndex:(NSUInteger)index;
+- (NSRange)rangeOfString:(id)part;
+- (BOOL)launchApplication:(id)name;
+- (id)fullPathForApplication:(id)name;
+- (id)iconForFile:(id)path;
++ (id)sharedApplication;
+- (BOOL)setActivationPolicy:(NSInteger)policy;
+- (id)nextEventMatchingMask:(unsigned long long)mask untilDate:(id)date inMode:(id)mode dequeue:(BOOL)dequeue;
+- (void)sendEvent:(id)event;
++ (id)dateWithTimeIntervalSinceNow:(double)seconds;
+- (id)initWithContentRect:(NSRect)rect styleMask:(NSUInteger)style backing:(NSUInteger)backing defer:(BOOL)defer;
+- (void)setLevel:(NSInteger)level;
+- (void)setOpaque:(BOOL)opaque;
+- (void)setBackgroundColor:(id)color;
++ (id)colorWithWhite:(double)white alpha:(double)alpha;
+- (void)setIgnoresMouseEvents:(BOOL)ignores;
+- (void)setHasShadow:(BOOL)shadow;
+- (void)setReleasedWhenClosed:(BOOL)released;
+- (void)setContentView:(id)view;
+- (void)orderFrontRegardless;
+- (void)orderOut:(id)sender;
+- (void)setFrame:(NSRect)frame display:(BOOL)display;
+- (id)initWithFrame:(NSRect)frame;
+- (id)initWithPasteboardWriter:(id)writer;
+- (void)setDraggingFrame:(NSRect)frame contents:(id)contents;
+- (id)beginDraggingSessionWithItems:(id)items event:(id)event source:(id)source;
++ (id)pasteboardWithName:(id)name;
+- (BOOL)fileExistsAtPath:(id)path isDirectory:(BOOL *)directory;
+- (id)attributesOfItemAtPath:(id)path error:(id *)error;
 - (id)bundleIdentifier;
 - (id)localizedName;
 - (id)icon;
@@ -341,7 +407,19 @@ id objc_getClass(const char *name);
 - (BOOL)createDirectoryAtPath:(id)path withIntermediateDirectories:(BOOL)intermediate
                    attributes:(id)attributes error:(id *)error;
 - (BOOL)removeItemAtPath:(id)path error:(id *)error;
+- (id)contentsOfDirectoryAtPath:(id)path error:(id *)error;
+- (id)enumeratorAtPath:(id)path;
+- (id)nextObject;
+- (id)fileAttributes;
+- (double)timeIntervalSince1970;
+- (id)lowercaseString;
+- (BOOL)containsObject:(id)object;
+- (BOOL)hasSuffix:(id)suffix;
+- (NSInteger)code;
 - (id)stringByAppendingPathComponent:(id)component;
+- (void)removeObjectForKey:(id)key;
+- (void)removeObjectAtIndex:(NSUInteger)index;
+- (id)allKeys;
 - (NSUInteger)hash;
 @end
 

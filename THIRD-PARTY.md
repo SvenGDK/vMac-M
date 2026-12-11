@@ -9,6 +9,7 @@ vMac-M is free software under the [GNU General Public License](LICENSE), version
 | [Ambrosia](https://github.com/steelbrain/ambrosia) | `patches\ambrosia`, `dist` | GPL 2.0 or later, or LGPL 3.0 or later |
 | The libraries these use | `dist` | `licenses.txt` in `dist\programs.zip` has them all |
 | vMac-M's programs for Windows and its tools for macOS | `tools`, `guest`, `dist\tools.zip` | GPL 2.0 or later, as vMac-M. They use only the .NET Framework 4.8, which is part of Windows, and macOS's own libraries. |
+| [vscode-languageclient](https://github.com/microsoft/vscode-languageserver-node) 9.0.1 with vscode-languageserver-protocol, vscode-languageserver-types and vscode-jsonrpc, by Microsoft; minimatch, semver, brace-expansion, balanced-match | `vmac-m-vscode.vsix` in `dist\tools.zip` | MIT and ISC; `dist\THIRD-PARTY.txt` in the VSIX has their texts |
 
 `dist\programs.zip` is built from the source code that [docs/BUILDING.md](docs/BUILDING.md#what-it-builds) names, with the patches in this project. `dist\tools.zip` is built from `tools` and `guest`.
 
@@ -19,6 +20,9 @@ The build uses these, and ships none of them:
 | [.NET SDK](https://github.com/dotnet/sdk) | Compiles vMac-M's programs for Windows | MIT |
 | [Microsoft.NETFramework.ReferenceAssemblies](https://www.nuget.org/packages/Microsoft.NETFramework.ReferenceAssemblies) | What the .NET Framework 4.8 offers, for the compiler | MIT |
 | [MSYS2](https://www.msys2.org), [LLVM](https://llvm.org), [Rust](https://www.rust-lang.org) | Compile QEMU, Reims, Ambrosia and the agent for macOS | Their own licenses |
+| [Node.js](https://nodejs.org), TypeScript, esbuild, vsce, mocha, @vscode/test-electron | Build, pack and test the extension of Visual Studio Code | MIT, Apache 2.0 |
+| [Eclipse Temurin](https://adoptium.net) JDK, [Gradle](https://gradle.org), the Kotlin compiler and the IntelliJ Platform Gradle Plugin | Build and check the plugin for JetBrains IDEs | GPL 2.0 with the Classpath Exception, Apache 2.0 |
+| IntelliJ IDEA, from JetBrains | The plugin compiles against it; Gradle downloads it | JetBrains' own license |
 
 These are not part of vMac-M. It downloads them when you need them:
 

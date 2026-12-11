@@ -57,7 +57,8 @@ namespace VMacM.Xcode
             if (!Directory.Exists(full))
                 throw new VMacException($"The folder {full} does not exist.");
             if (full.StartsWith(@"\\", StringComparison.Ordinal))
-                throw new VMacException($"{full} is a folder of the network, which vMac-M can't pass on to macOS this way. " +
+                throw new VMacException(Wsl.SharedFolderRefusal(full) ??
+                                        $"{full} is a folder of the network, which vMac-M can't pass on to macOS this way. " +
                                         "Share it in the VM's settings, or work on a copy on a drive of this PC.");
             Directory.CreateDirectory(Root);
             var all = All();

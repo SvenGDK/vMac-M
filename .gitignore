@@ -3,3 +3,16 @@
 /build/work/
 /tools/obj/
 /tools/out/
+/tools/tests/
+/tools/PowerShell/vMacM/tests/
+/tools/vMac-M.Setup/Tests/
+/tools/vMac-M.VSCode/test/
+/tools/vMac-M.JetBrains/src/test/
+/tools/vMac-M/make-icon.ps1
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini

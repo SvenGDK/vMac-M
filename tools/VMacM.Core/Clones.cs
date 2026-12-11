@@ -172,6 +172,7 @@ namespace VMacM
                     Directory.Move(Paths.Long(vm.Dir), Paths.Long(target));
                     return true;
                 });
+                OpenWith.Unoffer(vm);
                 Shortcuts.Remove(vm);
                 Reims.UpdateVmList();
                 Log.Info($"{vm.Name}: a template now");
@@ -196,6 +197,7 @@ namespace VMacM
                 });
                 Reims.UpdateVmList();
                 Log.Info($"{template.Name}: a VM again");
+                OpenWith.Refresh();
                 return Vm.Open(target);
             });
         }
@@ -215,6 +217,7 @@ namespace VMacM
                     if (DiskWork.IsRunning(vm, kind))
                         throw new VMacException(busy);
                 HashSet<string> bases = Images.BasesOf(vm);
+                OpenWith.Unoffer(vm);
                 Shortcuts.Remove(vm);
                 if (!vm.IsTemplate)
                 {

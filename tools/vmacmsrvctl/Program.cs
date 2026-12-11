@@ -53,6 +53,7 @@ namespace VMacM.Vmacmsrvctl
             var p = new Cli.Program("vmacmsrvctl", "vMac-M on this PC: its settings, service, devices and system tools");
 
             p.Add("info", "[-j]", "Shows vMac-M's state on this PC.", Info).Opt("json", help: "JSON", shortName: "j");
+            CheckCommand.Register(p);
 
             p.Add("set", "[--backup-folder FOLDER] [--start-with-windows on|off] [--coherence-menu-bar on|off|always] [--developer-tools on|off]",
                     "Changes vMac-M's settings.", Set)
@@ -114,8 +115,10 @@ namespace VMacM.Vmacmsrvctl
             p.Add("usb-setup", "", "Downloads and installs usbipd-win " + Usb.UsbDevices.UsbipdVersion +
                     ", through which USB devices of this PC reach macOS. Windows asks for administrator rights.", UsbSetup);
 
+            WslCommands.Register(p);
+
             p.Add("disk-helper", "VM", "", DiskHelper, ValueKind.Vm).Hidden = true;
-            p.Add("usb-helper", "install MSI | share BUSID | share-apple BUSID | replug BUSID | unshare BUSID | unshare-apple BUSID | cleanup", "",
+            p.Add("usb-helper", "install MSI | share BUSID | share-kept BUSID | share-apple BUSID | replug BUSID | unshare BUSID | unshare-apple BUSID | cleanup", "",
                 UsbHelper, ValueKind.Text, ValueKind.Text).Hidden = true;
             return p;
         }
@@ -159,6 +162,8 @@ namespace VMacM.Vmacmsrvctl
             var media = Media.Versions();
             var mem = Native.Memory();
             string programsVersion = File.Exists(Path.Combine(Paths.Programs, "version.txt")) ? File.ReadAllText(Path.Combine(Paths.Programs, "version.txt")).Trim() : null;
+            // The graphics adapters a VM can draw with: "vmacmctl set VM --gpu" takes one by its number or name.
+            List<HostGpu> gpus = File.Exists(Paths.ReimsCtl) ? HostGpus.All() : new List<HostGpu>();
             var info = new Dictionary<string, object>
             {
                 ["version"] = typeof(Program).Assembly.GetName().Version.ToString(),
@@ -187,6 +192,7 @@ namespace VMacM.Vmacmsrvctl
                 ["availableMemoryBytes"] = (long)mem.AvailPhys,
                 ["processors"] = Environment.ProcessorCount,
                 ["windowsBuild"] = Installer.WindowsBuild,
+                ["graphicsAdapters"] = gpus.Select(x => new Dictionary<string, object> { ["number"] = x.Number, ["name"] = x.Name, ["id"] = x.Id }).ToList(),
             };
             if (a.Has("json"))
             {
@@ -202,7 +208,10 @@ namespace VMacM.Vmacmsrvctl
             Line("Service", info["service"]);
             Line("App", $"{info["app"]}{(Setup.Autostart ? ", starts as you sign in" : "")}");
             Line("PATH", Setup.OnPath ? "vmacmctl and vmacmsrvctl are on it" : "not on it: vmacmsrvctl setup");
-            Line("Developer tools", DeveloperTools.On ? "on: Visual Studio's extension, Xcode in the VMs" : "off: vmacmsrvctl set --developer-tools on");
+            Line("Developer tools", DeveloperTools.On ? "on: the extensions of Visual Studio, Visual Studio Code and the JetBrains IDEs, Xcode in the VMs"
+                : "off: vmacmsrvctl set --developer-tools on");
+            for (int i = 0; i < gpus.Count; i++)
+                Line(i == 0 ? "Graphics adapters" : "", $"{gpus[i].Number}: {gpus[i].Name} [{gpus[i].Id}]");
             Line("Backups", Backups.Root + (Backups.FileHistoryOn ? ", kept by File History" : ", File History is off"));
             Line("Docker Desktop", DockerBridge.DockerRunning ? "running" : "not running");
             Line("Smart card readers", info["smartCardReaders"]);
@@ -396,7 +405,7 @@ namespace VMacM.Vmacmsrvctl
 
         static bool Confirm(string question)
         {
-            if (Console.IsInputRedirected)
+            if (Wsl.InputRedirected)
                 throw new VMacException(question + " Add --yes to confirm.");
             Console.Write(question + " [y/N] ");
             string answer = Console.ReadLine()?.Trim().ToLowerInvariant();
@@ -564,7 +573,10 @@ namespace VMacM.Vmacmsrvctl
                     Usb.UsbDevices.InstallElevated(value);
                     break;
                 case "share":
-                    Usb.UsbDevices.ShareElevated(value, true);
+                    Usb.UsbDevices.ShareElevated(value);
+                    break;
+                case "share-kept":
+                    Usb.UsbDevices.ShareKeptElevated(value);
                     break;
                 case "share-apple":
                     Usb.AppleUsb.ShareElevated(value);
@@ -573,13 +585,13 @@ namespace VMacM.Vmacmsrvctl
                     Usb.UsbDevices.ReplugElevated(value);
                     break;
                 case "unshare":
-                    Usb.UsbDevices.ShareElevated(value, false);
+                    Usb.UsbDevices.UnshareElevated(value);
                     break;
                 case "unshare-apple":
                     Usb.AppleUsb.UnshareElevated(value);
                     break;
                 default:
-                    throw new UsageException("install, share, share-apple, replug, unshare, unshare-apple or cleanup.");
+                    throw new UsageException("install, share, share-kept, share-apple, replug, unshare, unshare-apple or cleanup.");
             }
             return 0;
         }

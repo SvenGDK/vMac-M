@@ -38,8 +38,11 @@ Run it again after you changed something. It builds only what changed. After a c
 | Reims, the graphics card that QEMU gives macOS | [reims-vgpu](https://github.com/steelbrain/reims-vgpu), commit `fdc1ecbbb56d` | `patches\reims` | `dist\programs.zip` |
 | `reims-ctl` and `reims-restore`, which install and start macOS | the same | `patches\reims` | `dist\programs.zip` |
 | Ambrosia 0.1.3+vmac-m.1, the firmware that starts macOS | [ambrosia](https://github.com/steelbrain/ambrosia), commit `1b924d95f077` (release 0.1.3) | `patches\ambrosia` | `dist\programs.zip` |
-| vMac-M's tools for macOS: its agent (`vmac-agent`, in macOS **vMac-M Agent**), Docker's relay (`vmac-docker`, **vMac-M Docker**) and the build service of the developer tools (`vmac-xcode`) | `guest` | | `dist\tools.zip` |
-| vMac-M's programs for Windows: `vMac-M.exe` (the Control Center, Coherence, the clipboard), `vmacmctl.exe`, `vmacmsrvctl.exe`, `vMacService.exe` | `tools` | | `dist\tools.zip` |
+| vMac-M's tools for macOS: its agent (`vmac-agent`, in macOS **vMac-M Agent**), Docker's relay (`vmac-docker`, **vMac-M Docker**) the build service of the developer tools (`vmac-xcode`), and the command `vmac-open` with the script of the app **Open in Windows** | `guest` | | `dist\tools.zip` |
+| vMac-M's programs for Windows: `vMac-M.exe` (the Control Center, Coherence, the clipboard), `vmacmctl.exe`, `vmacmsrvctl.exe`, `vMacService.exe`, and `MacApp.exe`, which each Mac app under **Open with** gets a copy of | `tools` | | `dist\tools.zip` |
+| The PowerShell module `vMacM` | `tools\PowerShell\vMacM` | | `dist\tools.zip` |
+| The extensions for Visual Studio and Visual Studio Code, and the plugin for JetBrains IDEs | `tools\vMac-M.VisualStudio`, `tools\vMac-M.VSCode`, `tools\vMac-M.JetBrains` | | `dist\tools.zip` |
+| Setup | `tools\vMac-M.Setup` | | `Setup.exe` beside `Install.cmd`, and `dist\vMac-M-Setup.exe`, the single download: Setup with vMac-M's files appended |
 
 The drivers for macOS come finished, in the source code of Reims. Building them needs a Mac with Xcode: `make -C guest prebuilt-arm64e`
 
@@ -52,6 +55,12 @@ The agent for macOS is Objective-C, Docker's relay and the build service plain C
 vMac-M's programs for Windows are C# for the .NET Framework 4.8, which Windows 10 and 11 bring. The build downloads the .NET SDK 10.0.404 into its folder to compile them, and the reference assemblies of the .NET Framework from NuGet: they need no Visual Studio.
 
 The extension of Visual Studio (`tools\vMac-M.VisualStudio`) is a VSIX, which only Visual Studio's own MSBuild builds. Where Visual Studio 2022 (17.14 or later) or 2026 is installed, the build finds its MSBuild and puts `vMac-M.vsix` into `tools.zip`; elsewhere `tools.zip` has no extension, and says so. The VSIX holds the extension, its test adapter (`tools\VMacM.TestAdapter`), the project and item templates, and the grammars of Swift and Objective-C. Two small assemblies in `tools\Refs` carry the names of Visual Studio's template wizard and Test Explorer interfaces at an old version, which every Visual Studio redirects to its own, so that one VSIX serves Visual Studio 2022 and 2026; they are compiled against and never shipped. `tools\MSBuild` holds the MSBuild files of projects of the Mac, which `tools.zip` carries as well.
+
+The extension of Visual Studio Code (`tools\vMac-M.VSCode`) is TypeScript. The build downloads Node.js 26.15.0 into its folder (41 MB), gets the packages that `package-lock.json` names from npm, bundles the extension with its one library, vscode-languageclient, into one file, and puts `vmac-m-vscode.vsix` (137 KB) into `tools.zip`.
+
+The plugin for JetBrains IDEs (`tools\vMac-M.JetBrains`) is Kotlin for the IntelliJ Platform, which Gradle 9.9.3 builds through its wrapper. The build downloads a JDK (Temurin 25.0.5.1) for Gradle, and Gradle downloads itself, the Kotlin compiler and IntelliJ IDEA 2026.3.1, which the plugin compiles against: 2 GB of downloads and 7 GB of the build folder. `vMac-M.JetBrains.zip` goes into `tools.zip`. In that folder, `gradlew verifyPlugin` checks the plugin against Rider and IntelliJ IDEA.
+
+Setup (`tools\vMac-M.Setup`) is one program without a file beside it. `Setup.exe /pack FOLDER /out FILE` appends vMac-M's files to a copy of itself as a ZIP archive, which makes the single download.
 
 ## By hand
 
@@ -160,10 +169,10 @@ These are the steps of `build\build.sh`, to run one at a time.
 9. Build vMac-M's programs for Windows, in PowerShell, with the .NET SDK 8 or later:
 
    ```powershell
-   foreach ($p in 'vMac-M', 'vmacmctl', 'vmacmsrvctl', 'vMacService') { dotnet build D:\VM\tools\$p\$p.csproj -c Release }
+   foreach ($p in 'vMac-M', 'vmacmctl', 'vmacmsrvctl', 'vMacService', 'vMac-M.OpenWith', 'vMac-M.Setup') { dotnet build D:\VM\tools\$p\$p.csproj -c Release }
    ```
 
-   They land in `tools\out\Release`. `build\build.ps1` packs them, with the tools for macOS, the files of `guest` and `macos\settings.sh`, into `dist\tools.zip`.
+   They land in `tools\out\Release`. `build\build.ps1` packs them, with the PowerShell module, the extensions for the editors, the tools for macOS, the files of `guest` and `macos\settings.sh`, into `dist\tools.zip`, puts `Setup.exe` beside `Install.cmd` and makes `dist\vMac-M-Setup.exe`.
 
 ## Set up macOS by hand
 

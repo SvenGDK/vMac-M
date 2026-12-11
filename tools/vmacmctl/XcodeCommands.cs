@@ -60,6 +60,46 @@ namespace VMacM.Vmacmctl
                 }
             }
 
+            p.Add("xcode-tests", "PROJECT [-j]",
+                    "Lists the tests of a project as its sources on Windows declare them, with the file and line of each. It needs no VM and no build.",
+                    Tests, ValueKind.File)
+                .Opt("json", help: "JSON", shortName: "j");
+
+            Command archive = p.Add("xcode-archive",
+                "PROJECT [--vm VM] [--scheme S] [--configuration C] [--destination D] [--method M] [--out FOLDER] [--export-options FILE] [-j]",
+                "Archives a scheme in macOS and brings what Xcode exports of it to Windows: an .ipa for a device, the app or an installer " +
+                "package for the Mac.", Archive, ValueKind.File);
+            BuildOptions(archive);
+            archive.Options.First(o => o.Name == "configuration").Help = "Debug or Release (Release)";
+            archive.Options.First(o => o.Name == "destination").Help = "mac or generic:PLATFORM, such as generic:iOS (what the scheme's app is for)";
+            archive.Opt("method", help: "how Xcode exports the archive (debugging)", choices: XcodeArchive.Methods)
+                .Opt("out", ValueKind.Folder, "the folder of Windows the exported files go to (build\\archive in the project's folder)", valueName: "FOLDER")
+                .Opt("export-options", ValueKind.File, "a property list of export options of your own, as Xcode's Organizer writes one", valueName: "FILE")
+                .Opt("json", help: "the archive and the exported files as JSON, on the last line", shortName: "j");
+
+            Command simulator = p.Add("xcode-simulator",
+                "ACTION [DEVICE] [VALUE...] [--vm VM] [--out FILE] [--seconds N] [--codec h264|hevc] [-j]",
+                "Works with the simulated devices of Xcode's Simulator: " + string.Join(", ", SimulatorActions) + ".",
+                SimulatorCommand, ValueKind.Choice, ValueKind.Text);
+            simulator.ArgumentChoices = new[] { SimulatorActions };
+            simulator.Opt("vm", ValueKind.Vm, "the VM", valueName: "VM")
+                .Opt("window", help: "starts a VM that is off with its window")
+                .Opt("xcode", ValueKind.Text, "the Xcode: its path or version", valueName: "X")
+                .Opt("out", ValueKind.File, "screenshot, record: the file of Windows the picture or video goes to", valueName: "FILE")
+                .Opt("seconds", ValueKind.Number, "record: stops after this many seconds", valueName: "N")
+                .Opt("codec", help: "record: the video's codec (h264)", choices: new[] { "h264", "hevc" })
+                .Opt("json", help: "list: JSON", shortName: "j");
+
+            p.Add("xcode-log", "[--vm VM] [--destination D] [--process NAME] [--predicate P] [--level default|info|debug]",
+                    "Shows the log of macOS, or of a simulated device, as it is written, until Ctrl+C.", LogStream)
+                .Opt("vm", ValueKind.Vm, "the VM", valueName: "VM")
+                .Opt("window", help: "starts a VM that is off with its window")
+                .Opt("xcode", ValueKind.Text, "the Xcode: its path or version", valueName: "X")
+                .Opt("destination", ValueKind.Text, "mac or simulator:NAME-OR-ID (mac)", valueName: "D")
+                .Opt("process", ValueKind.Text, "only what this program writes", valueName: "NAME")
+                .Opt("predicate", ValueKind.Text, "a filter as macOS's log command takes it, such as 'subsystem == \"com.example.app\"'", valueName: "P")
+                .Opt("level", help: "how much it shows (default)", choices: new[] { "default", "info", "debug" });
+
             Command run = p.Add("xcode-run",
                 "PROJECT [--vm VM] [--scheme S] [--configuration C] [--destination D] [--no-build] [--env NAME=VALUE] [--cd FOLDER] [--pause] [-- ARG...]",
                 "Builds a project and starts what it made: a Mac program here in the console, a Mac app on macOS's screen, an app in a simulated " +
@@ -469,6 +509,314 @@ namespace VMacM.Vmacmctl
             else
                 foreach (TestCase t in tests)
                     Console.WriteLine(t.Id);
+            return 0;
+        }
+
+        // ------------------------------------------------------------------ archive
+
+        static int Archive(Args a)
+        {
+            bool msbuild = a.Has("msbuild");
+            Session s = Connect(a);
+            MacProject project = MacProject.Find(a.Arg(0, "PROJECT"));
+            RequireXcodeReady(s);
+            Sync(s, project, a);
+            var r = new BuildRequest
+            {
+                Project = project,
+                Scheme = a.Get("scheme"),
+                Configuration = a.Get("configuration") ?? "Release",
+                Action = "archive",
+                Xcode = a.Get("xcode"),
+                Verbose = a.Has("verbose"),
+            };
+            r.ExtraArguments.AddRange(a.All("xcode-arg"));
+            if (string.IsNullOrEmpty(r.Scheme))
+                r.Scheme = Schemes.First(s.Bridge, project, s.DeveloperDir);
+            r.Destination = a.Get("destination") is string named ? Destination.Parse(named) : XcodeArchive.DestinationOf(s.Bridge, r, s.DeveloperDir, s.Env.Home);
+            if (r.Destination.Kind == Destination.Kinds.Simulator || r.Destination.Kind == Destination.Kinds.Device)
+                throw new UsageException("an archive is for every device of a platform: --destination generic:iOS, or mac.");
+            string method = a.Get("method") ?? "debugging";
+            string output = Path.GetFullPath(a.Get("out") ?? Path.Combine(project.WindowsFolder, "build", "archive"));
+            string options = a.Get("export-options") is string file ? Path.GetFullPath(file) : null;
+            TextWriter log = null;
+            if (a.Get("log") is string logFile)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logFile)));
+                log = new StreamWriter(logFile, false, new UTF8Encoding(false));
+            }
+            Console.WriteLine($"Archiving {r.Scheme} ({r.Configuration}) for {DestinationName(r.Destination)} in {s.Vm.DisplayName}, with " +
+                              $"{s.DeveloperDir.Replace("/Contents/Developer", "")}");
+            ArchiveOutcome o;
+            try
+            {
+                o = XcodeArchive.Run(s.Bridge, s.Map, r, method, options, output, s.DeveloperDir, s.Env.Home, Console.WriteLine, log, CtrlC());
+            }
+            finally
+            {
+                log?.Dispose();
+            }
+            foreach (string note in o.Notes)
+                Console.WriteLine(note);
+            foreach (string made in o.Files)
+                Console.WriteLine($"Exported {made} ({Output.Bytes(new FileInfo(made).Length)})");
+            BuildOutcome b = o.Build;
+            string time = b.Time.TotalSeconds < 90 ? $"{b.Time.TotalSeconds:0.0} s" : $"{b.Time.TotalMinutes:0.0} min";
+            if (b.Cancelled)
+                Console.WriteLine($"Archiving stopped after {time}.");
+            else
+                Console.WriteLine($"{(b.Succeeded ? "Done" : "Failed")} after {time}: {b.Errors} errors, {b.Warnings} warnings.");
+            if (!b.Succeeded && b.Errors == 0 && msbuild && !b.Cancelled)
+                Console.WriteLine($"xcodebuild : error : Archiving {r.Scheme} failed with exit code {b.ExitCode}. The output above has the reason.");
+            if (a.Has("json") && b.Succeeded)
+                Console.WriteLine(Json.Write(new Dictionary<string, object> { ["archive"] = o.MacArchive, ["files"] = o.Files }));
+            return b.Succeeded ? 0 : b.Cancelled ? 130 : 1;
+        }
+
+        // ------------------------------------------------------------------ the Simulator
+
+        static readonly string[] SimulatorActions =
+        {
+            "list", "boot", "shutdown", "erase", "screenshot", "record", "open-url", "install", "uninstall", "launch", "terminate", "push",
+            "appearance", "location",
+        };
+
+        static int SimulatorCommand(Args a)
+        {
+            string action = a.Arg(0, "action: " + string.Join(", ", SimulatorActions));
+            if (Array.IndexOf(SimulatorActions, action) < 0)
+                throw new UsageException($"\"{action}\" is no action. Use one of: {string.Join(", ", SimulatorActions)}.");
+            Session s = Connect(a, a.Has("json"));
+            RequireXcodeReady(s);
+            if (!MacEnvironment.IsXcode(s.DeveloperDir))
+                throw new VMacException("The Simulator comes with Xcode, which macOS does not have: it has only the command line tools.");
+            Action<string> status = t => Console.Error.WriteLine(t + "...");
+            if (action == "list")
+            {
+                List<AppleDevice> all = Devices.Simulators(s.Bridge, s.DeveloperDir);
+                if (a.Has("json"))
+                {
+                    Output.Json(all.Select(d => new Dictionary<string, object>
+                    {
+                        ["id"] = d.Id, ["name"] = d.Name, ["platform"] = d.Platform, ["os"] = d.OsVersion, ["state"] = d.State,
+                        ["destination"] = d.Destination.ToString(),
+                    }).ToList());
+                    return 0;
+                }
+                Output.Table(new[] { "NAME", "SYSTEM", "STATE", "ID" },
+                    all.Select(d => (IList<string>)new[] { d.Name, d.Platform + " " + d.OsVersion, d.State, d.Id }));
+                return 0;
+            }
+            AppleDevice sim = Devices.FindSimulator(s.Bridge, s.DeveloperDir, a.Arg(1, "device: its name or identifier, as \"xcode-simulator list\" shows them"));
+            string Value(int i, string what) => a.Arg(i, what);
+            switch (action)
+            {
+                case "boot":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Console.WriteLine($"{sim.Name} runs.");
+                    return 0;
+                case "shutdown":
+                    Simulator.Shutdown(s.Bridge, s.DeveloperDir, sim);
+                    Console.WriteLine($"{sim.Name} is off.");
+                    return 0;
+                case "erase":
+                    Simulator.Erase(s.Bridge, s.DeveloperDir, sim);
+                    Console.WriteLine($"{sim.Name} is as new: its apps, files and settings are gone.");
+                    return 0;
+                case "screenshot":
+                {
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    string file = a.Get("out") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "vMac-M",
+                        $"{FileName(sim.Name)} {DateTime.Now:yyyy-MM-dd HH.mm.ss}.png");
+                    file = Path.GetFullPath(file);
+                    Simulator.Screenshot(s.Bridge, s.DeveloperDir, sim, file);
+                    Console.WriteLine(file);
+                    return 0;
+                }
+                case "record":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    return Record(s, sim, a);
+                case "open-url":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.OpenUrl(s.Bridge, s.DeveloperDir, sim, Value(2, "address to open"));
+                    Console.WriteLine($"{sim.Name} opens {a.Positional[2]}.");
+                    return 0;
+                case "install":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Install(s.Bridge, s.DeveloperDir, sim, Value(2, "app: an .app folder of a build for the Simulator, or a ZIP file of one"));
+                    Console.WriteLine($"{sim.Name} has {Path.GetFileName(a.Positional[2].TrimEnd('\\'))}.");
+                    return 0;
+                case "uninstall":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Uninstall(s.Bridge, s.DeveloperDir, sim, Value(2, "app's bundle identifier"));
+                    Console.WriteLine($"{a.Positional[2]} is gone from {sim.Name}.");
+                    return 0;
+                case "launch":
+                {
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    string process = Simulator.Launch(s.Bridge, s.DeveloperDir, sim, Value(2, "app's bundle identifier"), a.Positional.Skip(3));
+                    Console.WriteLine($"{a.Positional[2]} runs in {sim.Name} as process {process}.");
+                    return 0;
+                }
+                case "terminate":
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Terminate(s.Bridge, s.DeveloperDir, sim, Value(2, "app's bundle identifier"));
+                    Console.WriteLine($"{a.Positional[2]} ended in {sim.Name}.");
+                    return 0;
+                case "push":
+                {
+                    string bundle = Value(2, "app's bundle identifier");
+                    string payload = Path.GetFullPath(Value(3, "file with the notification as JSON"));
+                    if (!File.Exists(payload))
+                        throw new VMacException($"There is no {payload}.");
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Push(s.Bridge, s.DeveloperDir, sim, bundle, File.ReadAllBytes(payload));
+                    Console.WriteLine($"{sim.Name} got the notification for {bundle}.");
+                    return 0;
+                }
+                case "appearance":
+                {
+                    string look = Value(2, "appearance: light or dark").ToLowerInvariant();
+                    if (look != "light" && look != "dark")
+                        throw new UsageException("the appearance is light or dark.");
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Appearance(s.Bridge, s.DeveloperDir, sim, look);
+                    Console.WriteLine($"{sim.Name} looks {look}.");
+                    return 0;
+                }
+                default: // location
+                {
+                    string place = Value(2, "place as LATITUDE,LONGITUDE, or clear");
+                    bool clear = place.Equals("clear", StringComparison.OrdinalIgnoreCase);
+                    string[] parts = place.Split(',');
+                    if (!clear && (parts.Length != 2 ||
+                                   !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double lat) ||
+                                   !double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double lon) ||
+                                   lat < -90 || lat > 90 || lon < -180 || lon > 180))
+                        throw new UsageException("the place is LATITUDE,LONGITUDE, such as 52.52,13.405, or clear. One that begins with a minus sign comes after --.");
+                    Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, status);
+                    Simulator.Location(s.Bridge, s.DeveloperDir, sim, clear ? null : place);
+                    Console.WriteLine(clear ? $"{sim.Name} is at no set place." : $"{sim.Name} is at {place}.");
+                    return 0;
+                }
+            }
+        }
+
+        /// <summary>A name as a file of Windows may have it.</summary>
+        static string FileName(string name) => new string(name.Select(c => Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 ? '-' : c).ToArray());
+
+        /// <summary>
+        /// Records the device's screen into a video on Windows: until Ctrl+C, or for --seconds. The
+        /// Simulator writes the video in macOS, where the graphics card of the PC encodes it, and the
+        /// file comes to Windows once it is whole.
+        /// </summary>
+        static int Record(Session s, AppleDevice sim, Args a)
+        {
+            string output = Path.GetFullPath(a.Get("out") ?? throw new UsageException("record needs the video's file: --out FILE.mp4"));
+            string ext = Path.GetExtension(output).ToLowerInvariant();
+            if (ext != ".mp4" && ext != ".mov")
+                throw new UsageException("the video is an .mp4 or .mov file.");
+            int seconds = a.Int("seconds", 0, 0, 86400);
+            string mac = $"/tmp/vmac-m-record-{Guid.NewGuid():n}{ext}";
+            RemoteCommand c = Simulator.RecordCommand(s.DeveloperDir, sim, mac, a.Get("codec") ?? "h264");
+            var said = new StringBuilder();
+            c.OnError = (b, o, n) =>
+            {
+                lock (said)
+                    said.Append(Encoding.UTF8.GetString(b, o, n));
+            };
+            try
+            {
+                using (var stop = new ManualResetEventSlim(false))
+                using (RemoteProcess p = s.Bridge.Start(c))
+                {
+                    p.CloseInput();
+                    var drain = p.StandardOutput.CopyToAsync(Stream.Null);
+                    Console.CancelKeyPress += (o, e) =>
+                    {
+                        e.Cancel = true;
+                        stop.Set();
+                    };
+                    // The Simulator says once the first picture is in the video: the time counts from there.
+                    bool Recording()
+                    {
+                        lock (said)
+                            return said.ToString().IndexOf("Recording started", StringComparison.Ordinal) >= 0;
+                    }
+                    for (int i = 0; i < 600 && !Recording() && !p.HasExited && !stop.IsSet; i++)
+                        stop.Wait(100);
+                    if (Recording())
+                        Console.Error.WriteLine(seconds > 0
+                            ? $"Recording {sim.Name}'s screen for {seconds} seconds; Ctrl+C ends it sooner."
+                            : $"Recording {sim.Name}'s screen; Ctrl+C ends it.");
+                    DateTime started = DateTime.UtcNow;
+                    while (!p.HasExited && !stop.IsSet && (seconds == 0 || (DateTime.UtcNow - started).TotalSeconds < seconds))
+                        stop.Wait(200);
+                    if (!p.HasExited)
+                        p.Signal(RemoteProcess.Sigint);
+                    if (!p.Exited.Wait(180000))
+                    {
+                        p.Kill();
+                        throw new VMacException($"The Simulator did not finish the video of {sim.Name}.");
+                    }
+                    if (p.Exited.Result != 0)
+                    {
+                        string why;
+                        lock (said)
+                            why = said.ToString().Trim();
+                        throw new VMacException($"The Simulator did not record {sim.Name}: {why}");
+                    }
+                }
+                long size = MacFiles.Fetch(s.Bridge, mac, output);
+                Console.WriteLine(output);
+                Console.Error.WriteLine($"The video has {Output.Bytes(size)}.");
+                return 0;
+            }
+            finally
+            {
+                s.Bridge.Run(new RemoteCommand("/bin/rm", "-f", "--", mac), 30000);
+            }
+        }
+
+        // ------------------------------------------------------------------ the log
+
+        static int LogStream(Args a)
+        {
+            Destination d = Destination.Parse(a.Get("destination"));
+            if (d.Kind != Destination.Kinds.Mac && d.Kind != Destination.Kinds.Simulator)
+                throw new VMacException("xcode-log shows the log of macOS (mac) or of a simulated device (simulator:NAME). An app on a connected " +
+                                        "device shows what it prints where \"vmacmctl xcode-run\" starts it.");
+            Session s = Connect(a, true);
+            AppleDevice sim = null;
+            if (d.Kind == Destination.Kinds.Simulator)
+            {
+                RequireXcodeReady(s);
+                sim = Devices.FindSimulator(s.Bridge, s.DeveloperDir, d.Id);
+                Simulator.EnsureBooted(s.Bridge, s.DeveloperDir, sim, t => Console.Error.WriteLine(t + "..."));
+            }
+            return Attach(s.Bridge, Simulator.LogCommand(s.DeveloperDir, sim, a.Get("process"), a.Get("predicate"), a.Get("level")));
+        }
+
+        /// <summary>
+        /// The tests an editor lists before anything is built: XCTest cases, Swift Testing tests and
+        /// Objective-C test methods, read from the project and its source files on Windows.
+        /// </summary>
+        static int Tests(Args a)
+        {
+            MacProject project = MacProject.Find(a.Arg(0, "PROJECT"));
+            List<SourceTest> tests = SourceTests.Find(project);
+            if (a.Has("json"))
+            {
+                Output.Json(tests.Select(t => new Dictionary<string, object>
+                {
+                    ["id"] = t.Id, ["target"] = t.Target, ["suite"] = t.Suite, ["name"] = t.Name, ["file"] = t.File ?? "", ["line"] = t.Line,
+                }).ToList());
+                return 0;
+            }
+            foreach (SourceTest t in tests)
+                Console.WriteLine(t.Id);
+            if (tests.Count == 0)
+                Console.Error.WriteLine($"{project.Name} declares no tests: they count in a test target of the Xcode project, or in the package's Tests folder.");
             return 0;
         }
 

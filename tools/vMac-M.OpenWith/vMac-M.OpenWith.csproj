@@ -1,0 +1,15 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>MacApp</AssemblyName>
+    <RootNamespace>VMacM.OpenWith</RootNamespace>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <!-- No icon of its own: vMac-M gives each copy the icon of the Mac app it stands for (OpenWith.cs). -->
+    <AssemblyTitle>A Mac app of vMac-M</AssemblyTitle>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>

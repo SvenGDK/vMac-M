@@ -104,6 +104,8 @@ A VM that is off starts without a window for the build; **Tools > Options > vMac
 
 From a Developer PowerShell, `msbuild MyApp.macproj` builds the same way, and `msbuild MyApp.macproj -t:Test` runs the tests.
 
+**Extensions > vMac-M > Archive**, also in the project's own menu, archives the project in Xcode for Release and brings what Xcode exports to `build\archive` beside the project file: an `.ipa` for iOS, or the app as a ZIP file or an installer package for the Mac. It asks how Xcode exports first: for debugging, release testing, App Store Connect, enterprise, Developer ID or as the Mac app itself. Explorer opens the folder when it is done.
+
 ## Where it runs: the Mac destination
 
 The **Mac destination** box on the vMac-M toolbar sets where the startup project builds and runs:
@@ -131,6 +133,14 @@ Breakpoints, stepping, the call stack, Locals, Watch, DataTips and conditional b
 **Ctrl+F5** (Start Without Debugging) runs the program in a console window of Windows, with its input and output, and keeps the window open until you press a key.
 
 The first debug session turns on macOS's developer mode, so that the debugger needs no password.
+
+Three more commands of **Extensions > vMac-M** work with the project's Mac destination:
+
+| Command | |
+|---|---|
+| Show the Log of the Mac Destination | What the Mac, or the simulated device, writes to its log, in the Output window's **vMac-M** pane, until you stop it in the task status center at the bottom left |
+| Save a Picture of the Simulator's Screen | A PNG file in `Pictures\vMac-M`, shown in Explorer |
+| Open a Link in the Simulator | Opens a web address, or a link of your app such as `myapp://item/1`, in the simulated device |
 
 ## Tests
 
@@ -186,6 +196,9 @@ vmacmctl xcode-build C:\Projects\MyApp --destination "simulator:iPhone 17"
 vmacmctl xcode-test C:\Projects\MyApp --results results.json
 vmacmctl xcode-run C:\Projects\MyTool -- --verbose input.txt
 vmacmctl xcode-destinations
+vmacmctl xcode-archive C:\Projects\MyApp --method app-store-connect
+vmacmctl xcode-simulator record "iPhone 17" --out demo.mp4 --seconds 20
+vmacmctl xcode-log --destination "simulator:iPhone 17" --process MyApp
 ```
 
 [CLI.md](CLI.md#xcode) lists them all.

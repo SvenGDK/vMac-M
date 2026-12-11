@@ -95,6 +95,49 @@
           <CommandName>vMacM.SyncToMac</CommandName>
         </Strings>
       </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdArchive" priority="0x0130" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Archive...</ButtonText>
+          <ToolTipText>Archives the project of the Mac in Xcode and brings what Xcode exports to Windows: an .ipa, the app or an installer package</ToolTipText>
+          <CommandName>vMacM.Archive</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdDeviceLog" priority="0x0140" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Show the Log of the Mac Destination</ButtonText>
+          <ToolTipText>Shows what the Mac, or the simulated device the project runs in, writes to its log, in the Output window, until you stop it</ToolTipText>
+          <CommandName>vMacM.DeviceLog</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdSimulatorScreenshot" priority="0x0150" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Save a Picture of the Simulator's Screen</ButtonText>
+          <CommandName>vMacM.SimulatorScreenshot</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdSimulatorOpenUrl" priority="0x0160" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProject" />
+        <CommandFlag>DefaultDisabled</CommandFlag>
+        <Strings>
+          <ButtonText>Open a Link in the Simulator...</ButtonText>
+          <CommandName>vMacM.SimulatorOpenUrl</CommandName>
+        </Strings>
+      </Button>
+      <Button guid="guidVMacMCmdSet" id="cmdContextArchive" priority="0x0120" type="Button">
+        <Parent guid="guidVMacMCmdSet" id="grpProjectContext" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Archive...</ButtonText>
+          <CommandName>vMacM.ContextArchive</CommandName>
+        </Strings>
+      </Button>
       <Button guid="guidVMacMCmdSet" id="cmdRestartLanguageServer" priority="0x0100" type="Button">
         <Parent guid="guidVMacMCmdSet" id="grpTools" />
         <Strings>
@@ -163,6 +206,7 @@
     <VisibilityItem guid="guidVMacMCmdSet" id="toolbarVMacM" context="guidSolutionContext" />
     <VisibilityItem guid="guidVMacMCmdSet" id="cmdContextOpenInXcode" context="guidMacProjectContext" />
     <VisibilityItem guid="guidVMacMCmdSet" id="cmdContextSyncToMac" context="guidMacProjectContext" />
+    <VisibilityItem guid="guidVMacMCmdSet" id="cmdContextArchive" context="guidMacProjectContext" />
   </VisibilityConstraints>
 
   <Symbols>
@@ -188,6 +232,11 @@
       <IDSymbol name="cmdToolbarVirtualMacs" value="0x0109" />
       <IDSymbol name="cmdContextOpenInXcode" value="0x010A" />
       <IDSymbol name="cmdContextSyncToMac" value="0x010B" />
+      <IDSymbol name="cmdArchive" value="0x010C" />
+      <IDSymbol name="cmdContextArchive" value="0x010D" />
+      <IDSymbol name="cmdDeviceLog" value="0x010E" />
+      <IDSymbol name="cmdSimulatorScreenshot" value="0x010F" />
+      <IDSymbol name="cmdSimulatorOpenUrl" value="0x0112" />
       <IDSymbol name="cmdDestination" value="0x0110" />
       <IDSymbol name="cmdDestinationList" value="0x0111" />
     </GuidSymbol>

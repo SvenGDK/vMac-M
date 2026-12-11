@@ -58,8 +58,124 @@ namespace VMacM.Usb
         byte configuration;
         volatile bool closing;
 
+        /// <summary>
+        /// A line for each packet of QEMU and each answer to it, without the data they carry, in the
+        /// file the environment variable VMACM_USB_TRACE names: it shows what macOS asks of a device
+        /// that does not work, and what the device says. Null where the variable names none.
+        /// </summary>
+        readonly TextWriter trace = OpenTrace();
+
+        static TextWriter OpenTrace()
+        {
+            string file = Environment.GetEnvironmentVariable("VMACM_USB_TRACE");
+            if (string.IsNullOrWhiteSpace(file))
+                return null;
+            try
+            {
+                var stream = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                return TextWriter.Synchronized(new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true });
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException)
+            {
+                return null;
+            }
+        }
+
+        void Trace(string line)
+        {
+            try
+            {
+                trace?.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + line);
+            }
+            catch (Exception e) when (e is IOException || e is ObjectDisposedException)
+            {
+            }
+        }
+
+        static readonly Dictionary<uint, string> PacketNames = new Dictionary<uint, string>
+        {
+            [Hello] = "hello", [DeviceConnect] = "device-connect", [DeviceDisconnect] = "device-disconnect", [Reset] = "reset",
+            [InterfaceInfo] = "interface-info", [EpInfo] = "ep-info", [SetConfiguration] = "set-configuration",
+            [GetConfiguration] = "get-configuration", [ConfigurationStatus] = "configuration-status", [SetAltSetting] = "set-alt-setting",
+            [GetAltSetting] = "get-alt-setting", [AltSettingStatus] = "alt-setting-status", [StartIsoStream] = "start-iso-stream",
+            [StopIsoStream] = "stop-iso-stream", [IsoStreamStatus] = "iso-stream-status", [StartInterruptReceiving] = "start-interrupt-receiving",
+            [StopInterruptReceiving] = "stop-interrupt-receiving", [InterruptReceivingStatus] = "interrupt-receiving-status",
+            [AllocBulkStreams] = "alloc-bulk-streams", [FreeBulkStreams] = "free-bulk-streams", [BulkStreamsStatus] = "bulk-streams-status",
+            [CancelDataPacket] = "cancel", [FilterReject] = "filter-reject", [FilterFilter] = "filter", [DeviceDisconnectAck] = "device-disconnect-ack",
+            [StartBulkReceiving] = "start-bulk-receiving", [StopBulkReceiving] = "stop-bulk-receiving", [ControlPacket] = "control",
+            [BulkPacket] = "bulk", [IsoPacket] = "iso", [InterruptPacket] = "interrupt",
+        };
+
+        static readonly string[] StatusNames = { "ok", "cancelled", "invalid", "io-error", "stall", "timeout", "babble" };
+
+        static string StatusName(byte status) => status < StatusNames.Length ? StatusNames[status] : "status " + status;
+
+        /// <summary>A packet for the trace: its kind, its ID, and what its header says, never its data.</summary>
+        void Trace(bool fromQemu, uint type, ulong id, byte[] b)
+        {
+            var line = new StringBuilder(fromQemu ? "macOS  " : "device ");
+            line.Append(PacketNames.TryGetValue(type, out string name) ? name : "type " + type).Append(" #").Append(id);
+            switch (type)
+            {
+                case ControlPacket when b.Length >= 10:
+                    line.Append($" ep {b[0]:x2} request {b[2]:x2}.{b[1]:x2} value {b[4] | b[5] << 8:x4} index {b[6] | b[7] << 8:x4} length {b[8] | b[9] << 8}");
+                    if (!fromQemu)
+                        line.Append(' ').Append(StatusName(b[3]));
+                    break;
+                case BulkPacket when b.Length >= 10:
+                    line.Append($" ep {b[0]:x2} length {(b[2] | b[3] << 8) | (b[8] | b[9] << 8) << 16}");
+                    if (!fromQemu)
+                        line.Append(' ').Append(StatusName(b[1]));
+                    break;
+                case InterruptPacket when b.Length >= 4:
+                case IsoPacket when b.Length >= 4:
+                    line.Append($" ep {b[0]:x2} length {b[2] | b[3] << 8}");
+                    if (!fromQemu)
+                        line.Append(' ').Append(StatusName(b[1]));
+                    break;
+                case SetConfiguration when b.Length >= 1:
+                    line.Append($" {b[0]}");
+                    break;
+                case ConfigurationStatus when b.Length >= 2:
+                    line.Append($" {b[1]} {StatusName(b[0])}");
+                    break;
+                case SetAltSetting when b.Length >= 2:
+                    line.Append($" interface {b[0]} setting {b[1]}");
+                    break;
+                case AltSettingStatus when b.Length >= 3:
+                    line.Append($" interface {b[1]} setting {b[2]} {StatusName(b[0])}");
+                    break;
+                case GetAltSetting when b.Length >= 1:
+                    line.Append($" interface {b[0]}");
+                    break;
+                case StartIsoStream when b.Length >= 1:
+                case StopIsoStream when b.Length >= 1:
+                case StartInterruptReceiving when b.Length >= 1:
+                case StopInterruptReceiving when b.Length >= 1:
+                    line.Append($" ep {b[0]:x2}");
+                    break;
+                case IsoStreamStatus when b.Length >= 2:
+                case InterruptReceivingStatus when b.Length >= 2:
+                    line.Append($" ep {b[1]:x2} {StatusName(b[0])}");
+                    break;
+                case DeviceConnect when b.Length >= 8:
+                    line.Append($" speed {b[0]} class {b[1]:x2}.{b[2]:x2}.{b[3]:x2} id {b[4] | b[5] << 8:x4}:{b[6] | b[7] << 8:x4}");
+                    break;
+            }
+            Trace(line.ToString());
+        }
+
         /// <summary>The bridge ended because the device left Windows' USB: unplugged, or starting anew as another kind of device.</summary>
         public bool DeviceLeft { get; private set; }
+
+        /// <summary>Runs once the device has answered with its descriptors and QEMU knows of it: the guest sees it from then on.</summary>
+        public Action Connected;
+
+        /// <summary>
+        /// The device did not answer the requests for its descriptors: Windows started it anew as
+        /// usbipd-win took it, and it is not there yet, or a driver of Windows has it again.
+        /// </summary>
+        public bool DeviceSilent { get; private set; }
 
         sealed class Endpoint
         {
@@ -121,6 +237,7 @@ namespace VMacM.Usb
                 {
                     DeviceLeft = true;
                     this.log("the device left Windows' USB: " + (e?.Message ?? "the connection ended"));
+                    Trace("the device left Windows' USB: " + (e?.Message ?? "the connection ended"));
                 }
                 End(true);
             };
@@ -133,8 +250,17 @@ namespace VMacM.Usb
             try
             {
                 ReadHello();
-                ReadDescriptors();
+                try
+                {
+                    ReadDescriptors();
+                }
+                catch (IOException)
+                {
+                    DeviceSilent = true;
+                    throw;
+                }
                 Announce();
+                Connected?.Invoke();
                 var thread = new Thread(ReadLoop) { IsBackground = true, Name = "usbredir " + device.Device.BusId };
                 thread.Start();
                 ended.WaitOne();
@@ -216,6 +342,7 @@ namespace VMacM.Usb
             {
             }
             device.Dispose();
+            trace?.Dispose();
             ended.Set();
         }
 
@@ -417,6 +544,8 @@ namespace VMacM.Usb
 
         void Dispatch(uint type, ulong id, byte[] body)
         {
+            if (trace != null)
+                Trace(true, type, id, body);
             switch (type)
             {
                 case ControlPacket:
@@ -1028,6 +1157,8 @@ namespace VMacM.Usb
 
         void Send(uint type, ulong id, byte[] body)
         {
+            if (trace != null)
+                Trace(false, type, id, body);
             int headerSize = ids64 ? 16 : 12;
             var packet = new byte[headerSize + body.Length];
             Put32(packet, 0, type);

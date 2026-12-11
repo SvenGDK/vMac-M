@@ -51,6 +51,12 @@ namespace VMacM.Usb
         public string Refusal;
         /// <summary>What to know before a VM takes it, or null.</summary>
         public string Warning;
+        /// <summary>
+        /// Shared with usbipd-win's driver on it for good, in place of Windows' own ("usbipd bind
+        /// --force"): what vMac-M does with a device whose driver on Windows does not let go of it
+        /// for the time a VM has it, as the driver of a Samsung phone.
+        /// </summary>
+        public bool Forced;
 
         public bool Present => BusId != null;
 
@@ -72,7 +78,24 @@ namespace VMacM.Usb
             }
         }
 
+        /// <summary>
+        /// Kept for macOS while it is shared: an iPhone or iPad, and a device that vMac-M took over
+        /// from its driver on Windows. Windows and its programs cannot use such a device, with no VM
+        /// running too, until it is given back (UsbDevices.Unshare).
+        /// </summary>
+        public bool Kept => Shared && (AppleMobile || Forced);
+
         public override string ToString() => $"{Name} ({VidPid})";
+    }
+
+    /// <summary>
+    /// usbipd-win could not take a shared device from Windows: Windows started the device anew for
+    /// it, and the device came back with a driver of Windows. usbipd-win's own driver on the device
+    /// for good ends that (UsbDevices.Connect takes the device over).
+    /// </summary>
+    public sealed class UsbHeldException : VMacException
+    {
+        public UsbHeldException(string message) : base(message) { }
     }
 
     /// <summary>
@@ -170,6 +193,7 @@ namespace VMacM.Usb
                     OwnName = own != null && !string.Equals(own, name, StringComparison.OrdinalIgnoreCase) ? own : null,
                     VidPid = VidPidOf(instance),
                     Shared = d.Str("PersistedGuid") != null,
+                    Forced = d.Get("IsForced") is bool forced && forced,
                     Client = d.Str("ClientIPAddress"),
                 });
             }
@@ -731,6 +755,7 @@ namespace VMacM.Usb
                     OwnName = d?.OwnName,
                     VidPid = d?.VidPid ?? c.VidPid ?? "",
                     Shared = d?.Shared ?? false,
+                    Forced = d?.Forced ?? false,
                     Vm = vm.Name,
                 });
             }
@@ -761,6 +786,7 @@ namespace VMacM.Usb
                     IdEnd = d?.IdEnd,
                     VidPid = d?.VidPid ?? e.VidPid ?? "",
                     Shared = d?.Shared ?? false,
+                    Forced = d?.Forced ?? false,
                 });
             }
             foreach (var same in devices.GroupBy(d => d.BareName, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
@@ -906,7 +932,8 @@ namespace VMacM.Usb
 
         /// <summary>
         /// Takes a device out of usbipd-win's sharing again, which Windows asks administrator rights
-        /// for: no VM takes it until it is shared again, and an iPhone or iPad is Windows' once more.
+        /// for: no VM takes it until it is shared again, and a device that was kept for macOS is
+        /// Windows' once more.
         /// </summary>
         public static void Unshare(UsbDevice d, Action<string> status = null)
         {
@@ -923,14 +950,74 @@ namespace VMacM.Usb
         public static bool Listed(string instanceId) =>
             Vm.All(true).Any(v => v.Settings.UsbDevices.Any(e => string.Equals(e.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase)));
 
-        /// <summary>The elevated part of sharing (vmacmsrvctl usb-helper share|unshare BUSID).</summary>
-        public static void ShareElevated(string busId, bool share)
+        /// <summary>The elevated part of sharing (vmacmsrvctl usb-helper share BUSID).</summary>
+        public static void ShareElevated(string busId)
         {
             string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
-            RunResult r = Run.Program(usbipd, new[] { share ? "bind" : "unbind", "--busid", busId }, timeout: TimeSpan.FromMinutes(1));
+            RunResult r = Run.Program(usbipd, new[] { "bind", "--busid", busId }, timeout: TimeSpan.FromMinutes(1));
             if (r.ExitCode != 0)
-                throw new VMacException($"usbipd-win did not {(share ? "share" : "stop sharing")} {busId}: {r.All.Trim()}");
+                throw new VMacException($"usbipd-win did not share {busId}: {r.All.Trim()}");
         }
+
+        /// <summary>
+        /// vmacmsrvctl usb-helper share-kept BUSID, elevated: usbipd-win's driver goes on the device
+        /// for good, in place of the driver of Windows that did not let go of it. Windows starts the
+        /// device anew with it; where a program has the device open, once its port restarts.
+        /// </summary>
+        public static void ShareKeptElevated(string busId)
+        {
+            string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
+            string instance = InstanceOf(usbipd, busId) ?? throw new VMacException($"There is no USB device {busId}.");
+            RunResult r = Run.Program(usbipd, new[] { "bind", "--force", "--busid", busId }, timeout: TimeSpan.FromMinutes(1));
+            if (r.ExitCode != 0)
+                throw new VMacException($"usbipd-win did not take {busId} over: {r.All.Trim()}");
+            for (int i = 0; i < 50 && !HasUsbipdDriver(instance) && !WaitsForReplug(instance); i++)
+                Thread.Sleep(100);
+            bool cycled = false;
+            if (!HasUsbipdDriver(instance))
+            {
+                cycled = CyclePort(instance);
+                for (int i = 0; i < 100 && !HasUsbipdDriver(instance); i++)
+                    Thread.Sleep(100);
+            }
+            if (!HasUsbipdDriver(instance))
+                throw new VMacException("Windows did not start the device with usbipd-win's driver. Unplug it and plug it in again, then connect it once more.");
+            Log.Info($"USB {busId}: usbipd-win's driver is on the device in place of Windows' own" + (cycled ? "; its port was restarted" : ""));
+        }
+
+        /// <summary>
+        /// vmacmsrvctl usb-helper unshare BUSID|INSTANCE, elevated: usbipd-win shares the device no
+        /// longer. A device that had usbipd-win's driver on it for good gets Windows' own back as
+        /// Windows starts it anew; where a program has it open, once its port restarts.
+        /// </summary>
+        public static void UnshareElevated(string key)
+        {
+            string usbipd = Usbipd ?? throw new VMacException(NoUsbipd);
+            Dictionary<string, object> state = Record(usbipd, key);
+            if (!(state?.Str("PersistedGuid") is string guid))
+                return;
+            RunResult r = Run.Program(usbipd, new[] { "unbind", "--guid", guid }, timeout: TimeSpan.FromMinutes(1));
+            if (r.ExitCode != 0)
+                throw new VMacException($"usbipd-win did not stop sharing {key}: {r.All.Trim()}");
+            string instance = state.Str("InstanceId");
+            if (!(state.Get("IsForced") is bool forced) || !forced || state.Str("BusId") == null || instance == null)
+                return;
+            for (int i = 0; i < 30 && HasUsbipdDriver(instance) && !WaitsForReplug(instance); i++)
+                Thread.Sleep(100);
+            bool cycled = (HasUsbipdDriver(instance) || WaitsForReplug(instance)) && CyclePort(instance);
+            for (int i = 0; i < 50 && HasUsbipdDriver(instance); i++)
+                Thread.Sleep(100);
+            Log.Info($"USB {key}: " + (HasUsbipdDriver(instance)
+                ? "usbipd-win's driver is still on the device: Windows gives it its own as it is plugged in the next time"
+                : "Windows has the device with its own driver again" + (cycled ? "; its port was restarted" : "")));
+        }
+
+        const uint CM_DRP_SERVICE = 0x05;
+
+        /// <summary>Whether Windows runs a device with usbipd-win's driver (VBoxUSB), through which a client takes it.</summary>
+        internal static bool HasUsbipdDriver(string instanceId) =>
+            CM_Locate_DevNodeW(out uint node, instanceId, 0) == 0 &&
+            (RegistryProperty(node, CM_DRP_SERVICE) ?? "").StartsWith("VBoxUSB", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// The elevated restart of a device's port (vmacmsrvctl usb-helper replug BUSID), for a device
@@ -948,14 +1035,19 @@ namespace VMacM.Usb
         }
 
         /// <summary>The instance ID of the device at a bus ID, as usbipd-win knows it; null where there is none.</summary>
-        internal static string InstanceOf(string usbipd, string busId)
+        internal static string InstanceOf(string usbipd, string busId) =>
+            Record(usbipd, busId) is Dictionary<string, object> d && d.Str("BusId") == busId ? d.Str("InstanceId") : null;
+
+        /// <summary>usbipd-win's record of the device at a bus ID or with an instance ID; null where it has none.</summary>
+        internal static Dictionary<string, object> Record(string usbipd, string key)
         {
             RunResult r = Run.Program(usbipd, new[] { "state" }, timeout: TimeSpan.FromSeconds(30));
             if (r.ExitCode != 0 || !(Json.ParseAny(r.Output) is Dictionary<string, object> state) || !(state.Get("Devices") is object[] devices))
                 return null;
             foreach (object o in devices)
-                if (o is Dictionary<string, object> d && d.Str("BusId") == busId)
-                    return d.Str("InstanceId");
+                if (o is Dictionary<string, object> d &&
+                    (d.Str("BusId") == key || string.Equals(d.Str("InstanceId"), key, StringComparison.OrdinalIgnoreCase)))
+                    return d;
             return null;
         }
 
@@ -1108,7 +1200,12 @@ namespace VMacM.Usb
         /// Gives a running VM a USB device: shares it where it isn't yet, then starts the device's bridge,
         /// which takes it from Windows. Returns once macOS has the device, or says why not.
         /// </summary>
-        public static void Connect(Vm vm, UsbDevice d, Action<string> status = null)
+        /// <param name="takeOver">
+        /// whether a device that its driver on Windows does not let go of gets usbipd-win's driver for
+        /// good, which Windows asks administrator rights for. A start of a VM does not ask: it says
+        /// what to do instead.
+        /// </param>
+        public static void Connect(Vm vm, UsbDevice d, Action<string> status = null, bool takeOver = true)
         {
             if (!vm.IsRunning)
                 throw new VMacException($"{vm.DisplayName} is not running: start it first.");
@@ -1143,7 +1240,47 @@ namespace VMacM.Usb
             // Drives of the device that Windows uses leave Windows first, their writes on them. Where
             // the device then does not reach macOS, Windows mounts them again as they are next used.
             TakeVolumes(d, status);
-            StartBridge(vm, d, ctl);
+            if (TryBridge(vm, d, ctl))
+                return;
+            if (d.Forced || d.AppleMobile)
+                throw new VMacException($"Windows has not started {d.Name} with the driver that takes it to macOS yet. " +
+                                        "Connect it again in a moment; where that does not help, unplug it and plug it in again.");
+            if (!takeOver)
+                throw new VMacException($"Windows' driver of {d.Name} does not let go of it: connect it once from the VM's USB devices, " +
+                                        "which takes it over for macOS.");
+            // usbipd-win's driver on the device for good: Windows has the device no longer, until it is given back.
+            status?.Invoke($"Windows' driver does not let go of {d.Name}: taking it over for macOS (Windows asks for administrator rights)");
+            Elevation.Srvctl("usb-helper", "share-kept", d.BusId);
+            d.Shared = d.Forced = true;
+            Log.Info($"USB {d.Name} ({d.VidPid}, {d.BusId}): taken over from its driver on Windows, and kept for macOS until it is given back");
+            status?.Invoke($"Connecting {d.Name} to {vm.DisplayName}");
+            if (!TryBridge(vm, d, ctl))
+                throw new VMacException($"Windows has not started {d.Name} with the driver that takes it to macOS. " +
+                                        "Unplug it and plug it in again, then connect it once more.");
+        }
+
+        /// <summary>
+        /// Starts the device's bridge. Where Windows holds the device, or the device does not answer,
+        /// it tries twice more, a moment later each time: Windows starts a device anew as usbipd-win
+        /// takes it, and a phone takes a moment to answer again. False where it is held still.
+        /// </summary>
+        static bool TryBridge(Vm vm, UsbDevice d, string ctl)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    StartBridge(vm, d, ctl);
+                    return true;
+                }
+                catch (UsbHeldException e)
+                {
+                    Log.Info($"{vm.Name}: USB {d.Name}: {e.Message}{(attempt < 2 ? " Trying again." : "")}");
+                    if (attempt >= 2)
+                        return false;
+                    Thread.Sleep(2000);
+                }
+            }
         }
 
         /// <summary>Starts the device's bridge, and waits until it says that macOS has the device, or why not.</summary>
@@ -1168,6 +1305,8 @@ namespace VMacM.Usb
                     Log.Info($"{vm.Name}: USB {d.Name} ({d.VidPid}, {d.BusId}) connected");
                     return;
                 }
+                if (said.StartsWith("held: ", StringComparison.Ordinal))
+                    throw new UsbHeldException(said.Substring(6));
                 // What it printed as errors, once it ended; an error line says it all.
                 string errors = "";
                 if (!said.StartsWith("error: ", StringComparison.Ordinal) && p.WaitForExit(10000))
@@ -1193,15 +1332,16 @@ namespace VMacM.Usb
         }
 
         /// <summary>
-        /// Takes a USB device from a VM and gives it back to Windows: Disconnect, and for an iPhone or
-        /// iPad that no VM takes at its start also the end of its sharing, without which Windows' apps
-        /// cannot use it. False where such a device stays shared, as a VM takes it at its start.
+        /// Takes a USB device from a VM and gives it back to Windows: Disconnect, and for a device
+        /// kept for macOS (an iPhone or iPad, a device taken over from its driver on Windows) that no
+        /// VM takes at its start also the end of its sharing, without which Windows cannot use it.
+        /// False where such a device stays shared, as a VM takes it at its start.
         /// </summary>
         public static bool GiveBack(Vm vm, string instanceId, Action<string> status = null)
         {
             Disconnect(vm, instanceId);
             UsbDevice d = List().FirstOrDefault(x => string.Equals(x.InstanceId, instanceId, StringComparison.OrdinalIgnoreCase));
-            if (d == null || !d.AppleMobile || !d.Shared)
+            if (d == null || !d.Kept)
                 return true;
             if (Listed(instanceId))
                 return false;
@@ -1370,7 +1510,7 @@ namespace VMacM.Usb
                 }
                 try
                 {
-                    Connect(vm, d, status);
+                    Connect(vm, d, status, takeOver: false);
                 }
                 catch (VMacException e)
                 {
@@ -1471,7 +1611,9 @@ namespace VMacM.Usb
         /// <summary>
         /// vmacmctl usb-bridge VM BUSID: takes the device from Windows, plugs a usb-redir device into
         /// the VM's QEMU, and passes everything between them until the VM, the device or a
-        /// disconnect ends it. Says "ready" or "error: ..." on its output once QEMU has it.
+        /// disconnect ends it. Says "ready" on its output once the device has answered and QEMU has
+        /// it; else "held: ..." where Windows keeps the device or the device stays silent, which
+        /// another try or a takeover of the device ends, and "error: ..." for anything else.
         ///
         /// A device that leaves Windows' USB and comes back to its port within moments stays the
         /// VM's: the bridge waits for it and plugs it into QEMU again, as the same port of a Mac
@@ -1492,6 +1634,13 @@ namespace VMacM.Usb
                     throw new VMacException($"{vm.DisplayName} is not running.");
                 d = List().FirstOrDefault(x => x.BusId == busId) ?? throw new VMacException($"There is no USB device {busId}.");
                 client = OpenDevice(d);
+            }
+            catch (UsbHeldException e)
+            {
+                // Its driver on Windows keeps it: Connect takes the device over, and starts this again.
+                said.WriteLine("held: " + e.Message);
+                said.Flush();
+                return 1;
             }
             catch (VMacException e)
             {
@@ -1526,13 +1675,9 @@ namespace VMacM.Usb
                 said.Flush();
                 return 1;
             }
-            said.WriteLine("ready");
-            said.Flush();
-            // The process that started this goes away; nothing more goes to its pipes.
-            Console.SetOut(TextWriter.Null);
-            Console.SetError(TextWriter.Null);
             string why;
             int returns = 0;
+            bool ready = false;
             using (var stop = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName(key)))
             {
                 for (;;)
@@ -1541,6 +1686,17 @@ namespace VMacM.Usb
                     using (var stream = new NetworkStream(qemuSide, true))
                     {
                         bridge = new UsbRedirBridge(stream, client, m => Log.Info($"{vm.Name}: USB {d.Name}: {m}"));
+                        bridge.Connected = () =>
+                        {
+                            if (ready)
+                                return;
+                            ready = true;
+                            said.WriteLine("ready");
+                            said.Flush();
+                            // The process that started this goes away; nothing more goes to its pipes.
+                            Console.SetOut(TextWriter.Null);
+                            Console.SetError(TextWriter.Null);
+                        };
                         var gone = new ManualResetEvent(false);
                         var watcher = new Thread(() =>
                         {
@@ -1551,6 +1707,25 @@ namespace VMacM.Usb
                         why = bridge.Run();
                         gone.Set();
                         watcher.Join();
+                        if (!ready)
+                        {
+                            // The device never reached the guest: QEMU loses the empty port again, and the caller hears why.
+                            TryDelete(note);
+                            try
+                            {
+                                using (var qmp = new QmpClient(vm.Socket("vmac-qmp")))
+                                    Unplug(qmp, id);
+                            }
+                            catch (Exception e) when (e is VMacException || e is IOException || e is SocketException)
+                            {
+                            }
+                            TryDelete(socket);
+                            said.WriteLine(bridge.DeviceSilent
+                                ? $"held: {d.Name} does not answer: Windows has started it anew, or a driver of Windows has it again."
+                                : "error: " + why);
+                            said.Flush();
+                            return 1;
+                        }
                         why += "; " + bridge.Statistics;
                     }
                     if (stop.WaitOne(0))
@@ -1608,8 +1783,8 @@ namespace VMacM.Usb
                 }
             }
             TryDelete(socket);
-            // An iPhone or iPad keeps its drivers for macOS until it is given back (AppleUsb).
-            Log.Info($"{vm.Name}: USB {d.Name} {(d.AppleMobile ? "left the VM and stays kept for macOS" : "is Windows' again")} " +
+            // An iPhone or iPad keeps its drivers for macOS until it is given back (AppleUsb), as does a device taken over from its driver on Windows.
+            Log.Info($"{vm.Name}: USB {d.Name} {(d.AppleMobile || d.Forced ? "left the VM and stays kept for macOS" : "is Windows' again")} " +
                      $"({why}{(returns > 0 ? $"; it left and came back {returns} times" : "")})");
             return 0;
         }

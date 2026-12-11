@@ -1,14 +1,16 @@
 # vmacmctl and vmacmsrvctl
 
-`vmacmctl` controls vMac-M's VMs, and `vmacmsrvctl` vMac-M on the PC: its settings, its Windows service, the drives and smart card readers a VM can have, and the system tools. Both work in PowerShell, the Command Prompt and Windows Terminal, in scripts and on build agents.
+`vmacmctl` controls vMac-M's VMs, and `vmacmsrvctl` vMac-M on the PC: its settings, its Windows service, the drives and smart card readers a VM can have, and the system tools. Both work in PowerShell, the Command Prompt and Windows Terminal, in the shells of WSL, in scripts and on build agents. The PowerShell module `vMacM` does the same with objects ([PowerShell module](#powershell-module)).
 
-`Install.cmd` puts them on the PATH of new terminals. They are in the folder `data\bin` of vMac-M, or in the folder that `data.txt` names.
+Setup and `Install.cmd` put them on the PATH of new terminals. They are in the folder `data\bin` of vMac-M, or in the folder that `data.txt` names.
 
 - [Basics](#basics)
 - [Tab completion](#tab-completion)
+- [WSL](#wsl)
 - [vmacmctl](#vmacmctl)
 - [Xcode](#xcode)
 - [vmacmsrvctl](#vmacmsrvctl)
+- [PowerShell module](#powershell-module)
 - [Examples](#examples)
 
 ## Basics
@@ -38,12 +40,59 @@ A VM goes by the name of its folder, as `vmacmctl list -a` shows it, or by the n
 
 | Shell | |
 |---|---|
-| PowerShell 7 | Works after `Install.cmd`. |
+| PowerShell 7 | Works after Setup or `Install.cmd`. |
 | Windows PowerShell | Works once it may run scripts: `Set-ExecutionPolicy RemoteSigned CurrentUser` |
 | Command Prompt | The Command Prompt completes only file names by itself. With [Clink](https://github.com/chrisant996/clink) installed, `vmacmsrvctl setup` adds the completion for it. |
 | Windows Terminal | Completes as the shell in its tab does. |
+| bash, zsh and fish in WSL | Work after `vmacmsrvctl wsl install` ([WSL](#wsl)). |
 
-`vmacmsrvctl setup` adds a line to the PowerShell profiles of your user (`Documents\PowerShell\profile.ps1` and `Documents\WindowsPowerShell\profile.ps1`), between two comment lines that mark it. `vmacmsrvctl setup --remove` takes it out again. `vmacmsrvctl completion powershell` and `vmacmsrvctl completion clink` print the scripts.
+`vmacmsrvctl setup` adds a line to the PowerShell profiles of your user (`Documents\PowerShell\profile.ps1` and `Documents\WindowsPowerShell\profile.ps1`), between two comment lines that mark it. The same line lets PowerShell find the module `vMacM` ([PowerShell module](#powershell-module)). `vmacmsrvctl setup --remove` takes it out again. `vmacmsrvctl completion powershell` and `vmacmsrvctl completion clink` print the scripts.
+
+## WSL
+`vmacmctl` and `vmacmsrvctl` work in the shells of WSL 2 as they do in PowerShell: in bash, zsh and fish, in Debian, Ubuntu and other distributions. Put them there once, from Windows:
+
+```powershell
+vmacmsrvctl wsl install
+```
+
+Then, in a shell of the distribution:
+
+```bash
+vmacmctl list -a
+cd /mnt/c/Projects/App && vmacmctl xcode-build .
+vmacmctl xcode-build ~/src/Package
+vm=$(vmacmctl list -H -o name | head -n 1)
+vmacmctl exec "$vm" 'ls /Applications' | grep -i xcode
+echo 'sw_vers' | vmacmctl exec "$vm" sh
+```
+
+| | In a shell of WSL |
+|---|---|
+| Files and folders | A command takes them as paths of Linux. `/mnt/c/Projects/App` is `C:\Projects\App`, and a path in the distribution's own file system, such as `/home/me/App`, reaches Windows as `\\wsl.localhost\Debian\home\me\App`. Links and mount folders count as the distribution has them. Relative paths and paths of Windows work as they are. What a command hands to macOS stays as it is: the command of `exec` and `xcode-shell`, and the arguments after `--` of `xcode-run`. |
+| Output | Lines end with LF where the output goes to a pipe or a file, so `$(vmacmctl list -j)` and `vmacmctl list \| grep` work. What `exec`, `xcode-run` and `xcode-shell` pass on from macOS arrives byte for byte. A terminal shows text as UTF-8. |
+| Paths in the output | JSON (`-j`) names files and folders as paths of Linux. So do a line that is a path alone, and the start of a build's message: `/mnt/c/Projects/App/main.swift(12,5): error : ...`. A path inside a sentence stays as Windows writes it, and so does a path on a drive the distribution has not mounted. |
+| Input | What you pipe into `exec` goes to the command, as on Windows. Where only the output goes to a pipe, `exec` does not wait for the terminal. Keys typed while a command runs do not wait for the shell: WSL hands the terminal's input to a program of Windows for as long as it runs. |
+| Ctrl+C | Stops a command as on Windows, and the command ends what it started in macOS, also where its output goes to a pipe or a file. `xcode-run` and `xcode-shell` pass each Ctrl+C on to their program in macOS. Where the output goes to a pipe or a file, Ctrl+\ ends a command at once. |
+| Exit codes | As on Windows ([Basics](#basics)). A command that Ctrl+C stopped ends with 130, and a loop of the shell ends with it. |
+| Variables | `VMACM_VM` and `VMACM_DATA` of the shell count. `VMACM_DATA` takes a path of Linux too. |
+| Tab | Completes commands, options, VM names and values, and files where a command takes one. bash completes in every shell with the package `bash-completion`, and in its login shells without it. zsh needs `compinit` in its `.zshrc`, as for other commands. |
+
+**Projects in the Linux file system.** The commands that work on a copy of the project in macOS take a project in the distribution's own file system, such as `~/src/Package`, as one on a drive of Windows: `xcode-build`, `xcode-test`, `xcode-clean`, `xcode-run`, `xcode-archive`, `xcode-schemes`, `xcode-sync` and `xcode-lsp`. Windows reads the project's files through WSL, which is slower than a drive of Windows. `xcode-tests` reads the project on this PC, and takes it too. `xcode-open`, `xcode-path` and `xcode-shell --cd` need a folder that macOS opens as a shared folder, and that is a folder on a drive of Windows alone. For a folder of the Linux file system they say so, and what to do: put such a project under `/mnt/c`.
+
+**What `install` puts into a distribution.** The commands are small scripts that start the programs of this vMac-M on Windows: the programs themselves are not copied, and an update of vMac-M reaches WSL with it.
+
+| File | |
+|---|---|
+| `/usr/local/bin/vmacmctl`, `/usr/local/bin/vmacmsrvctl` | the commands |
+| `/usr/local/share/bash-completion/completions/vmacmctl`, `vmacmsrvctl` | Tab completion for bash |
+| `/etc/profile.d/vmac-m.sh` | loads it in bash's login shells |
+| `/usr/local/share/zsh/site-functions/_vmacmctl` | Tab completion for zsh |
+| `/etc/fish/completions/vmacmctl.fish`, `vmacmsrvctl.fish` | Tab completion for fish |
+| `/usr/local/share/vmac-m/manifest` | the list of these files, and of the folders made for them |
+
+`vmacmsrvctl wsl remove` takes out the files of that list, and the folders where they are empty then. Nothing else in a distribution changes: no profile of a shell, no package, no `wsl.conf`.
+
+**WSL 1.** `install` leaves WSL 1 distributions out. `vmacmsrvctl wsl install --distro NAME` puts the commands into one all the same: WSL 1 starts programs of Windows too, and names its files for Windows as WSL 2 does. vMac-M is tested with WSL 2.
 
 ## vmacmctl
 
@@ -146,11 +195,16 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--displays N` | displays, 1 to 4, each in a window |
 | `--resolution WxH` | the size each window opens at, such as `1920x1080` |
 | `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
+| `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own. |
 | `--ssh-port NUMBER` | SSH from Windows: `localhost:NUMBER` leads to macOS's SSH; 0 for none |
 | `--startup-view window\|coherence\|headless` | how it starts |
 | `--autostart off\|user-logon\|start-host` | start with Windows: as you sign in, or as Windows starts (needs the service) |
 | `--autostart-delay SECONDS` | seconds to wait before it starts with Windows |
 | `--shared-clipboard on\|off` | copy and paste between Windows and macOS |
+| `--drag-and-drop on\|off` | drag files and text between Windows and macOS's windows in Coherence |
+| `--open-in-windows on\|off` | macOS opens its files in programs of Windows: **Open in Windows** in Finder's Open With, and `vmac-open FILE` in Terminal. Off, vMac-M asks in Windows at the first file. |
+| `--notifications coherence\|always\|off` | macOS's notifications in Windows' notification center: while in Coherence, always, or never |
+| `--keymap windows\|mac` | the shortcuts of macOS's windows in Coherence: those of Windows (Ctrl+C copies), or the Mac's own ([keymap](#keymap)) |
 | `--docker on\|off` | macOS's `docker` command uses Docker Desktop on Windows |
 | `--rollback-mode on\|off` | forget every change to the disk at shutdown |
 | `--undo-disks off\|discard` | the same as `--rollback-mode` |
@@ -254,6 +308,69 @@ Devices of one name, as two iPhones, take more than the name:
 
 `vmacmctl usb-unshare A1B2` gives that second one back to Windows. The ID is the device's serial number, which for an iPhone is the identifier that Finder and Xcode show; more of it, or all of it, names the device too, plugged in or not. `vmacmctl list VM -i` shows the same IDs for two devices of one name that a VM takes at its start, for `usb-disconnect --forget` and `set --usb-del`. Where `DEVICE` fits several devices, the command changes nothing and says how to name each.
 
+### open, open-with
+
+```
+vmacmctl open VM [--app APP] FILE...
+vmacmctl open-with VM [--apps] [--refresh] [--add APP [--types "EXT..."]] [--remove APP] [--remove-all] [-j]
+```
+
+`open` opens files of Windows in macOS: in the Mac app `--app` names, by its name or bundle ID, or each in the app macOS has for it. A VM that is off starts first, and the files open once someone is signed in. A file in a shared folder opens where it lies. Of any other file, vMac-M keeps a copy for macOS and carries what the app saves back to the file of Windows. Where both changed, it writes over neither: macOS's version goes beside the file, with "(from macOS)" in its name.
+
+`open-with` lists the Mac apps Windows offers under **Open with**, or changes them:
+
+| Option | |
+|---|---|
+| `--apps` | the apps macOS has, with the kinds of files each opens |
+| `--refresh` | read the apps from macOS anew; the VM must run |
+| `--add APP` | have Windows offer a Mac app, by its name or bundle ID; repeatable |
+| `--types "EXT..."` | with one `--add`: the file name extensions to offer it for, such as `"txt md"`; none: those the app names |
+| `--remove APP` | offer a Mac app no longer; repeatable |
+| `--remove-all` | offer none of the VM's apps any longer |
+
+Windows shows each app under its name with the VM's after it, such as **TextEdit (macOS)**, and with the app's own icon. An app with no extensions shows for every file under **Choose another app**.
+
+### copy
+
+```
+vmacmctl copy VM SOURCE... TARGET [--user NAME]
+```
+
+Copies files and folders between Windows and a running macOS. A path of macOS has `mac:` before it, and `mac:~/` is the home folder of the person signed in at the Mac. All sources are on one side.
+
+```powershell
+vmacmctl copy macos C:\Notes.txt C:\Pictures mac:/Users/Shared/
+vmacmctl copy macos mac:/var/log/install.log mac:~/Reports C:\Logs
+```
+
+Copies to macOS belong to the person signed in at the Mac, or to `--user NAME`. macOS keeps a person's Desktop, Documents and Downloads folders from other programs, so a copy out of them fails with "Operation not permitted": move the file to another folder in macOS first.
+
+### screenshot
+
+```
+vmacmctl screenshot VM [--out FILE]
+```
+
+Saves a picture of a running VM's screen as `.png`, `.jpg` or `.bmp`, also in Coherence and for a VM that runs with no window. Without `--out` it goes to `Pictures\vMac-M`, and the command prints the file's path.
+
+### keymap
+
+```
+vmacmctl keymap [--add FROM=TO [--app APP] [--note TEXT]] [--remove FROM [--app APP]] [--reset] [-j]
+```
+
+Lists the rules of the `windows` keymap, which gives macOS's windows the shortcuts of Windows in Coherence: the shortcut of Windows, what macOS gets for it, and where the rule holds. `vmacmctl set VM --keymap windows|mac` chooses a VM's keymap.
+
+| Option | |
+|---|---|
+| `--add FROM=TO` | a rule of your own: `Ctrl+Shift+Z=Cmd+Shift+Z`. `FROM=` passes the keys on as they are. Rules of your own come first. |
+| `--app APP` | the rule holds in one app, by its bundle ID, or in the terminal apps: `terminals` |
+| `--note TEXT` | what the rule is for |
+| `--remove FROM` | take away a rule of your own |
+| `--reset` | take away all rules of your own |
+
+Shortcuts name the modifier keys of either side: `Ctrl` or `Control`, `Alt` or `Option`, `Shift`, `Win` or `Cmd`. Your rules are in `keymap.json` in the data folder, and VMs in Coherence take a change at once.
+
 ## Xcode
 
 These commands build, test, run and open Xcode projects, Xcode workspaces and Swift packages of Windows in a VM's Xcode. Visual Studio's extension uses them too ([VISUAL-STUDIO.md](VISUAL-STUDIO.md)). `PROJECT` is a `.xcodeproj`, a `.xcworkspace`, a `Package.swift`, or a folder with one of them. They need vMac-M's developer tools: `vmacmsrvctl set --developer-tools on`.
@@ -291,6 +408,66 @@ vmacmctl xcode-clean PROJECT [OPTIONS]
 | `--list` | `xcode-test`: list the tests instead of running them |
 
 Errors and warnings name the files of Windows they are about. The exit code is 0 where the build or every test succeeded.
+
+### xcode-tests
+
+```
+vmacmctl xcode-tests PROJECT [-j]
+```
+
+Lists the tests of a project as its sources on Windows declare them, XCTest and Swift Testing, with the file and line of each. It needs no VM and no build.
+
+### xcode-archive
+
+```
+vmacmctl xcode-archive PROJECT [OPTIONS] [--method M] [--out FOLDER] [--export-options FILE] [-j]
+```
+
+Archives a scheme in macOS and brings what Xcode exports of it to Windows: an `.ipa` for a device, the app as a ZIP file or an installer package for the Mac. It takes the options of `xcode-build`, with Release as its configuration and `mac` or `generic:PLATFORM` as its destination, and:
+
+| Option | |
+|---|---|
+| `--method M` | how Xcode exports the archive: `debugging` (the default), `release-testing`, `app-store-connect`, `enterprise`, `developer-id` or `mac-application` |
+| `--out FOLDER` | the folder of Windows the exported files go to (`build\archive` in the project's folder, which the copy to macOS leaves out) |
+| `--export-options FILE` | a property list of export options of your own, as Xcode's Organizer writes one |
+| `-j`, `--json` | the archive and the exported files as JSON, on the last line |
+
+Where Xcode can't sign the export, because no team is set, the command packs the archived app as it is and says so.
+
+### xcode-simulator
+
+```
+vmacmctl xcode-simulator ACTION [DEVICE] [VALUE...] [--vm VM] [--out FILE] [--seconds N] [--codec h264|hevc] [-j]
+```
+
+Works with the simulated devices of Xcode's Simulator. `DEVICE` is a device's name or ID from `list`.
+
+| Action | |
+|---|---|
+| `list` | the simulated devices, with their system and whether they run |
+| `boot DEVICE`, `shutdown DEVICE` | start a device, or turn it off |
+| `erase DEVICE` | set a device back to new: its apps, files and settings go. One that runs shuts down first. |
+| `screenshot DEVICE` | a picture of its screen, to `--out` or `Pictures\vMac-M` |
+| `record DEVICE --out FILE.mp4` | a video of its screen, until Ctrl+C or for `--seconds N`, as H.264 or with `--codec hevc`. The PC's graphics adapter encodes it. |
+| `open-url DEVICE URL` | open a web page or an app's link |
+| `install DEVICE APP` | install an `.app` folder built for the Simulator, or a ZIP file of one |
+| `uninstall DEVICE BUNDLE-ID` | remove an app |
+| `launch DEVICE BUNDLE-ID [ARG...]`, `terminate DEVICE BUNDLE-ID` | start or end an app |
+| `push DEVICE BUNDLE-ID FILE` | send the app a test notification: the JSON a push service would deliver |
+| `appearance DEVICE light\|dark` | the device's look |
+| `location DEVICE LATITUDE,LONGITUDE` | where the device says it is; `clear` for nowhere |
+
+A device that started a moment ago is slow for some minutes: an action that gets no answer in time tries again twice before it fails.
+
+`push` takes a file such as `{"aps":{"alert":"Hello"}}`. The device shows the notification for an app that may notify, which an app asks its user for at its first start; for any other app the device refuses it, and the command ends with the device's reason.
+
+### xcode-log
+
+```
+vmacmctl xcode-log [--vm VM] [--destination D] [--process NAME] [--predicate P] [--level default|info|debug]
+```
+
+Shows the log of macOS, or of a simulated device with `--destination simulator:NAME-OR-ID`, as it is written, until Ctrl+C. `--process` shows only what one program writes, and `--predicate` takes a filter as macOS's `log` command does, such as `'subsystem == "com.example.app"'`.
 
 ### xcode-run
 
@@ -355,7 +532,15 @@ vmacmctl xcode-projects [--remove NAME] [--prune] [-j]
 vmacmsrvctl info [-j]
 ```
 
-Shows vMac-M's state on this PC: its version, the data folder and its free space, the VMs, the service, the app, the backup folder and File History, Docker Desktop, the smart card readers, the media tools, the memory and the processors.
+Shows vMac-M's state on this PC: its version, the data folder and its free space, the VMs, the service, the app, the developer tools, the backup folder and File History, Docker Desktop, the smart card readers, the media tools, the memory, the processors, and the graphics adapters with the numbers `vmacmctl set VM --gpu` takes.
+
+### check
+
+```
+vmacmsrvctl check [-j]
+```
+
+Looks over this PC, vMac-M's programs, its setup in Windows, the developer tools and each VM, and says what doesn't work and what to do about it. It changes nothing. Each line is `ok`, a `note` for what works and could be better, or a `problem`; the command ends with 1 where it finds a problem. The Control Center shows the same under **Help > Check this installation**.
 
 ### set
 
@@ -368,7 +553,7 @@ vmacmsrvctl set [--backup-folder FOLDER] [--start-with-windows on|off] [--cohere
 | `--backup-folder FOLDER` | where backups of VMs go; the ones in the folder before stay there |
 | `--start-with-windows on\|off` | the vMac-M app starts as you sign in, and starts the VMs set to `user-logon` |
 | `--coherence-menu-bar on\|off\|always` | Coherence shows macOS's menu bar at the top of the screen: while a window of macOS is in front (`on`), all the time (`always`), or never (`off`) |
-| `--developer-tools on\|off` | vMac-M's extension in Visual Studio, and Xcode's build service in the VMs for it and the `xcode-...` commands. `on` puts them in, `off` takes them out again: the extension leaves Visual Studio, and the build service each running VM. |
+| `--developer-tools on\|off` | vMac-M's extensions in Visual Studio and Visual Studio Code, its plugin in the JetBrains IDEs and Android Studio you have started once, and Xcode's build service in the VMs for them and the `xcode-...` commands. `on` puts them in, `off` takes them out again: the extensions leave the editors, and the build service each running VM. |
 
 ### usb-setup
 
@@ -469,7 +654,111 @@ vmacmsrvctl setup [--remove] [--no-autostart]
 vmacmsrvctl completion [powershell|clink]
 ```
 
-`setup` puts `vmacmctl` and `vmacmsrvctl` on the PATH of your user, sets up their Tab completion, puts vMac-M into the Start menu and starts it as you sign in (not with `--no-autostart`). `Install.cmd` runs it. `--remove` takes all of it away again. `completion` prints the script of Tab completion.
+`setup` puts `vmacmctl` and `vmacmsrvctl` on the PATH of your user, sets up their Tab completion and the PowerShell module, puts vMac-M into the Start menu and starts it as you sign in (not with `--no-autostart`). It also tells Windows the name and icon of vMac-M's notifications, writes the programs of the Mac apps under **Open with** anew, and, with the developer tools on, puts the extensions into the editors. Setup and `Install.cmd` run it. `--remove` takes all of it away again. `completion` prints the script of Tab completion.
+
+### wsl
+```
+vmacmsrvctl wsl status [--distro NAME] [-j]
+vmacmsrvctl wsl install [--distro NAME]
+vmacmsrvctl wsl remove [--distro NAME]
+```
+
+vMac-M's commands in the Linux distributions of WSL ([WSL](#wsl)).
+
+`install` puts `vmacmctl` and `vmacmsrvctl` into every WSL 2 distribution with a shell, or into the one of `--distro`, with their Tab completion for bash, zsh and fish. It writes as root through `wsl.exe -d NAME -u root`, so it asks for no password, and starts a distribution that is off. A second `install` brings the files up to date. Where a file of another program has the name of one of its own, it changes nothing in that distribution and says so. It leaves the distributions of Docker Desktop, Rancher Desktop and Podman as they are, whatever is named.
+
+`remove` takes out what `install` put in: from the distribution of `--distro`, or from every one. Both work from a shell of WSL too.
+
+`vmacmsrvctl setup` brings the commands up to date in the distributions that have them, and `vmacmsrvctl setup --remove` takes them out.
+
+`status` lists the distributions with their WSL version, whether they run, their shells, and vMac-M's commands in each. It starts each distribution for a moment to look into it.
+
+| `status` says | |
+|---|---|
+| `current` | the commands of this vMac-M |
+| `of another vMac-M` | those of another version, or of a vMac-M in another folder: `install` brings them up to date |
+| `incomplete` | some of their files are gone: `install` puts them in again |
+| `none` | no commands |
+
+`-j` gives for each distribution `name`, `default`, `wsl` (1 or 2), `running`, `owner` (the tool whose own distribution it is, else empty), `commands` (`current`, `other`, `incomplete`, `none` or `unknown`), `tools` (the folder whose programs the commands start), `shells`, `bashCompletion` and `problem`.
+
+## PowerShell module
+
+The module `vMacM` has 84 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects instead of text, so VMs go through the pipeline:
+
+```powershell
+Get-VMac | Where-Object State -eq running | Stop-VMac
+```
+
+It works in Windows PowerShell 5.1 and PowerShell 7, and an import takes about 50 ms. Setup and `Install.cmd` put it into `data\bin\PowerShell\vMacM`; new terminals load it at the first use of one of its cmdlets. A script that runs without your profile, as on a build agent, imports it first:
+
+```powershell
+Import-Module "$(Split-Path (Get-Command vmacmctl).Source)\PowerShell\vMacM"
+```
+
+`Get-Command -Module vMacM` lists the cmdlets, `Get-Help Start-VMac -Full` shows one's parameters and examples, and `Get-Help about_vMacM` the module as a whole.
+
+| To do this | Cmdlets |
+|---|---|
+| List VMs, templates and archived VMs | `Get-VMac` |
+| Start, shut down, restart, reset, pause, continue | `Start-VMac`, `Stop-VMac`, `Restart-VMac`, `Reset-VMac`, `Suspend-VMac`, `Resume-VMac` |
+| Show a VM in its window or in Coherence | `Show-VMac` |
+| Make, copy, delete | `New-VMac`, `Copy-VMac`, `Remove-VMac` |
+| Change settings | `Set-VMac` |
+| A picture of a VM's screen | `Save-VMacScreenshot` |
+| Copy files between Windows and macOS, open files of Windows in Mac apps | `Copy-VMacItem`, `Open-VMacFile` |
+| Mac apps under **Open with** | `Get-VMacApp`, `Get-VMacOpenWith`, `Add-VMacOpenWith`, `Remove-VMacOpenWith` |
+| The shortcuts of Coherence | `Get-VMacKeymapRule`, `Add-VMacKeymapRule`, `Remove-VMacKeymapRule`, `Reset-VMacKeymap` |
+| Shared folders, smart cards, drives | `Add-VMacSharedFolder`, `Set-VMacSharedFolder`, `Remove-VMacSharedFolder`, `Add-VMacSmartCard`, `Remove-VMacSmartCard`, `Add-VMacDrive`, `Remove-VMacDrive` |
+| Run a command in macOS, open a shell, renew vMac-M's tools | `Invoke-VMacCommand`, `Enter-VMac`, `Install-VMacTools` |
+| Snapshots | `Get-VMacSnapshot`, `New-VMacSnapshot`, `Restore-VMacSnapshot`, `Remove-VMacSnapshot` |
+| Archives and backups | `Compress-VMac`, `Expand-VMac`, `Backup-VMac`, `Get-VMacBackup`, `Restore-VMac` |
+| USB devices | `Get-VMacUsbDevice`, `Connect-VMacUsbDevice`, `Disconnect-VMacUsbDevice`, `Unregister-VMacUsbDevice` |
+| vMac-M on this PC | `Get-VMacHost`, `Set-VMacHost`, `Test-VMacInstallation`, `Get-VMacDisk`, `Get-VMacSmartCardReader` |
+| vMac-M's commands in WSL | `Get-VMacWsl`, `Install-VMacWsl`, `Uninstall-VMacWsl` |
+| Disk cleanup, memory cleaner, media | `Clear-VMacDisk`, `Clear-VMacMemory`, `Save-VMacMedia`, `Convert-VMacMedia` |
+| Build, test, run, clean and archive Xcode projects | `Invoke-VMacBuild`, `Test-VMacProject`, `Start-VMacProject`, `Clear-VMacBuild`, `Export-VMacArchive` |
+| Schemes, tests, destinations, Xcodes | `Get-VMacScheme`, `Get-VMacTest`, `Get-VMacDestination`, `Get-VMacXcode` |
+| New projects, Xcode, the project's copy in macOS | `New-VMacProject`, `Open-VMacProject`, `Sync-VMacProject` |
+| Simulated devices | `Get-VMacSimulator`, `Start-VMacSimulator`, `Stop-VMacSimulator`, `Reset-VMacSimulator`, `Set-VMacSimulator`, `Save-VMacSimulatorScreenshot`, `Save-VMacSimulatorVideo` |
+| Apps in a simulated device | `Install-VMacSimulatorApp`, `Uninstall-VMacSimulatorApp`, `Start-VMacSimulatorApp`, `Stop-VMacSimulatorApp`, `Open-VMacSimulatorUrl`, `Send-VMacSimulatorNotification` |
+| The log of the Mac or a device | `Get-VMacLog` |
+
+A cmdlet takes a VM by the name of its folder or the name Windows shows of it, as a value or from the pipeline. `Get-VMac` lists every VM, running or not. What belongs to a VM (snapshots, shared folders, drives, USB devices, Mac apps) carries the VM's name, so it goes into the cmdlets for it with nothing more to type. **Tab** completes VM names, snapshots, shared folders, smart card readers, drives, USB devices, graphics adapters, Mac apps, keymap rules, WSL distributions, destinations, simulated devices and tests.
+
+| What a tool does | What the cmdlet makes of it |
+|---|---|
+| Lists something | Objects, such as `vMacM.VM` and `vMacM.Snapshot` |
+| Prints a step, such as `Copying the disk: 40%` | PowerShell's progress display |
+| Prints anything else | Information on the console, which stays out of the pipeline; `6>$null` hides it |
+| Fails | An error with the tool's message that ends the cmdlet. Its ID says which kind: `VMNotFound`, `VMNotRunning`, `VMacUsage`, `VMacFailed` |
+
+PowerShell asks before `Remove-VMac`, `Reset-VMac`, `Stop-VMac -Kill`, `Restore-VMacSnapshot`, `Remove-VMacSnapshot`, `Clear-VMacDisk`, `Reset-VMacSimulator`, `Remove-VMacOpenWith -All` and `Reset-VMacKeymap`, which lose data, unsaved work or settings of your own. `-Confirm:$false` answers for a script, and `-WhatIf` shows what a cmdlet would do. Windows asks for administrator rights where the tools do.
+
+`Invoke-VMacCommand` returns the lines a command prints in macOS and puts its exit code into `$LASTEXITCODE`. `Invoke-VMacBuild` returns `Succeeded`, `Errors` and `Warnings`; `Test-VMacProject` returns each test's `Outcome`. `Test-VMacInstallation` returns each finding's `State`; a problem is its answer and no error. `Save-VMacSimulatorVideo` records for `-Seconds`, or until Ctrl+C in a console.
+
+**A build agent.**
+
+```powershell
+Start-VMac ci-mac -View Headless -Wait
+$build = Invoke-VMacBuild C:\Source\App -Configuration Release -Destination generic:iOS
+Stop-VMac ci-mac
+if (-not $build.Succeeded) { $build.Errors | Format-Table File, Line, Message; exit 1 }
+```
+
+**VMs from a template.**
+
+```powershell
+Copy-VMac macos -NewName base -Template
+1..2 | ForEach-Object { Copy-VMac base -NewName "test-$_" -Linked }
+Get-VMac test-* | Format-Table Name, State, DiskGB
+```
+
+**The tests that failed.**
+
+```powershell
+Test-VMacProject C:\Source\App -Quiet | Where-Object Outcome -eq failed | Format-List Id, Messages
+```
 
 ## Examples
 
@@ -513,4 +802,12 @@ vmacmctl exec macos --user me 'docker run --rm hello-world'
 
 ```powershell
 vmacmctl list -i macos -j | ConvertFrom-Json
+```
+
+**From WSL.** Build a package of the Linux file system, and count the compiler's errors:
+
+```bash
+cd ~/src/Package
+vmacmctl xcode-build . | tee build.txt
+grep -c ': error :' build.txt
 ```

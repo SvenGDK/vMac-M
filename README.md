@@ -2,7 +2,7 @@
 
 macOS on your Windows PC: in a window, or with each of its apps in a window of its own on the Windows desktop and taskbar.
 
-vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qemu.org) emulates the Apple processor, and [Reims](https://github.com/steelbrain/reims-vgpu) lets your graphics card draw the picture. `Install.cmd` downloads macOS from Apple and sets everything up. vMac-M's Control Center starts and manages your VMs, and `vmacmctl` does the same from any terminal.
+vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qemu.org) emulates the Apple processor, and [Reims](https://github.com/steelbrain/reims-vgpu) lets your graphics card draw the picture. `Setup.exe` downloads macOS from Apple and sets everything up. vMac-M's Control Center starts and manages your VMs, and `vmacmctl` does the same from any terminal.
 
 <p align="center"><img src="docs/images/coherence.jpg" width="900" alt="macOS's Finder and Terminal in Coherence: two windows of the Windows desktop, each with its own taskbar button, and macOS's menu bar at the top"></p>
 
@@ -18,7 +18,11 @@ vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qem
 - [Developers: the command line, Docker and servers](#developers-the-command-line-docker-and-servers)
 - [What works and what doesn't](#what-works-and-what-doesnt)
 - [Xcode and your iPhone](#xcode-and-your-iphone)
+- [Android phones](#android-phones)
 - [Visual Studio](#visual-studio)
+- [Visual Studio Code](#visual-studio-code)
+- [JetBrains IDEs](#jetbrains-ides)
+- [PowerShell and WSL](#powershell-and-wsl)
 - [How fast it is](#how-fast-it-is)
 - [What vMac-M changes](#what-vmac-m-changes)
 - [Troubleshooting](#troubleshooting)
@@ -26,13 +30,17 @@ vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qem
 - [Files](#files)
 - [License](#license)
 
-[docs/GUIDE.md](docs/GUIDE.md) explains each feature in detail, [docs/CLI.md](docs/CLI.md) lists every command of `vmacmctl` and `vmacmsrvctl`, and [docs/VISUAL-STUDIO.md](docs/VISUAL-STUDIO.md) covers Visual Studio.
+[docs/GUIDE.md](docs/GUIDE.md) explains each feature in detail, and [docs/CLI.md](docs/CLI.md) lists every command of `vmacmctl` and `vmacmsrvctl` and the PowerShell module. [docs/VISUAL-STUDIO.md](docs/VISUAL-STUDIO.md), [docs/VISUAL-STUDIO-CODE.md](docs/VISUAL-STUDIO-CODE.md) and [docs/JETBRAINS.md](docs/JETBRAINS.md) cover the editors.
+
+> vMac-M was optimized and improved with Claude Fable, and tested end to end by Fable and by SvenGDK before its public release on GitHub, to catch and fix most problems and give you the best experience.
 
 ## What you can use it for
 
 - Write apps in Xcode 27 and run them on an iPhone connected by USB
-- Write, build, test and debug Swift and Objective-C apps for the Mac and iOS in Visual Studio, with Xcode in the VM doing the work
+- Write, build, test and debug Swift and Objective-C apps for the Mac and iOS in Visual Studio, Visual Studio Code, Rider and other JetBrains IDEs, with Xcode in the VM doing the work
+- Use an Android phone with `adb` and Android Studio in macOS
 - Test websites in Safari, next to the browsers of Windows
+- Open files of Windows in Mac apps from Explorer's **Open with** menu, files of macOS in programs of Windows, and drag files between the two
 - Use Homebrew and other command line tools for the Mac, and Docker through Docker Desktop on Windows
 - Use USB devices of your PC in macOS: drives, cameras, game controllers, disc drives, boards such as the Raspberry Pi Pico
 - Run macOS without a window as part of an automated build
@@ -52,15 +60,36 @@ An emulated processor is much slower than a real one. Expect to wait a few secon
 
 ## Install
 
-1. On GitHub, choose **Code > Download ZIP**, and unpack the file.
-2. Double-click `Install.cmd`. It downloads macOS from Apple (23.8 GB) and sets it up, which takes about 15 minutes after the download.
+1. On GitHub, choose **Code > Download ZIP**, and unpack the file. Or download `vMac-M-Setup.exe` (43 MB) from the releases: it brings vMac-M's files with it and asks where to put them.
+2. Double-click `Setup.exe`, or the `vMac-M-Setup.exe` you downloaded. It checks your PC, asks where macOS goes, downloads macOS from Apple (23.8 GB) and sets it up, which takes about 15 minutes after the download. `Install.cmd` does the same in a console window, without questions.
 3. macOS opens in its own window. Go through its setup. Skip the sign-in to an Apple Account, which doesn't work in a VM on a PC.
 
-`Install.cmd` gives macOS as many processors and as much memory as suits your PC. If the folder is on a hard disk or in OneDrive, it puts macOS on an SSD instead and says where. It also puts **vMac-M** into the Start menu, starts it as you sign in to Windows, and makes `vmacmctl` and `vmacmsrvctl` work in every new terminal.
+<p align="center"><img src="docs/images/setup.png" width="560" alt="Setup's page for macOS: the VM's name, and whether macOS comes from Apple's download, an IPSW file, or later"></p>
 
-vMac-M's developer tools, its extension of Visual Studio and Xcode's build service in the VMs, come only where you ask for them: `.\Install.cmd -DeveloperTools`, or later **Settings > Developer tools** in the Control Center ([Visual Studio](#visual-studio)).
+| Setup asks | |
+|---|---|
+| Where macOS goes | The folder for macOS, your VMs and vMac-M's programs. Setup lists your drives with their free space and picks the best one: an SSD with 100 GB free. |
+| macOS | The VM's name, and where macOS comes from: Apple's download, an IPSW file you have, or none for now. **More** sets processors, memory, disk and window size. |
+| Options | vMac-M at sign-in, shortcuts for the VM, the developer tools, starting macOS when done, and **Portable**: nothing in Windows changes, and the tools run by their paths from `data\bin`. |
 
-If the installation stops, run `Install.cmd` again. It goes on where it stopped. A newer version of vMac-M installs the same way: unpack it over the old folder and run `Install.cmd`.
+Setup and `Install.cmd` give macOS as many processors and as much memory as suits your PC. If the folder is on a hard disk or in OneDrive, they put macOS on an SSD instead and say where. Unless you chose **Portable**, they put **vMac-M** into the Start menu, start it as you sign in to Windows, and make `vmacmctl`, `vmacmsrvctl` and the PowerShell module work in every new terminal. Setup also lists vMac-M under **Installed apps**.
+
+vMac-M's developer tools come only where you ask for them: its extensions of Visual Studio, Visual Studio Code and the JetBrains IDEs, and Xcode's build service in the VMs. Choose **Developer tools** in Setup, run `.\Install.cmd -DeveloperTools`, or turn them on later under **Settings > Developer tools** in the Control Center ([Visual Studio](#visual-studio)).
+
+If the installation stops, run Setup or `Install.cmd` again. It goes on where it stopped. A newer version of vMac-M installs the same way: unpack it over the old folder and run it, or run the newer `vMac-M-Setup.exe` and give it the same folder.
+
+**Without a window.** `Setup.exe /quiet` installs with what Setup would propose:
+
+| To do this | Run |
+|---|---|
+| Install vMac-M and macOS | `Setup.exe /quiet` |
+| Put macOS into a folder you choose | `Setup.exe /quiet /data D:\vMac-M` |
+| Install the programs only | `Setup.exe /quiet /novm` |
+| Take macOS from an IPSW file | `Setup.exe /quiet /ipsw C:\Downloads\macOS.ipsw` |
+| Change nothing in Windows | `Setup.exe /quiet /portable` |
+| See every option | `Setup.exe /?` |
+
+It ends with 0 when it is done, 1 when it failed, 2 for options it can't follow, and 3 on a PC that can't run vMac-M. The reason is on its error output and in `%TEMP%\vMac-M-Setup.log`.
 
 ## Everyday use
 
@@ -80,6 +109,10 @@ vMac-M runs in the notification area of the taskbar. Click its icon for the **Co
 | Open a folder of Windows in macOS | Share it in the VM's settings, then find it in Finder under its name |
 | Connect your iPhone or iPad | **USB devices** in the VM's menu of the Control Center, or `vmacmctl usb-connect macos iPhone` |
 | Change memory, processors, displays | The VM's **Settings**, or `vmacmctl set macos --memsize 24576` |
+| Open a file of Windows in a Mac app | **Open with** in Explorer, once you added the app under the VM's **Settings > Coherence**; **Open a file in macOS** in the VM's menu; or `vmacmctl open macos FILE` |
+| Copy files to macOS and back | Drag them in Coherence, or `vmacmctl copy macos C:\Notes.txt mac:/Users/Shared/` |
+| Save a picture of macOS's screen | **Save a picture of its screen** in the VM's menu, or `vmacmctl screenshot macos` |
+| Choose the graphics adapter on a PC with two | **Settings > Hardware > Graphics adapter**, or `vmacmctl set macos --gpu NAME` |
 | Smoother or calmer motion | **Settings > Hardware > Pictures a second**: 60 by default, also on a faster screen |
 
 macOS follows the size of its window. When you close the window, it asks whether to turn macOS off. That's like pulling the plug, so shut macOS down first.
@@ -99,7 +132,17 @@ In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, 
 | Keep macOS's menu bar on screen | **Settings > Always show Finder's menu bar in Coherence** in the Control Center, or `vmacmsrvctl set --coherence-menu-bar always`. With no macOS window open, Finder's menus, the Apple menu and Spotlight stay in reach, and Windows keeps its own windows below the bar. |
 | Leave Coherence | **Window** in the Control Center, or `vmacmctl window macos` |
 
-The Windows key works as Command in macOS while one of its windows is in front. **Alt+Tab** and **Ctrl+Esc** stay with Windows, as do the volume keys.
+**Shortcuts.** The VM's **Settings > Coherence** chooses the shortcuts of macOS's windows. With the shortcuts of Windows, the default, **Ctrl+C**, **Ctrl+V**, **Ctrl+S**, **Ctrl+Z** and the others reach macOS as Command+C and so on. **Ctrl+Y** redoes, **Alt+F4** quits the app, **F5** reloads, **Home** and **End** go to the ends of the line, **Ctrl** with the arrow keys moves by words, and in Finder **F2** renames and **Delete** moves to the Trash. Terminal apps keep **Ctrl+C** for ending a command: **Ctrl+Shift+C** and **Ctrl+Shift+V** copy and paste there, as in Windows Terminal. With the shortcuts of the Mac, every key goes to macOS as it is. Either way the Windows key is Command, and **Alt+Tab**, **Ctrl+Esc** and the volume keys stay with Windows. **Shortcuts** in the same place lists every rule and takes rules of your own, as `vmacmctl keymap` does.
+
+**Drag and drop.** Drag files, folders and text from Windows onto a window of macOS, and out of one onto the desktop, into Explorer or into a program of Windows. A file in a folder you share with the VM arrives as that file. Any other arrives as a copy, and a note beside the pointer shows how far a large copy is, with a button to stop it. The first time, macOS asks whether vMac-M Agent may access files on a network volume: choose **Allow**.
+
+**Notifications.** macOS's notifications show in Windows' notification center under vMac-M, with the Mac app's name and icon and the notification's own buttons. A click opens the notification in macOS, and closing it in Windows closes it there. **Settings > Coherence** shows them while in Coherence, always, or never.
+
+<p align="center"><img src="docs/images/settings-coherence.png" width="560" alt="The Coherence tab of a VM's settings: the shortcuts, the notifications, drag and drop, and macOS's files in programs of Windows; the Mac apps Windows offers under Open with follow below"></p>
+
+**Open with.** Windows can offer Mac apps for files. Add an app under the VM's **Settings > Coherence > Mac apps in Windows' "Open with"**, or with `vmacmctl open-with macos --add TextEdit`: Explorer then lists **TextEdit (macOS)** under **Open with** for the files the app opens, with the app's own icon. The file opens in the Mac app, and the VM starts first where it is off. What the app saves reaches the file of Windows, also where the file lies in no shared folder: vMac-M keeps a copy for macOS in step with it.
+
+**Open in Windows.** The other way round, macOS opens its files in programs of Windows. In Finder, choose **Open With > Open in Windows**, or drop files on the app **Open in Windows** in Applications; in Terminal, type `vmac-open report.docx`. Windows opens each file with the program it has for its type, and `vmac-open --choose` lets you pick one. A file in a shared folder opens where it is. Of any other, what you save in Windows comes back to the file in macOS. The first time, Windows asks whether the VM may do this; **Settings > Coherence**, or `vmacmctl set macos --open-in-windows on`, allows it beforehand. Windows opens documents this way, and no programs or scripts.
 
 macOS lets vMac-M raise, move and close its windows, and read their titles for the taskbar, only with permission. The first time, choose **Ask macOS for permissions** in the VM's menu of the Control Center, choose **Open System Settings** in macOS, and switch **vMac-M Agent** on under **Device Control and Data Access** (Accessibility before macOS 27). The permission stays through updates of vMac-M.
 
@@ -112,6 +155,10 @@ The mouse wheel and the touchpad scroll as in Windows: vMac-M turns macOS's **Na
 | Clipboard | Text, formatted text, web content, pictures, and up to 8 files of 64 MB in all. On by default; the VM's **Settings > Sharing** turns it off. |
 | Folders | **Settings > Sharing > Add**. macOS shows each folder at `/Volumes/NAME` and in Finder's sidebar. Xcode and Swift build in them as on the Mac's own disk: they map files to memory there too. |
 | Docker | **Settings > Sharing > macOS's docker command uses Docker Desktop on Windows**. The `docker` command in macOS then works with Docker Desktop's containers, from Terminal and from every other program. |
+| Drag and drop | In [Coherence](#coherence-macos-apps-on-the-windows-desktop): files, folders and text, both ways. The VM's **Settings > Coherence** turns it off. |
+| Files of Windows in Mac apps | **Open with** in Explorer, or `vmacmctl open macos FILE`. The Mac app's changes reach the file of Windows. |
+| Files of macOS in programs of Windows | **Open With > Open in Windows** in Finder, or `vmac-open FILE` in Terminal. What the program of Windows saves reaches the file in macOS. |
+| Copies from a terminal | `vmacmctl copy macos SOURCE... TARGET`, with `mac:` before the paths of macOS: `vmacmctl copy macos mac:~/Desktop/Report.pdf C:\Reports` |
 | SSH | **Settings > Hardware > SSH from Windows**, then turn on **Remote Login** in macOS's System Settings > General > Sharing |
 | Folders shared over the network | In Finder, press Command+K and enter `smb://10.0.2.2`; macOS asks for your user name and password of Windows |
 
@@ -140,6 +187,8 @@ The mouse wheel and the touchpad scroll as in Windows: vMac-M turns macOS's **Na
 
 A USB drive that Windows has a drive letter of goes to macOS once Windows lets go of its volumes; while programs of Windows have files open on it, vMac-M says so and waits for you to close them. The mouse and keyboard you use on Windows stay Windows'.
 
+An Android phone connects the same way, for `adb` and Android Studio in macOS ([Android phones](#android-phones)).
+
 An iPhone or iPad connects the same way, several at once too ([Xcode and your iPhone](#xcode-and-your-iphone)). It gets drivers of its own for macOS the first time, which Windows asks administrator rights for, and keeps them until you give it back: Windows' apps, such as Apple Devices and iTunes, see it again after **Give back to Windows** in the same window, or `vmacmctl usb-unshare iPhone`.
 
 **Drives.** A drive of your PC can be macOS's own internal disk while the VM runs: an SSD formatted for a Mac (APFS), or any other drive. Check it in the VM's **Settings > Devices**. At each start of the VM, Windows asks for administrator rights, takes the drive offline and gives it to macOS; when the VM stops, the drive is Windows' again. The drive Windows starts from, and the drive with vMac-M's VMs, stay Windows'. While programs of Windows have files open on the drive, the VM doesn't start, and says so.
@@ -156,17 +205,23 @@ In the Control Center's **Tools** menu, and in the menu of the taskbar icon:
 | Free memory | Programs on Windows give back memory they hold but don't use; Windows' file cache empties with administrator rights; each running macOS empties its disk cache. |
 | Download and convert media | Downloads videos and their sound from web pages, and converts video and sound files: MP4 (H.264 or HEVC), ProRes for Final Cut Pro, GIF, M4A, Apple Lossless, MP3, WAV. It downloads yt-dlp and FFmpeg from their projects at the first use. |
 
+**Help > Check this installation** looks over your PC, vMac-M's programs, its setup in Windows, the developer tools and each VM, and says what doesn't work and what to do about it. `vmacmsrvctl check` prints the same.
+
 ## Developers: the command line, Docker and servers
 
-`vmacmctl` controls VMs and `vmacmsrvctl` vMac-M on the PC, from PowerShell, the Command Prompt and Windows Terminal. **Tab** completes commands, options, VM names and values. [docs/CLI.md](docs/CLI.md) lists all of them.
+`vmacmctl` controls VMs and `vmacmsrvctl` vMac-M on the PC, from PowerShell, the Command Prompt and Windows Terminal, and from the shells of WSL. **Tab** completes commands, options, VM names and values. [docs/CLI.md](docs/CLI.md) lists all of them.
 
 ```powershell
 vmacmctl list -a
 vmacmctl start macos --view headless
 vmacmctl exec macos 'sw_vers'
 vmacmctl exec macos --user me 'cd /Volumes/Projects/app && swift build'
+vmacmctl copy macos mac:/Users/me/app/build/App.zip C:\Builds
+vmacmctl screenshot macos --out C:\Builds\screen.png
 vmacmctl stop macos
 ```
+
+The PowerShell module `vMacM` does the same with objects, and the tools work from WSL too ([PowerShell and WSL](#powershell-and-wsl)).
 
 **Without a window.** `vmacmctl start VM --view headless` runs a VM with no window, as a build agent needs it. vMac-M's Windows service starts VMs as Windows starts, before anyone signs in: install it with `vmacmsrvctl service install` in a terminal you opened as administrator, and set a VM to `vmacmctl set VM --autostart start-host`.
 
@@ -191,13 +246,18 @@ vmacmctl stop macos
 | Drives of the PC | Yes | APFS too |
 | Smart cards and security keys | Yes | |
 | SSH from Windows to macOS | Yes | |
+| Drag and drop with Windows | Yes | In Coherence: files, folders and text, both ways |
+| Notifications in Windows | Yes | macOS's notifications in Windows' notification center, with their buttons |
+| Mac apps in Explorer's Open with | Yes | The Mac app's changes reach the file of Windows. |
+| Files of macOS in programs of Windows | Yes | **Open in Windows** in Finder's Open With, and `vmac-open`. Documents open; programs and scripts do not. |
 | iPhone and iPad by USB | Yes | As USB devices of the VM, several at once. Xcode installs apps on them and runs them; its debugger attaches, Instruments records, and Device Hub shows their screen and takes screenshots. |
+| Android phones by USB | Yes | As USB devices of the VM. `adb` and Android Studio in macOS install apps, show the log and copy files: 118 MB/s to the phone and 51 MB/s back in the test. |
 | Other USB devices | Yes | Through usbipd-win: USB drives, cameras, game controllers, disc drives, boards such as the Raspberry Pi Pico |
 | Xcode 27, Swift, Homebrew | Yes | |
 | iOS and watchOS Simulator | Yes, slowly | The first start of a simulated iPhone takes about 8 minutes, later ones 3. A real iPhone is the better choice. |
 | Docker | Through Docker Desktop on Windows | From every program of macOS |
 | VMs in macOS | No | See [above](#developers-the-command-line-docker-and-servers). |
-| Videos | Yes | Your graphics card decodes H.264 and HEVC. macOS encodes videos without it, which is slow. |
+| Videos | Yes | Your graphics card decodes and encodes H.264 and HEVC. Recordings of the Simulator, exports and conversions that use macOS's encoders run many times as fast as on the emulated processor ([How fast it is](#how-fast-it-is)). |
 | Apple Account: App Store, iCloud, iMessage, FaceTime | No | Apple gives a virtual Mac the identity for this only on a real Mac. |
 | Push notifications | No | The same reason |
 | Updates of macOS | No | Set up [a newer macOS](#a-newer-macos-or-removing-it) next to the old one instead. |
@@ -227,9 +287,24 @@ Check the iPhone in the list, and macOS takes it at each start and as you plug i
 
 While an iPhone is set up for macOS, Windows' apps don't see it, also while no VM runs. **Give back to Windows** in the same window, or `vmacmctl usb-unshare iPhone`, gives it back to them.
 
+## Android phones
+
+An Android phone goes to macOS as a USB device: **USB devices** in the VM's menu of the Control Center, or `vmacmctl usb-connect macos NAME`. Android Studio and `adb` in macOS then work with it as on a Mac.
+
+1. On the phone, turn on **Developer options** and **USB debugging**.
+2. Plug the phone in and connect it to the VM.
+3. On the phone, allow USB debugging for this Mac the first time.
+4. In macOS, `adb devices` lists it.
+
+Tested with a Samsung phone with Android 17 and adb 37: shell commands, `adb install` and `adb uninstall`, `adb logcat`, screenshots, `adb forward` and `adb reverse`, and files at 118 MB/s to the phone and 51 MB/s back.
+
+Windows' own driver holds some phones, Samsung's among them, so that a plain connection fails. vMac-M then sets the phone up for macOS, which Windows asks administrator rights for, and keeps it for macOS between starts, as it does an iPhone. Windows' programs, such as Android Studio on Windows, see the phone again after **Give back to Windows** in the same window, or `vmacmctl usb-unshare NAME`.
+
+After `adb kill-server`, adb finds the phone again: the phone leaves USB for a second, and vMac-M takes it back. After `adb reconnect`, adb itself leaves the phone out of its list until `adb kill-server`.
+
 ## Visual Studio
 
-vMac-M's developer tools put its extension into Visual Studio 2022 (17.14 or later) and Visual Studio 2026, and Xcode's build service into the VMs. They are off until you turn them on: **Settings > Developer tools** in the Control Center, `vmacmsrvctl set --developer-tools on`, or `.\Install.cmd -DeveloperTools`. With them, you write Swift and Objective-C apps for macOS and iOS in Visual Studio, and Xcode in the VM builds them:
+vMac-M's developer tools put its extension into Visual Studio 2022 (17.14 or later) and Visual Studio 2026, its extension into Visual Studio Code, its plugin into the JetBrains IDEs, and Xcode's build service into the VMs. They are off until you turn them on: **Developer tools** in Setup, **Settings > Developer tools** in the Control Center, `vmacmsrvctl set --developer-tools on`, or `.\Install.cmd -DeveloperTools`. With them, you write Swift and Objective-C apps for macOS and iOS in Visual Studio, and Xcode in the VM builds them:
 
 - **Virtual Macs**: a window that starts, pauses, shuts down and restarts your VMs, shows them, takes snapshots and opens their settings
 - **Projects of the Mac** (`.macproj`) for Xcode projects, workspaces and Swift packages, with templates for iOS and Mac apps, command line tools and packages
@@ -239,7 +314,51 @@ vMac-M's developer tools put its extension into Visual Studio 2022 (17.14 or lat
 
 <p align="center"><img src="docs/images/visual-studio.jpg" width="900" alt="Visual Studio with a Swift project of the Mac: Xcode in macOS built it, and its output came back to a console of Windows"></p>
 
-[docs/VISUAL-STUDIO.md](docs/VISUAL-STUDIO.md) explains it all. The same works from any terminal with `vmacmctl xcode-build`, `xcode-test` and `xcode-run`.
+[docs/VISUAL-STUDIO.md](docs/VISUAL-STUDIO.md) explains it all. The same works from any terminal with `vmacmctl xcode-build`, `xcode-test`, `xcode-run`, `xcode-archive`, `xcode-simulator` and `xcode-log`.
+
+## Visual Studio Code
+
+The developer tools also put vMac-M's extension into Visual Studio Code (1.90 or later):
+
+- **Virtual Macs** and **Destinations**: two views that start, pause and shut down your VMs, take snapshots, and list where a project can run
+- **Projects of the Mac**: the Xcode projects, workspaces and Swift packages of the open folder, with the active project, scheme, configuration, destination and VM in the status bar
+- **Build** as a task, with errors in the Problems list, **F5** with Xcode's debugger on this Mac, in a simulated iPhone or iPad or on a connected device, and **Ctrl+F5** in a terminal
+- **Test Explorer** for XCTest and Swift Testing
+- **Code completion**, hover, Go to Definition, Find All References and rename from Xcode's language server
+- Commands for Xcode's Simulator: boot, shut down, erase, screenshot, video, open a URL, send a test push notification
+- **Archive**: an `.ipa` for iOS, or the app or an installer package for the Mac, exported to the project's folder on Windows
+
+[docs/VISUAL-STUDIO-CODE.md](docs/VISUAL-STUDIO-CODE.md) explains it all.
+
+## JetBrains IDEs
+
+The developer tools also put vMac-M's plugin into Rider, IntelliJ IDEA, Android Studio and the other IDEs of the IntelliJ Platform from version 2026.2 on, once you started the IDE:
+
+- **Virtual Macs**: a tool window that starts, pauses, shuts down and restarts your VMs, shows them, takes snapshots and opens their settings
+- **Projects of the Mac**: the Xcode projects, workspaces and Swift packages of the open folder, with the active project, scheme, configuration, destination and VM in the status bar and the main toolbar
+- **Run configurations** for Run, Debug and Tests, with Xcode's debugger on this Mac, in a simulated iPhone or iPad or on a connected device
+- **Tests** in the IDE's test tree, for XCTest and Swift Testing
+- **Code completion**, documentation, Go to Declaration, Find Usages and rename from Xcode's language server, across Swift and Objective-C
+
+[docs/JETBRAINS.md](docs/JETBRAINS.md) explains it all.
+
+## PowerShell and WSL
+
+**PowerShell.** The module `vMacM` has 84 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7:
+
+```powershell
+Get-VMac | Where-Object State -eq running | Stop-VMac
+$build = Invoke-VMacBuild C:\Source\App -Configuration Release -Destination generic:iOS
+```
+
+New terminals find the module by themselves. [docs/CLI.md](docs/CLI.md#powershell-module) lists the cmdlets.
+
+**WSL.** `vmacmsrvctl wsl install` puts `vmacmctl` and `vmacmsrvctl` into your WSL 2 distributions, with Tab completion for bash, zsh and fish. There they take paths of Linux (`/mnt/c/Projects/App`, `~/src/App`), end their lines as Linux does, so `$(vmacmctl list -j)` and pipes work, and stop on Ctrl+C as in PowerShell. `vmacmsrvctl wsl remove` takes them out again. [docs/CLI.md](docs/CLI.md#wsl) has the details.
+
+```bash
+cd /mnt/c/Projects/App && vmacmctl xcode-build .
+vmacmctl exec macos 'sw_vers' | grep ProductVersion
+```
 
 ## How fast it is
 
@@ -257,6 +376,18 @@ Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in the same V
 | Find out what a picture shows (machine learning) | 4.7 s | 1.9 s | 2.5 |
 
 Safari opens in about 5 seconds, and a new window of a running Safari in 2. So when you're done in Safari, close its window but don't quit it.
+
+**Video encoding.** macOS's encoders for H.264 and HEVC run on the PC's graphics adapter. Measured in the same VM with macOS's own encoder (VideoToolbox), 150 frames each, every picture decoded again and compared with its source:
+
+| Video | On the emulated processor | GeForce RTX 4080 SUPER | Intel UHD Graphics 770 |
+|---|---:|---:|---:|
+| H.264, 1920x1080 | 10 pictures a second | 165 | 137 |
+| HEVC, 1920x1080 | 1.7 | 169 | 131 |
+| HEVC with 10 bits, 1920x1080 | | 204 | 112 |
+| H.264, 3840x2160 | | 83 | 57 |
+| HEVC, 3840x2160 | | 109 | 61 |
+
+A VM on a PC with two graphics adapters uses the one its **Settings > Hardware > Graphics adapter** names.
 
 ## What vMac-M changes
 
@@ -307,6 +438,7 @@ The changes are in `patches\reims`.
 | `0011-display-rate-limit` | macOS's display ran as fast as the PC's screen. macOS draws a picture for each refresh while anything moves: on a 240 Hz screen that kept one of its processors busy all the time and still gave 75 pictures a second, so the pointer and windows moved unevenly. | The display runs at 60 pictures a second, or at what a VM's **Pictures a second** says: the screen's rate divided by a whole number, so each picture shows equally long. |
 | `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. With Xcode's Shader Validation turned on, shaders read zeros from every buffer, and nothing said why. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. Shader Validation needs shaders that Apple's compiler prepares, and the PC's graphics card compiles them here: an app that runs with it gets an error that says to turn it off. |
 | `0013-display-corrections` | A picture that macOS showed just as its display woke could stay black, or stay the one from before, until macOS drew again. While the display slept, the window drew a black picture at every refresh. A 75 Hz screen ran macOS's display at 37.5 pictures a second, and a window moved to a screen of another rate kept the rate of the first. | The picture shows at once, a sleeping display draws nothing, a 75 Hz screen runs at 75, and the display follows the screen its window is on. |
+| `0014-video-encoding` | macOS encoded H.264 and HEVC on its emulated processor: Reims offered it no encoder on Windows. | The graphics adapter encodes them through Direct3D 12 Video Encode: H.264 in the Constrained Baseline, Main and High profiles, and HEVC in Main and Main 10. Reims tries each with two small pictures as the VM starts and offers macOS what the driver codes; VA-API stands in for a profile Direct3D 12 leaves out. 1920x1080 H.264 runs at 165 pictures a second in place of 10. |
 
 ### Ambrosia, the firmware that starts macOS
 
@@ -321,7 +453,7 @@ The changes are in `patches\ambrosia`. vMac-M builds Ambrosia from its source co
 
 ### macOS
 
-`Install.cmd` changes these settings before you start macOS for the first time, and puts vMac-M's tools into macOS: its agent, which shares the clipboard and the windows, a service that mounts the shared folders, and the relay through which macOS's programs reach Docker. macOS lists them in System Settings > General > Login Items & Extensions as **vMac-M Agent**, **vMac-M Shared Folders** and **vMac-M Docker**.
+Setup and `Install.cmd` change these settings before you start macOS for the first time, and put vMac-M's tools into macOS: its agent, which shares the clipboard and the windows, a service that mounts the shared folders, and the relay through which macOS's programs reach Docker. macOS lists them in System Settings > General > Login Items & Extensions as **vMac-M Agent**, **vMac-M Shared Folders** and **vMac-M Docker**.
 
 | Setting | Why |
 |---|---|
@@ -335,8 +467,8 @@ The changes are in `patches\ambrosia`. vMac-M builds Ambrosia from its source co
 |---|---|
 | Windows says it protected your PC, or asks whether to run the file | Click **More info** and **Run anyway**, or **Run**. Windows doesn't know the file yet. |
 | Windows says Smart App Control blocked a program | Smart App Control blocks every program without a signature, and makes no exceptions. vMac-M only works with it turned off. |
-| `Install.cmd` says the graphics card can't draw macOS | Install the newest driver from NVIDIA, AMD or Intel. |
-| The installation or the download stops | Run `Install.cmd` again. |
+| Setup or `Install.cmd` says the graphics card can't draw macOS | Install the newest driver from NVIDIA, AMD or Intel. |
+| The installation or the download stops | Run Setup or `Install.cmd` again. |
 | macOS doesn't start | Close other programs, because macOS needs all of its memory at once. `vmacmsrvctl info` and the log (**Help > Open the log** in the Control Center) show what went wrong. |
 | macOS is slow after the installation | Give it 15 minutes. It indexes its files and prepares its programs the first time. |
 | Your PC is slow while macOS runs | Give macOS fewer processors: `vmacmctl set macos --cpus 6` |
@@ -346,10 +478,18 @@ The changes are in `patches\ambrosia`. vMac-M builds Ambrosia from its source co
 | `docker` says "vMac-M does not share Docker with this VM now" | Turn on Docker in the VM's **Settings > Sharing**, and keep vMac-M running. |
 | A USB device or a drive doesn't go to macOS: "Programs of Windows have files open" | Close the files on that drive in Windows, then connect it or start the VM again. |
 | `vmacmctl exec` does nothing in a script or CI step | The script's own input stays open, and `exec` waits for it to end: add `-n`. |
-| `vmacmctl` is not found | Open a new terminal. `Install.cmd` puts it on the PATH of new ones. |
+| `vmacmctl` is not found | Open a new terminal. Setup and `Install.cmd` put it on the PATH of new ones. |
+| `vmacmctl` is not found in a shell of WSL | Run `vmacmsrvctl wsl install` on Windows. |
+| In WSL, `vmacmctl` says "there is no /mnt/c/.../vmacmctl.exe" | vMac-M's folder moved, or the distribution does not mount its drive. Run `vmacmsrvctl wsl install` on Windows again. |
+| A file dropped on a Mac app doesn't arrive, and vMac-M says macOS did not let vMac-M Agent read the files | In macOS, open System Settings > Privacy & Security > Files & Folders and switch **Network Volumes** on for **vMac-M Agent**. macOS asks for this once, at the first drop. |
+| A file dragged out of macOS doesn't arrive | Where macOS asked whether vMac-M Agent may access your Desktop, Documents or Downloads folder and you chose **Don't Allow**, switch the folder on in the same place. |
+| macOS's notifications show as notes of vMac-M's icon, not in the notification center | Windows lists a program's notifications once the program is set up: run Setup, or `vmacmsrvctl setup`. A portable installation leaves that out. |
+| **Open with** doesn't list a Mac app you added | Windows refreshes the list at the next right-click; where it stays out, choose **Choose another app**, which lists every program. `vmacmctl open-with macos` shows what is added. |
+| You don't know what is wrong | **Help > Check this installation** in the Control Center, or `vmacmsrvctl check` |
 | Tab doesn't complete `vmacmctl` in Windows PowerShell | Windows PowerShell runs no scripts until you allow them: `Set-ExecutionPolicy RemoteSigned CurrentUser`. PowerShell 7 completes it as it is. |
 | macOS stands still and the drive is full | Free some space, then run `vmacmctl resume macos`. |
 | The iPhone doesn't show up in Xcode | Unlock it, and look for it in the VM's **USB devices**: it shows **macOS in this VM** while macOS has it. Where it shows **Windows**, connect it. Where Windows has it without its drivers for macOS after an update of Windows or iOS, connecting it sets it up again. |
+| `adb devices` in macOS lists no phone | Look for the phone in the VM's **USB devices**: it shows **macOS in this VM** while macOS has it. On the phone, turn on **USB debugging** and allow it for this Mac. After `adb reconnect`, run `adb kill-server`: adb leaves a phone out of its list until then. |
 | The first debug session with an iPhone takes minutes to start | The debugger needs the symbols of the iPhone's system. Xcode copies them once for each version of iOS, and says so in its Devices window; let that finish. A debugger without the copy reads every system library from the iPhone as it attaches, which took 6.5 minutes here. |
 | An app that Xcode runs draws nothing, and its error starts with "Shader validation is on" | Turn off **Shader Validation** in Xcode: **Product > Scheme > Edit Scheme > Run > Diagnostics**. It needs shaders that Apple's compiler prepares for a Mac's graphics chip, and your PC's graphics card compiles them here. **API Validation** in the same place works. |
 | You want to report a problem | `.\vMac report` packs the logs into a ZIP file in your Downloads folder. |
@@ -358,29 +498,34 @@ The changes are in `patches\ambrosia`. vMac-M builds Ambrosia from its source co
 
 macOS can't update itself in a VM on a PC. Set up the newest one next to the old one, and copy your files over:
 
-1. Run `.\Install.cmd new -Macos latest`. It sets up a second macOS with the name `new`.
+1. Run `.\Install.cmd new -Macos latest`, or `Setup.exe /name new /ipsw latest`. It sets up a second macOS with the name `new`.
 2. Go through its setup, then show it the disk of the old one: `.\vMac disk new macos`
 3. Copy your files in Finder.
 4. Delete the old one when you no longer need it: `vmacmctl delete macos`
 
 vMac-M was tested with macOS 27.2.1. Another version may need changes.
 
-To remove vMac-M: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl service uninstall` as administrator where you installed the service, run `vmacmsrvctl setup --remove`, quit vMac-M in the notification area, and delete its folder. If there is a file `data.txt` in it, delete the folder that it names too. Backups stay in your user folder under `vMac-M Backups`.
+To remove vMac-M, choose **vMac-M** under **Settings > Apps > Installed apps** in Windows, or run `Setup.exe /uninstall` in vMac-M's folder. Setup lists what it is about to do: turn the developer tools off, remove the Windows service where you installed it (Windows asks for administrator rights), take vMac-M out of the Start menu, the PATH and the start at sign-in, quit vMac-M, and delete its programs. It deletes your VMs and the downloads of macOS only if you check that, and shows how much room they take. Backups stay in your user folder under `vMac-M Backups`. `Setup.exe /uninstall /quiet` does the same without a window; `/delete-vms` deletes the VMs with it.
+
+By hand: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl service uninstall` as administrator where you installed the service, run `vmacmsrvctl setup --remove`, quit vMac-M in the notification area, and delete its folder. If there is a file `data.txt` in it, delete the folder that it names too.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `Install.cmd` | Installs vMac-M and macOS, and updates them |
+| `Setup.exe` | Installs, updates and removes vMac-M in a window, or without one: `Setup.exe /?` |
+| `Install.cmd` | Installs vMac-M and macOS, and updates them, in a console window |
 | `vMac.cmd` | Starts macOS, as in earlier versions. `vMac help` lists what else it does. |
-| `dist` | The finished programs: `programs.zip` (QEMU, Reims, Ambrosia) and `tools.zip` (vMac-M's programs for Windows, its extension of Visual Studio and its tools for macOS) |
+| `dist` | The finished programs: `programs.zip` (QEMU, Reims, Ambrosia) and `tools.zip` (vMac-M's programs for Windows, its extensions of Visual Studio and Visual Studio Code, its plugin for JetBrains IDEs, its PowerShell module and its tools for macOS) |
 | [`docs\GUIDE.md`](docs/GUIDE.md) | Each feature in detail |
 | [`docs\CLI.md`](docs/CLI.md) | The commands of `vmacmctl` and `vmacmsrvctl` |
 | [`docs\VISUAL-STUDIO.md`](docs/VISUAL-STUDIO.md) | Swift and Objective-C projects in Visual Studio |
+| [`docs\VISUAL-STUDIO-CODE.md`](docs/VISUAL-STUDIO-CODE.md) | The same in Visual Studio Code |
+| [`docs\JETBRAINS.md`](docs/JETBRAINS.md) | The same in Rider, IntelliJ IDEA, Android Studio and the other JetBrains IDEs |
 | [`docs\BUILDING.md`](docs/BUILDING.md) | How to build the programs from their source code, and how to set up macOS by hand |
 | `build` | Builds the programs |
 | `patches` | The changes to QEMU, Reims and Ambrosia |
-| `tools` | The source code of vMac-M's programs for Windows: the Control Center, `vmacmctl`, `vmacmsrvctl`, the service, the extension of Visual Studio and its MSBuild files |
+| `tools` | The source code of vMac-M's programs for Windows: the Control Center, Setup, `vmacmctl`, `vmacmsrvctl`, the service, the PowerShell module, the extensions of Visual Studio and Visual Studio Code with their MSBuild files, and the plugin for JetBrains IDEs |
 | `guest` | The source code of vMac-M's tools for macOS |
 | `scripts` | What the files above run |
 | `macos` | Scripts that run in macOS |

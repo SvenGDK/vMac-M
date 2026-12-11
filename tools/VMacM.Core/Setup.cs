@@ -52,10 +52,13 @@ namespace VMacM
             if (File.Exists(AppLink.AppExe))
             {
                 Shortcuts.Make(StartMenuShortcut, AppLink.AppExe, "", AppLink.AppExe, "The Control Center of vMac-M's VMs");
+                RegisterNotifications();
                 SetAutostart(autostart);
                 // Shortcuts of VMs that an earlier vMac-M made start the VMs through the app now.
                 foreach (Vm vm in Vm.All())
                     Shortcuts.Refresh(vm);
+                // The Mac apps Windows offers under "Open with" follow this vMac-M's folder and its new programs.
+                OpenWith.Refresh();
             }
             // The developer tools, where they are on: projects of the Mac and vMac-M's extension of
             // Visual Studio find vMac-M through its registration, which follows the folder of this vMac-M.
@@ -63,9 +66,16 @@ namespace VMacM
             if (DeveloperTools.On)
             {
                 VisualStudioSetup.Register();
+                status?.Invoke("Putting vMac-M's extensions into Visual Studio, Visual Studio Code and the JetBrains IDEs");
                 notes.AddRange(VisualStudioSetup.Install());
+                notes.AddRange(VisualStudioCodeSetup.Install());
+                notes.AddRange(JetBrainsSetup.Install());
             }
-            Log.Info("set up: PATH, Tab completion, shortcut" + (DeveloperTools.On ? ", Visual Studio" : ""));
+            // The distributions of WSL that have vmacmctl and vmacmsrvctl get this vMac-M's, where it moved or is newer.
+            notes.AddRange(WslSetup.Refresh());
+            if (WslSetup.Hint() is string wsl)
+                notes.Add(wsl);
+            Log.Info("set up: PATH, Tab completion, PowerShell module, shortcut" + (DeveloperTools.On ? ", the editors' extensions" : ""));
             return notes;
         }
 
@@ -99,6 +109,41 @@ namespace VMacM
             }
         }
 
+        // ---------------------------------------------------------------- notifications
+
+        /// <summary>
+        /// The ID Windows knows vMac-M by for its notifications, macOS's among them (the app's
+        /// Notifications.cs). Windows shows a notification of a desktop program only under an ID it
+        /// finds here, with the name and icon to show it under.
+        /// </summary>
+        public const string NotificationId = "SvenGDK.vMac-M";
+        const string NotificationKey = @"Software\Classes\AppUserModelId\" + NotificationId;
+
+        /// <summary>The picture of vMac-M's icon, which Windows shows beside its notifications.</summary>
+        public static string NotificationIcon => Path.Combine(Paths.Bin, "vmac-m.png");
+
+        static void RegisterNotifications()
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(NotificationKey))
+            {
+                key.SetValue("DisplayName", "vMac-M");
+                if (File.Exists(NotificationIcon))
+                    key.SetValue("IconUri", NotificationIcon);
+                else
+                    key.DeleteValue("IconUri", false);
+            }
+        }
+
+        /// <summary>Whether Windows knows vMac-M for its notifications: set up, and not removed since.</summary>
+        public static bool NotificationsRegistered
+        {
+            get
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(NotificationKey))
+                    return key != null;
+            }
+        }
+
         /// <summary>Takes all of it away again; says what did not go.</summary>
         public static List<string> Uninstall()
         {
@@ -109,10 +154,31 @@ namespace VMacM
                 if (File.Exists(f))
                     File.Delete(f);
             SetAutostart(false);
+            Registry.CurrentUser.DeleteSubKeyTree(NotificationKey, false);
+            foreach (Vm vm in Vm.All())
+                OpenWith.Unoffer(vm);
             List<string> notes = VisualStudioSetup.Uninstall();
+            notes.AddRange(VisualStudioCodeSetup.Uninstall());
+            notes.AddRange(JetBrainsSetup.Uninstall());
+            notes.AddRange(WslSetup.RemoveEverywhere());
             VisualStudioSetup.Unregister();
-            Log.Info("set up no longer: PATH, Tab completion, shortcut, Visual Studio");
+            RemoveInstalledAppsEntry();
+            Log.Info("set up no longer: PATH, Tab completion, PowerShell module, shortcut, the editors' extensions");
             return notes;
+        }
+
+        /// <summary>
+        /// Removal by hand leaves no entry under Installed apps, where Setup made one for this
+        /// installation. An entry that leads to another vMac-M stays.
+        /// </summary>
+        static void RemoveInstalledAppsEntry()
+        {
+            const string entry = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\vMac-M";
+            string where;
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(entry))
+                where = key?.GetValue("InstallLocation") as string;
+            if (where != null && SamePath(where, Paths.Root))
+                Registry.CurrentUser.DeleteSubKeyTree(entry, false);
         }
 
         // ---------------------------------------------------------------- PATH
@@ -175,6 +241,19 @@ namespace VMacM
             "        $text = if ($_ -match '[\\s''`$;&(),{}]' -and $_ -notmatch '^\".*\"$') { \"'\" + $_.Replace(\"'\", \"''\") + \"'\" } else { $_ }\r\n" +
             "        $shown = $_.Trim('\"')\r\n" +
             "        [System.Management.Automation.CompletionResult]::new($text, $shown, 'ParameterValue', $shown)\r\n" +
+            "    }\r\n" +
+            "}\r\n" + PowerShellModuleLines();
+
+        /// <summary>
+        /// Lets a PowerShell session find the vMacM module in data\bin\PowerShell: the folder joins the
+        /// session's module folders, and PowerShell loads the module at the first use of a cmdlet.
+        /// </summary>
+        static string PowerShellModuleLines() =>
+            "# vMac-M's PowerShell module (Get-VMac, Start-VMac, ...): PowerShell finds it in this folder and loads it at the first use of one of its cmdlets.\r\n" +
+            "& {\r\n" +
+            "    $modules = '" + Path.Combine(Paths.Bin, "PowerShell").Replace("'", "''") + "'\r\n" +
+            "    if ((Test-Path -LiteralPath (Join-Path $modules 'vMacM\\vMacM.psd1')) -and (($env:PSModulePath -split ';') -notcontains $modules)) {\r\n" +
+            "        $env:PSModulePath = $env:PSModulePath.TrimEnd(';') + ';' + $modules\r\n" +
             "    }\r\n" +
             "}\r\n";
 

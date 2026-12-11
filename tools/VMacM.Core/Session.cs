@@ -74,12 +74,31 @@ namespace VMacM
                 a.Send(type, json, parts);
         }
 
+        /// <summary>The folders of Windows that macOS has under /Volumes: the VM's shared folders, and the project folders linked into it.</summary>
+        List<string> SharedRoots()
+        {
+            try
+            {
+                return Xcode.MacPathMap.For(Vm).Roots.Select(r => r.Mac).Where(m => m.StartsWith("/Volumes/", StringComparison.Ordinal)).Distinct().ToList();
+            }
+            catch (Exception e) when (e is VMacException || e is IOException)
+            {
+                return new List<string>();
+            }
+        }
+
         public void SendConfig()
         {
             var config = new Dictionary<string, object>
             {
                 ["clipboard"] = ClipboardHost && Vm.Settings.ShareClipboard,
                 ["coherence"] = coherence,
+                // A host with a desktop shows them: the app, not the service.
+                ["notifications"] = ClipboardHost && (Vm.Settings.Notifications == "always" ||
+                                                      (Vm.Settings.Notifications == "coherence" && coherence)),
+                ["dragdrop"] = ClipboardHost && coherence && Vm.Settings.DragAndDrop,
+                // Where macOS has the folders Windows shares: a file in one opens in Windows where it is (WindowsOpen.cs).
+                ["shares"] = SharedRoots(),
                 ["dockerHost"] = docker != null ? docker.GuestHost : "",
             };
             AgentLink a;

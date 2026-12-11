@@ -8,7 +8,7 @@ param(
     [ValidatePattern('^[A-Za-z0-9-]{1,30}$')][string]$Name = 'macos',
     [string]$Macos, # "latest", or the path of an IPSW file, instead of the version this was tested with
     [switch]$NoStart,
-    [switch]$DeveloperTools # Visual Studio's extension, and Xcode in the VMs for it and vmacmctl's xcode commands
+    [switch]$DeveloperTools # The extensions of Visual Studio, Visual Studio Code and the JetBrains IDEs, and Xcode in the VMs for them and vmacmctl's xcode commands
 )
 $root = Split-Path $PSScriptRoot
 
@@ -155,7 +155,7 @@ try {
     Install-Programs
     $updated = Install-Tools
     [IO.File]::WriteAllText("$data\root.txt", $root)
-    # vmacmctl and vmacmsrvctl in every terminal, with Tab completion; the app in the Start menu and at sign-in
+    # vmacmctl, vmacmsrvctl and the PowerShell module in every terminal, with Tab completion; the app in the Start menu and at sign-in
     & "$bin\vmacmsrvctl.exe" setup
     if ($LASTEXITCODE) { throw 'vMac-M could not set itself up. The reason is above.' }
     if ($DeveloperTools) {

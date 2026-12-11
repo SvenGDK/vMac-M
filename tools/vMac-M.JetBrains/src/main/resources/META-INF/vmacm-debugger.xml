@@ -1,0 +1,14 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Xcode's debugger in the IDE's Debug window: there where the IDE has the platform's debugger. -->
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <programRunner implementation="com.svengdk.vmacm.debug.VmacDebugRunner"/>
+    <xdebugger.breakpointType implementation="com.svengdk.vmacm.debug.MacLineBreakpointType"/>
+  </extensions>
+  <actions>
+    <action id="VMacM.Debug" class="com.svengdk.vmacm.actions.MacDebugAction" text="Debug" icon="AllIcons.Actions.StartDebugger"
+            description="Builds the active project of the Mac and starts it under Xcode's debugger">
+      <add-to-group group-id="VMacM.Items" anchor="after" relative-to-action="VMacM.Run"/>
+    </action>
+  </actions>
+</idea-plugin>

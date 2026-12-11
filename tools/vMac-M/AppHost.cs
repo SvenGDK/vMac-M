@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using VMacM.Xcode;
 
 namespace VMacM.App
 {
@@ -32,10 +33,16 @@ namespace VMacM.App
         public readonly SessionManager Sessions;
         readonly NotifyIcon tray;
         readonly ClipboardSync clipboard;
+        readonly NotificationBridge notifications;
         readonly UsbWatcher usb;
         readonly Dictionary<string, CoherenceController> coherence = new Dictionary<string, CoherenceController>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> wantedView = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> pendingLaunch = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Files to open in a VM's macOS once someone is signed in there: each with the app's bundle ID, or null for macOS's choice.</summary>
+        readonly Dictionary<string, List<(string Bundle, string[] Files)>> pendingOpen =
+            new Dictionary<string, List<(string, string[])>>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The VMs whose copies of opened files this app keeps in step (OpenMirrors.cs).</summary>
+        readonly Dictionary<string, OpenMirrors> mirrors = new Dictionary<string, OpenMirrors>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> permissionsTold = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly ConcurrentDictionary<string, bool> backups = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         readonly CancellationTokenSource quitting = new CancellationTokenSource();
@@ -63,6 +70,7 @@ namespace VMacM.App
             BuildTrayMenu(tray.ContextMenuStrip);
 
             clipboard = new ClipboardSync(this);
+            notifications = new NotificationBridge(this);
             usb = new UsbWatcher(this);
             Sessions = new SessionManager(true, vm => !ServiceMark.IsSet(vm));
             Sessions.Added += OnAdded;
@@ -150,8 +158,29 @@ namespace VMacM.App
                     s.SendConfig();
             }
             foreach (CoherenceController c in coherence.Values)
+            {
                 c.UpdateMenuBar();
+                // The keymap a person chose, and the rules of their own.
+                c.ReloadKeymap();
+            }
+            foreach (VmSession s in Sessions.All)
+                AskIcons(s);
             Changed?.Invoke();
+        }
+
+        /// <summary>
+        /// The Mac apps Windows offers under "Open with" get their icons from macOS, which the agent
+        /// sends by an app's name (OnMessage takes them): asked for where one is missing.
+        /// </summary>
+        void AskIcons(VmSession s)
+        {
+            if (!s.AgentReady)
+                return;
+            foreach (OpenWithEntry e in OpenWith.Registered(s.Vm))
+            {
+                if (!OpenWith.HasIcon(s.Vm, e))
+                    s.Send(AgentMessage.IconRequest, new Dictionary<string, object> { ["name"] = e.Name, ["bundle"] = e.Bundle });
+            }
         }
 
         // ----------------------------------------------------------- requests
@@ -180,6 +209,9 @@ namespace VMacM.App
                         break;
                     case "launch":
                         Launch(Vm.Get(r.Str("vm")), r.Str("bundle"));
+                        break;
+                    case "open":
+                        OpenFiles(Vm.Get(r.Str("vm")), r.Str("bundle"), (r.List("files") ?? new List<object>()).OfType<string>().ToArray());
                         break;
                     case "refresh":
                         Refresh();
@@ -285,6 +317,32 @@ namespace VMacM.App
         // -------------------------------------------------------- VMs and views
 
         public VmSession SessionOf(Vm vm) => Sessions[vm.Name];
+
+        /// <summary>The session of the VM named @name; null where it does not run.</summary>
+        public VmSession SessionOf(string name) => Sessions[name];
+
+        /// <summary>
+        /// Brings a running VM to the front: in Coherence the window macOS has in front, or brings in
+        /// front next (an app a notification opens takes a moment); else the VM's own window.
+        /// </summary>
+        public void BringUp(Vm vm)
+        {
+            if (coherence.TryGetValue(vm.Name, out var c) && c.Active)
+            {
+                c.BringFrontUp();
+                return;
+            }
+            VmSession s = SessionOf(vm);
+            if (s == null)
+                return;
+            IntPtr window = Win32.WindowsOf(s.Pid).FirstOrDefault(h => Win32.IsWindowVisible(h) && Win32.GetClientRect(h, out var r) && r.Width > 0);
+            if (window != IntPtr.Zero)
+            {
+                if (Win32.IsIconic(window))
+                    Win32.ShowWindow(window, Win32.SW_RESTORE);
+                Win32.SetForegroundWindow(window);
+            }
+        }
 
         public string ViewOf(Vm vm) =>
             coherence.TryGetValue(vm.Name, out var c) && c.Active ? "coherence" :
@@ -427,9 +485,16 @@ namespace VMacM.App
             if (s == null || !s.AgentReady)
                 throw new VMacException($"{vm.DisplayName}'s macOS has not started yet, or nobody signed in.");
             SetView(vm, "window");
-            // Accessibility alone: macOS offers Screen Recording only to apps, and the agent reads the titles through Accessibility.
-            s.Send(AgentMessage.Permissions, new Dictionary<string, object> { ["request"] = new[] { "accessibility" } });
-            Notify($"macOS asks in {vm.DisplayName}'s window: choose Open System Settings and switch vMac-M Agent on, then switch to Coherence again.");
+            // Accessibility: macOS offers Screen Recording only to apps, and the agent reads the titles through Accessibility.
+            // The folders Windows shares, which macOS counts as network volumes: drag and drop reads and writes files there.
+            bool folders = vm.Settings.DragAndDrop && Transfer.Has(vm);
+            s.Send(AgentMessage.Permissions, new Dictionary<string, object>
+            {
+                ["request"] = folders ? new[] { "accessibility", "sharedFolders" } : new[] { "accessibility" },
+            });
+            Notify($"macOS asks in {vm.DisplayName}'s window: choose Open System Settings and switch vMac-M Agent on" +
+                   (folders ? ", and choose Allow where it asks about files on a network volume, which drag and drop uses" : "") +
+                   ". Then switch to Coherence again.");
         }
 
         /// <summary>Opens a macOS app, as its pinned taskbar button asks: the VM starts in Coherence first where it is off.</summary>
@@ -445,6 +510,194 @@ namespace VMacM.App
                 return;
             }
             OpenApp(s, bundle);
+        }
+
+        /// <summary>
+        /// Opens files of Windows in macOS: in the app of @bundle, as Windows' "Open with" asks, or
+        /// each in the app macOS has for it. A VM that is off starts first, and the files open once
+        /// someone is signed in. A file in a folder Windows shares with the VM opens where it lies;
+        /// any other through a copy that vMac-M keeps in step with it (OpenMirrors.cs).
+        /// </summary>
+        public void OpenFiles(Vm vm, string bundle, string[] files)
+        {
+            if (bundle == "-" || string.IsNullOrWhiteSpace(bundle))
+                bundle = null;
+            if (files.Length == 0)
+            {
+                Launch(vm, bundle ?? throw new VMacException("Name the files to open, or an app's bundle ID."));
+                return;
+            }
+            foreach (string f in files)
+                if (!File.Exists(f) && !Directory.Exists(f))
+                    throw new VMacException($"There is no file {f}.");
+            VmSession s = SessionOf(vm);
+            if (!vm.IsRunning || s == null || !s.AgentReady)
+            {
+                if (!pendingOpen.TryGetValue(vm.Name, out var waiting))
+                    pendingOpen[vm.Name] = waiting = new List<(string, string[])>();
+                waiting.Add((bundle, files));
+                if (!vm.IsRunning)
+                    StartVm(vm, "coherence");
+                else
+                    Notify($"{vm.DisplayName} opens {(files.Length == 1 ? Path.GetFileName(files[0]) : files.Length + " files")} once someone is signed in to macOS.");
+                return;
+            }
+            OpenNow(s, bundle, files);
+        }
+
+        void OpenNow(VmSession s, string bundle, string[] files)
+        {
+            var hello = s.Hello;
+            long uid = hello?.Long("uid") ?? 0;
+            string user = hello?.Str("user");
+            if (uid <= 0 || string.IsNullOrEmpty(user))
+                return;
+            Vm vm = s.Vm;
+            Task.Run(() =>
+            {
+                try
+                {
+                    MacPathMap map = null;
+                    try
+                    {
+                        map = MacPathMap.For(vm);
+                    }
+                    catch (Exception e) when (e is VMacException || e is IOException)
+                    {
+                        Log.Warn($"{vm.Name}: open: {e.Message}");
+                    }
+                    var there = new List<string>();
+                    foreach (string f in files)
+                    {
+                        string mac = map?.ToMacShared(f);
+                        if (mac == null)
+                        {
+                            if (!Transfer.Has(vm))
+                                throw new VMacException($"{vm.DisplayName} opens files outside its shared folders from its next start: shut it down and start it again.");
+                            mac = MirrorsOf(vm).Add(f);
+                        }
+                        there.Add(mac);
+                    }
+                    using (var qga = new QgaClient(vm, 15000))
+                        qga.MustShell(OpenWith.OpenCommand(uid, user, bundle, there), "Opening " + (files.Length == 1 ? Path.GetFileName(files[0]) : "the files"), 60000);
+                }
+                catch (Exception e) when (e is VMacException || e is IOException || e is UnauthorizedAccessException || e is System.Net.Sockets.SocketException)
+                {
+                    Notify(e.Message, ToolTipIcon.Warning);
+                }
+            });
+        }
+
+        /// <summary>The VMs for which the question below shows: one at a time for each.</summary>
+        readonly HashSet<string> askingToOpen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// macOS asks for files of its own to open in Windows (WindowsOpen.cs): on the app's thread.
+        /// The first time for a VM, the person says whether macOS may. The answer goes back to
+        /// macOS, where vmac-open waits for it.
+        /// </summary>
+        void OpenInWindows(VmSession s, Dictionary<string, object> json)
+        {
+            Vm vm = s.Vm;
+            string id = json.Str("id") ?? "";
+            var items = new List<WindowsOpen.Item>();
+            foreach (var f in (json.List("files") ?? new List<object>()).OfType<Dictionary<string, object>>())
+                items.Add(new WindowsOpen.Item
+                {
+                    MacPath = f.Str("path") ?? "", Copy = f.Str("copy") ?? "", Folder = f.Bool("folder"), Direct = f.Bool("direct"), Downloaded = f.Bool("downloaded"),
+                });
+            if (id.Length == 0 || items.Count == 0)
+                return;
+            // ok with "done": the files are open. ok with places: where the agent puts the copies, before it asks again.
+            void Answer(bool ok, string why = "", bool done = false, List<string> places = null) =>
+                s.Send(AgentMessage.OpenedInWindows, new Dictionary<string, object>
+                {
+                    ["id"] = id, ["ok"] = ok, ["why"] = why, ["done"] = done, ["places"] = (places ?? new List<string>()).Cast<object>().ToList(),
+                });
+            // The agent's second word on a request: its copies are there.
+            bool ready = json.Bool("ready");
+            vm.Reload();
+            if (!vm.Settings.OpenInWindows && ready)
+            {
+                Answer(false, "Opening files in Windows is off for this Mac. In Windows, the VM's Settings > Coherence turn it on.");
+                return;
+            }
+            if (!vm.Settings.OpenInWindows)
+            {
+                if (!askingToOpen.Add(vm.Name))
+                {
+                    Answer(false, "Windows asks whether this Mac may open files there. Answer it in Windows, then open the file again.");
+                    return;
+                }
+                DialogResult choice;
+                try
+                {
+                    string what = items.Count == 1 ? WindowsOpen.NameOf(items[0].MacPath) : $"{items.Count} files";
+                    // A window of the app's own, in front of the others: the question belongs to the person at this PC.
+                    using (var front = new Form
+                    {
+                        TopMost = true, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, Opacity = 0,
+                        StartPosition = FormStartPosition.CenterScreen, Size = new Size(1, 1),
+                    })
+                    {
+                        front.Show();
+                        choice = MessageBox.Show(front,
+                            $"{vm.DisplayName} wants to open {what} in a program of Windows.\n\n" +
+                            "Allow this VM to open its files in Windows? Windows opens documents for it, and no programs or scripts. " +
+                            "The VM's Settings > Coherence turn it off again.",
+                            "vMac-M", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    }
+                }
+                finally
+                {
+                    askingToOpen.Remove(vm.Name);
+                }
+                if (choice != DialogResult.Yes)
+                {
+                    Answer(false, "Opening files in Windows is off for this Mac. In Windows, the VM's Settings > Coherence turn it on.");
+                    return;
+                }
+                vm.Reload();
+                vm.Settings.OpenInWindows = true;
+                vm.Save();
+            }
+            bool choose = json.Bool("choose");
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (!ready)
+                    {
+                        List<string> places = WindowsOpen.Places(vm, items);
+                        if (items.Any(i => !i.Direct))
+                        {
+                            Answer(true, places: places);
+                            return;
+                        }
+                    }
+                    WindowsOpen.Open(vm, items, choose);
+                    Answer(true, done: true);
+                }
+                catch (Exception e) when (e is VMacException || e is IOException || e is UnauthorizedAccessException)
+                {
+                    Answer(false, e.Message);
+                }
+            });
+        }
+
+        /// <summary>The keeper of a VM's copies of opened files, watching them from its first use by this app.</summary>
+        OpenMirrors MirrorsOf(Vm vm)
+        {
+            lock (mirrors)
+            {
+                if (!mirrors.TryGetValue(vm.Name, out OpenMirrors m))
+                {
+                    mirrors[vm.Name] = m = OpenMirrors.For(vm);
+                    m.Note += text => Notify(text, ToolTipIcon.Warning);
+                }
+                m.Start();
+                return m;
+            }
         }
 
         void OpenApp(VmSession s, string bundle)
@@ -493,6 +746,30 @@ namespace VMacM.App
                 hook = null;
             }
             permissionsTold.Remove(s.Vm.Name);
+            notifications.Forget(s.Vm);
+            pendingOpen.Remove(s.Vm.Name);
+            // What macOS saved last in a copy of an opened file is carried back before nobody watches the copies.
+            OpenMirrors kept;
+            lock (mirrors)
+            {
+                if (mirrors.TryGetValue(s.Vm.Name, out kept))
+                    mirrors.Remove(s.Vm.Name);
+            }
+            if (kept != null)
+            {
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        kept.Sync(true);
+                    }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    {
+                        Log.Warn($"{s.Vm.Name}: open files: {e.Message}");
+                    }
+                    kept.Dispose();
+                });
+            }
             Changed?.Invoke();
             if (!s.Vm.IsRunning)
                 AfterStop(s.Vm);
@@ -502,6 +779,16 @@ namespace VMacM.App
         {
             if (wantedView.TryGetValue(s.Vm.Name, out string v) && v == "coherence")
                 EnterCoherence(s);
+            // Files a person opened while nobody was signed in, and copies macOS changed while this app was not running.
+            if (pendingOpen.TryGetValue(s.Vm.Name, out var waiting))
+            {
+                pendingOpen.Remove(s.Vm.Name);
+                foreach (var (bundle, files) in waiting)
+                    OpenNow(s, bundle, files);
+            }
+            if (Transfer.Has(s.Vm) && Directory.Exists(OpenMirrors.FolderOf(s.Vm)))
+                Task.Run(() => MirrorsOf(s.Vm));
+            AskIcons(s);
             Changed?.Invoke();
         }
 
@@ -510,6 +797,7 @@ namespace VMacM.App
             // macOS signed out or restarts: its window shows what happens; Coherence comes back with the agent.
             if (coherence.TryGetValue(s.Vm.Name, out var c) && c.Active)
                 c.Leave();
+            notifications.Forget(s.Vm);
             Changed?.Invoke();
         }
 
@@ -527,8 +815,44 @@ namespace VMacM.App
                 case AgentMessage.Icon:
                     Post(() =>
                     {
-                        if (coherence.TryGetValue(s.Vm.Name, out var c))
+                        // An app's icon by its name is a notification's, or that of an app Windows offers under "Open with"; by its process, a window's.
+                        if (!string.IsNullOrEmpty(json.Str("name")))
+                        {
+                            try
+                            {
+                                OpenWith.SetIcon(s.Vm, json.Str("name"), data);
+                            }
+                            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
+                            {
+                                Log.Warn($"{s.Vm.Name}: icon of {json.Str("name")}: {e.Message}");
+                            }
+                            notifications.OnIcon(s, json, data);
+                        }
+                        else if (coherence.TryGetValue(s.Vm.Name, out var c))
+                        {
                             c.OnIcon(json, data);
+                        }
+                    });
+                    break;
+                case AgentMessage.Notifications:
+                    Post(() => notifications.OnList(s, json));
+                    break;
+                case AgentMessage.Dropped:
+                case AgentMessage.Dropping:
+                case AgentMessage.Drag:
+                case AgentMessage.Exported:
+                    Post(() =>
+                    {
+                        if (!coherence.TryGetValue(s.Vm.Name, out var c) || !ReferenceEquals(c.Session, s))
+                            return;
+                        if (type == AgentMessage.Dropped)
+                            c.OnDropped(json);
+                        else if (type == AgentMessage.Dropping)
+                            c.OnDropping(json);
+                        else if (type == AgentMessage.Drag)
+                            c.OnDrag(json);
+                        else
+                            c.OnExported(json);
                     });
                     break;
                 case AgentMessage.Cursor:
@@ -538,6 +862,17 @@ namespace VMacM.App
                             c.OnCursor(json, data);
                     });
                     break;
+                case AgentMessage.OpenInWindows:
+                    Post(() => OpenInWindows(s, json));
+                    break;
+                case AgentMessage.Note:
+                {
+                    // What macOS's agent has to tell the person, as a file that both sides changed.
+                    string note = json.Str("text") ?? "";
+                    if (note.Length > 0)
+                        Notify($"{s.Vm.DisplayName}: {note}", ToolTipIcon.Warning);
+                    break;
+                }
                 case AgentMessage.Clipboard:
                     Post(() =>
                     {
@@ -766,6 +1101,7 @@ namespace VMacM.App
                     c.Dispose(resume: true);
                 hook?.Dispose();
                 Sessions.Dispose();
+                notifications.Dispose();
                 clipboard.Dispose();
                 usb.Dispose();
                 tray.Visible = false;

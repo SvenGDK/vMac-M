@@ -1,0 +1,19 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Xcode's language server through the IDE's own support of the Language Server Protocol: there where the IDE has it. -->
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <platform.lsp.integrationProvider implementation="com.svengdk.vmacm.lsp.MacLspProvider"/>
+  </extensions>
+  <projectListeners>
+    <listener class="com.svengdk.vmacm.lsp.MacLspRestarter" topic="com.svengdk.vmacm.project.MacWorkspaceListener"/>
+  </projectListeners>
+  <applicationListeners>
+    <listener class="com.svengdk.vmacm.lsp.MacLspRestarter$Settings" topic="com.svengdk.vmacm.settings.VmacSettingsListener"/>
+  </applicationListeners>
+  <actions>
+    <action id="VMacM.RestartCodeCompletion" class="com.svengdk.vmacm.lsp.RestartCodeCompletionAction" text="Restart Code Completion"
+            description="Starts Xcode's language server again, with the projects of the Mac as they are now">
+      <add-to-group group-id="VMacM.Items" anchor="after" relative-to-action="VMacM.Simulator"/>
+    </action>
+  </actions>
+</idea-plugin>

@@ -51,6 +51,28 @@ namespace VMacM
         /// <summary>icon.ico in the VM's folder, where it has one of its own</summary>
         public bool CustomIcon { get; set; }
         public bool ShareClipboard { get; set; } = true;
+        /// <summary>
+        /// The keymap of Coherence (Keymap.cs): "windows", where Windows' shortcuts do in macOS's
+        /// windows what they do in Windows' (Ctrl+C copies), or "mac", where every key goes as it is.
+        /// </summary>
+        public string Keymap { get; set; } = VMacM.Keymap.Windows;
+        /// <summary>
+        /// Whether Windows shows macOS's notifications as its own: "coherence" (while the VM is in
+        /// Coherence, where macOS's own never show), "always" or "off".
+        /// </summary>
+        public string Notifications { get; set; } = "coherence";
+        public static readonly string[] NotificationModes = { "coherence", "always", "off" };
+        /// <summary>
+        /// Whether files and text go between Windows and macOS's windows by drag and drop, in
+        /// Coherence: the VM starts with a transfer folder of its own for them (Transfer.cs).
+        /// </summary>
+        public bool DragAndDrop { get; set; } = true;
+        /// <summary>
+        /// Whether macOS may open its files in programs of Windows: "Open in Windows" in Finder's
+        /// Open With, and vmac-open (WindowsOpen.cs). Off until the person allows it; vMac-M's app
+        /// asks at the first file.
+        /// </summary>
+        public bool OpenInWindows { get; set; }
         /// <summary>window, coherence or headless</summary>
         public string StartupView { get; set; } = "window";
         /// <summary>

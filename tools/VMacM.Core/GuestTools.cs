@@ -166,6 +166,9 @@ namespace VMacM
             qga.WriteFile(Dir + "/agent.plist.new", Read("com.vmac-m.agent.plist"), "0644");
             qga.WriteFile(Dir + "/shares.plist.new", Read("com.vmac-m.shares.plist"), "0644");
             qga.WriteFile(Dir + "/docker.plist.new", Read("com.vmac-m.docker.plist"), "0644");
+            // Files of macOS in programs of Windows: the command, and the script of the app that runs it (WindowsOpen.cs).
+            qga.WriteFile(Dir + "/vmac-open", Unix(Read("vmac-open")), "0755");
+            qga.WriteFile(Dir + "/open-in-windows.applescript", Unix(Read("open-in-windows.applescript")), "0644");
             if (developer)
                 qga.WriteFile(Dir + "/vmac-xcode.new", Read("vmac-xcode"), "0755");
             var script = new StringBuilder();
@@ -189,7 +192,11 @@ namespace VMacM
             // The files of tools before these, under their old names. macOS kept the old agent's
             // permission for its hash: the agent under its new name asks for its own, once.
             script.Append("rm -f \"$d/vmac-agent\" \"$d/vmac-agent.new\" \"$d/vmac-shares\" \"$d/mount-shares.sh\"\n");
-            script.Append($"chown -R root:wheel \"$d\" {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            // The folder with what is in it, but for the transfer folder, which Windows shares into it: the files
+            // in there are the person's, who writes to them (a copy a Mac app has open, a copy for a program of Windows).
+            script.Append("find \"$d\" -xdev ! -path \"$d/Transfer\" -exec chown -h root:wheel {} +\n");
+            script.Append($"chown root:wheel {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            script.Append(OpenInWindows);
             script.Append($"chmod 644 {AgentPlist} {SharesPlist} {DockerPlist}\n");
             script.Append(Load);
             script.Append($"load system com.vmac-m.shares {SharesPlist}\n");
@@ -205,6 +212,48 @@ namespace VMacM
             qga.MustShell(script.ToString(), "Starting vMac-M's tools");
             Log.Info($"tools {version} are in macOS");
         }
+
+        /// <summary>
+        /// "vmac-open" for Terminal, and the app "Open in Windows" for Finder's Open With and for
+        /// files dropped on it: macOS makes the app from vMac-M's script, with its own applet, and
+        /// vMac-M names the kind of all files in it, so that Finder offers the app for every file.
+        /// The app is made anew only where the script changed, so that macOS keeps what it knows of it.
+        /// A Mac without osacompile, or where it fails, keeps the command.
+        /// </summary>
+        const string OpenInWindows = @"mkdir -p /usr/local/bin
+ln -sf ""$d/vmac-open"" /usr/local/bin/vmac-open
+app='/Applications/Open in Windows.app'
+want=""$d/open-in-windows.want""
+{ cat ""$d/open-in-windows.applescript""; echo 'kinds 1'; } > ""$want""
+if [ ! -d ""$app"" ] || ! cmp -s ""$want"" ""$d/open-in-windows.made"" 2>/dev/null; then
+  rm -rf ""$app""
+  if /usr/bin/osacompile -o ""$app"" ""$d/open-in-windows.applescript"" 2>/dev/null; then
+    mv -f ""$want"" ""$d/open-in-windows.made""
+    # The applet takes every file dropped on it. Finder's Open With lists an app for the kinds of files it names:
+    # documents of every sort by their own kinds, and after them the kind all files are of, which Finder offers
+    # under Other alone. The app gets a name of its own, by which macOS remembers a person's choice of it.
+    info=""$app/Contents/Info.plist""
+    /usr/bin/plutil -replace CFBundleDocumentTypes -json '[{""CFBundleTypeName"":""Document"",""CFBundleTypeRole"":""Viewer"",""LSHandlerRank"":""Alternate"",""LSItemContentTypes"":[""public.content"",""public.text"",""public.image"",""public.audiovisual-content"",""com.adobe.pdf"",""public.composite-content"",""public.presentation"",""public.spreadsheet"",""public.database"",""public.archive"",""public.font"",""public.calendar-event"",""public.contact"",""public.message"",""public.3d-content""]},{""CFBundleTypeName"":""File"",""CFBundleTypeRole"":""Viewer"",""LSHandlerRank"":""Alternate"",""LSItemContentTypes"":[""public.data""]}]' ""$info"" &&
+      /usr/bin/plutil -replace CFBundleIdentifier -string com.vmac-m.open-in-windows ""$info"" &&
+      /usr/bin/plutil -replace LSUIElement -bool true ""$info"" &&
+      /usr/bin/codesign --force --sign - ""$app"" 2>/dev/null || true
+    # macOS reads an app anew whose time is new; the person at the screen gets it at once.
+    touch ""$app""
+    register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    console=$(stat -f %u /dev/console)
+    if [ ""$console"" -ge 501 ] 2>/dev/null; then
+      launchctl asuser ""$console"" sudo -u ""#$console"" ""$register"" -f ""$app"" 2>/dev/null || true
+    fi
+  else
+    rm -rf ""$app"" ""$d/open-in-windows.made""
+    echo 'macOS did not make the app Open in Windows: vmac-open works without it' >&2
+  fi
+fi
+rm -f ""$want""
+";
+
+        /// <summary>A script's bytes with the line ends of macOS.</summary>
+        static byte[] Unix(byte[] text) => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(text).Replace("\r\n", "\n"));
 
         /// <summary>
         /// Tells Docker's relay in macOS the port of vMac-M's Docker bridge on Windows, or, with null,

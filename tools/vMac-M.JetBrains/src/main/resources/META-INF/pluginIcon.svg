@@ -1,0 +1,17 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="vmacm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4A8EE1"/>
+      <stop offset="1" stop-color="#5743C5"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.6" y="1.6" width="36.8" height="36.8" rx="8" fill="url(#vmacm)"/>
+  <rect x="7.6" y="8.8" width="24.8" height="16.8" rx="2" fill="none" stroke="#FFF" stroke-width="1.6"/>
+  <rect x="10.4" y="12" width="11.2" height="7.4" rx="1" fill="#FFF" fill-opacity=".7"/>
+  <rect x="17.6" y="15" width="12" height="8.4" rx="1" fill="#FFF"/>
+  <circle cx="19" cy="16.3" r=".55" fill="#4F35C1"/>
+  <circle cx="20.6" cy="16.3" r=".55" fill="#4F35C1"/>
+  <circle cx="22.2" cy="16.3" r=".55" fill="#4F35C1"/>
+  <path d="M18.2 26.4h3.6V30h-3.6zM13.6 30h12.8v1.6H13.6z" fill="#FFF"/>
+</svg>

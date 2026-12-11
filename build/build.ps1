@@ -71,10 +71,77 @@ function New-Zip([string]$Zip, [string]$From) {
     [IO.File]::WriteAllText("$Zip.sha256", "$hash *$([IO.Path]::GetFileName($Zip))`n")
 }
 
-# vMac-M's programs for Windows and its tools for macOS, as dist\tools.zip: Install.cmd puts them into data\bin.
+# Node.js bundles and packs vMac-M's extension of Visual Studio Code.
+function Get-Node {
+    $node = "$Folder\node"
+    if (-not (Test-Path "$node\node.exe")) {
+        $zip = Get-Download 'https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip' `
+            '879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if (Test-Path "$Folder\node.new") { Remove-Item "$Folder\node.new" -Recurse }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$Folder\node.new")
+        Move-Item "$Folder\node.new\node-v26.15.0-win-x64" $node
+        Remove-Item "$Folder\node.new"
+    }
+    # npm keeps what it downloads in the build folder, not in the user's profile.
+    $env:npm_config_cache = "$Folder\npm-cache"
+    $node
+}
+
+# The extension of Visual Studio Code: one VSIX with the bundled extension, the same bytes for the same sources.
+function Build-VSCodeExtension([string]$To) {
+    $node = Get-Node
+    $path = $env:PATH
+    $env:PATH = "$node;$path"            # vsce runs "npm run vscode:prepublish", which bundles
+    $env:SOURCE_DATE_EPOCH = '946684800' # the date of every file in the VSIX: 2000-01-01, as in New-Zip
+    Push-Location "$root\tools\vMac-M.VSCode"
+    try {
+        Invoke-Tool { & "$node\npm.cmd" ci --no-progress }
+        if ($LASTEXITCODE) { throw 'Could not get the packages of the extension of Visual Studio Code. The reason is above.' }
+        Invoke-Tool { & "$node\npm.cmd" run check }
+        if ($LASTEXITCODE) { throw 'The extension of Visual Studio Code does not compile. The reason is above.' }
+        Invoke-Tool { & "$node\npx.cmd" vsce package --no-dependencies --allow-missing-repository -o "$To\vmac-m-vscode.vsix" }
+        if ($LASTEXITCODE) { throw 'Could not pack the extension of Visual Studio Code. The reason is above.' }
+    } finally {
+        Pop-Location
+        $env:PATH = $path
+        Remove-Item Env:SOURCE_DATE_EPOCH
+    }
+}
+
+# The plugin for JetBrains IDEs: Gradle builds it, with a JDK of the build's own. Gradle downloads itself, the Kotlin
+# compiler and the IDE the plugin compiles against into the build folder.
+function Build-JetBrainsPlugin([string]$To, [string]$Version) {
+    $jdk = "$Folder\jdk"
+    if (-not (Test-Path "$jdk\bin\java.exe")) {
+        $zip = Get-Download 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip' `
+            '849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if (Test-Path "$Folder\jdk.new") { Remove-Item "$Folder\jdk.new" -Recurse }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$Folder\jdk.new")
+        Move-Item "$Folder\jdk.new\jdk-25.0.5.1+2" $jdk
+        Remove-Item "$Folder\jdk.new"
+    }
+    $java = $env:JAVA_HOME
+    $gradle = $env:GRADLE_USER_HOME
+    $env:JAVA_HOME = $jdk
+    $env:GRADLE_USER_HOME = "$Folder\gradle"
+    $plugin = "$root\tools\vMac-M.JetBrains"
+    try {
+        Invoke-Tool { & "$plugin\gradlew.bat" -p $plugin --no-daemon --quiet "-PpluginVersion=$Version" "-Pvmacm.sdk=idea" "-Porg.jetbrains.intellij.platform.intellijPlatformCache=$Folder\intellijPlatform" buildPlugin }
+        if ($LASTEXITCODE) { throw 'Could not build the plugin for JetBrains IDEs. The reason is above.' }
+        Copy-Item "$plugin\build\distributions\vMac-M.JetBrains-$Version.zip" "$To\vMac-M.JetBrains.zip"
+    } finally {
+        $env:JAVA_HOME = $java
+        $env:GRADLE_USER_HOME = $gradle
+    }
+}
+
+# vMac-M's programs for Windows and its tools for macOS, as dist\tools.zip: Setup and Install.cmd put them into data\bin.
+# Setup.exe itself goes beside Install.cmd, and with vMac-M's files appended it is the single download dist\vMac-M-Setup.exe.
 function Build-Tools {
     $dotnet = Get-DotNet
-    foreach ($project in 'vMac-M', 'vmacmctl', 'vmacmsrvctl', 'vMacService') {
+    foreach ($project in 'vMac-M', 'vmacmctl', 'vmacmsrvctl', 'vMacService', 'vMac-M.OpenWith', 'vMac-M.Setup') {
         Invoke-Tool { & $dotnet build "$root\tools\$project\$project.csproj" -c Release -nologo -v q }
         if ($LASTEXITCODE) { throw "Could not build $project. The reason is above." }
     }
@@ -82,11 +149,17 @@ function Build-Tools {
     $pack = "$Folder\tools-package"
     if (Test-Path $pack) { Remove-Item $pack -Recurse }
     New-Item -ItemType Directory "$pack\guest" | Out-Null
-    foreach ($file in 'vMac-M.exe', 'vmacmctl.exe', 'vmacmsrvctl.exe', 'vMacService.exe', 'VMacM.Core.dll') { Copy-Item "$out\$file" $pack }
-    Get-ChildItem "$out\*.exe.config" | Copy-Item -Destination $pack
+    # MacApp.exe: each Mac app Windows offers under "Open with" gets a copy of it. vmac-m.png: the picture of vMac-M's notifications.
+    foreach ($file in 'vMac-M.exe', 'vmacmctl.exe', 'vmacmsrvctl.exe', 'vMacService.exe', 'VMacM.Core.dll', 'MacApp.exe', 'vmac-m.png') { Copy-Item "$out\$file" $pack }
+    Get-ChildItem "$out\*.exe.config" | Where-Object Name -ne 'Setup.exe.config' | Copy-Item -Destination $pack
     Copy-Item "$root\tools\vMac-M\vmac-m.ico" "$pack\macos.ico"
     # Projects of the Mac (.macproj) import these; Install.cmd registers where they are.
     Copy-Item "$root\tools\MSBuild" "$pack\MSBuild" -Recurse
+    # The PowerShell module, without its tests: it lies in data\bin\PowerShell\vMacM.
+    New-Item -ItemType Directory "$pack\PowerShell\vMacM\en-US" | Out-Null
+    Copy-Item "$root\tools\PowerShell\vMacM\vMacM.psd1", "$root\tools\PowerShell\vMacM\vMacM.psm1", "$root\tools\PowerShell\vMacM\vMacM.Format.ps1xml" "$pack\PowerShell\vMacM"
+    Copy-Item "$root\tools\PowerShell\vMacM\en-US\about_vMacM.help.txt" "$pack\PowerShell\vMacM\en-US"
+    $version = (Get-Content "$root\tools\Directory.Build.props" | Select-String '<Version>(.+)</Version>').Matches[0].Groups[1].Value
     # The extension of Visual Studio: only Visual Studio's own MSBuild builds a VSIX.
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $msbuild = if (Test-Path $vswhere) {
@@ -100,9 +173,11 @@ function Build-Tools {
     } else {
         Write-Host 'Visual Studio 2022 or 2026 is not installed here, so dist\tools.zip has no extension of Visual Studio.' -ForegroundColor Yellow
     }
+    Build-VSCodeExtension $pack
+    Build-JetBrainsPlugin $pack $version
     Copy-Item "$Folder\guest\vmac-agent", "$Folder\guest\vmac-xcode", "$Folder\guest\vmac-docker", "$root\guest\mount-shares.sh",
         "$root\guest\com.vmac-m.agent.plist", "$root\guest\com.vmac-m.shares.plist", "$root\guest\com.vmac-m.docker.plist",
-        "$root\macos\settings.sh" "$pack\guest"
+        "$root\guest\vmac-open", "$root\guest\open-in-windows.applescript", "$root\macos\settings.sh" "$pack\guest"
     # The tools' version changes with any of their files: vMac-M then puts them into macOS again.
     $all = New-Object IO.MemoryStream
     foreach ($file in Get-ChildItem "$pack\guest" -File | Sort-Object Name) {
@@ -110,11 +185,14 @@ function Build-Tools {
         $all.Write($bytes, 0, $bytes.Length)
     }
     $digest = [Security.Cryptography.SHA256]::Create().ComputeHash($all.ToArray())
-    $version = (Get-Content "$root\tools\Directory.Build.props" | Select-String '<Version>(.+)</Version>').Matches[0].Groups[1].Value
     $short = (($digest | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 12)
     [IO.File]::WriteAllText("$pack\guest\version.txt", "$version-$short")
     New-Zip "$root\dist\tools.zip" $pack
     Write-Host "dist\tools.zip: $([int]((Get-Item "$root\dist\tools.zip").Length / 1KB)) KB, tools for macOS $version-$short"
+    # Setup.exe beside Install.cmd, and the single download: Setup.exe with vMac-M's files appended as a ZIP archive.
+    Copy-Item "$out\Setup.exe" "$root\Setup.exe"
+    Invoke-Tool { & "$root\Setup.exe" /pack $root /out "$root\dist\vMac-M-Setup.exe" | Out-Host }
+    if ($LASTEXITCODE) { throw 'Could not make dist\vMac-M-Setup.exe. The reason is above.' }
 }
 
 try {

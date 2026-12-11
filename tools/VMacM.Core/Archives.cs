@@ -99,6 +99,7 @@ namespace VMacM
                 Json.Save(Path.Combine(dir, "archive.json"), info);
                 info.Dir = dir;
                 HashSet<string> shared = Images.BasesOf(vm);
+                OpenWith.Unoffer(vm);
                 Shortcuts.Remove(vm);
                 Clones.TryDeleteFolder(vm.Dir);
                 Reims.UpdateVmList();
@@ -148,6 +149,8 @@ namespace VMacM
             Clones.TryDeleteFolder(archive.Dir);
             Reims.UpdateVmList();
             Log.Info($"{archive.Name}: unarchived");
+            // Windows offers the Mac apps it offered before the VM was archived.
+            OpenWith.Refresh();
             return Vm.Open(dir);
         }
     }

@@ -42,6 +42,11 @@ namespace VMacM.VisualStudio
         public const int ToolbarVirtualMacs = 0x0109;
         public const int ContextOpenInXcode = 0x010A;
         public const int ContextSyncToMac = 0x010B;
+        public const int Archive = 0x010C;
+        public const int ContextArchive = 0x010D;
+        public const int DeviceLog = 0x010E;
+        public const int SimulatorScreenshot = 0x010F;
+        public const int SimulatorOpenUrl = 0x0112;
         public const int Destination = 0x0110;
         public const int DestinationList = 0x0111;
     }
@@ -103,11 +108,20 @@ namespace VMacM.VisualStudio
             pane?.OutputStringThreadSafe(text.EndsWith("\n") ? text : text + Environment.NewLine);
         }
 
-        /// <summary>Shows the Output window's vMac-M pane.</summary>
+        /// <summary>
+        /// Shows the Output window with its vMac-M pane in front; the keyboard stays where it is. Activating
+        /// the pane alone leaves a closed Output window closed, and what a command writes unseen.
+        /// </summary>
         public void ShowOutput()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             pane?.Activate();
+            if (GetService(typeof(SVsUIShell)) is IVsUIShell shell)
+            {
+                Guid output = VSConstants.StandardToolWindows.Output;
+                if (ErrorHandler.Succeeded(shell.FindToolWindow((uint)__VSFINDTOOLWIN.FTW_fForceCreate, ref output, out IVsWindowFrame frame)) && frame != null)
+                    frame.ShowNoActivate();
+            }
         }
 
         /// <summary>A message box of Visual Studio's own, for what the person has to know now.</summary>

@@ -79,12 +79,19 @@ namespace VMacM.Vmacmctl
                 .Opt("memsize", ValueKind.Number, "memory in MB", valueName: "MB")
                 .Opt("displays", ValueKind.Number, "displays, 1 to 4, each in a window", valueName: "N")
                 .Opt("resolution", ValueKind.Text, "the size each window opens at, such as 1920x1080", valueName: "WxH")
+                .Opt("gpu", ValueKind.Text, "the graphics adapter of this PC that draws macOS and codes its video: auto, or its number or name from \"vmacmsrvctl info\"", valueName: "ADAPTER")
                 .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
                 .Opt("autostart", help: "start with Windows: at sign-in (user-logon), as Windows starts (start-host), or not", choices: new[] { "off", "user-logon", "start-host" })
                 .Opt("autostart-delay", ValueKind.Number, "seconds to wait before it starts with Windows", valueName: "SECONDS")
                 .Opt("shared-clipboard", ValueKind.OnOff, "copy and paste between Windows and macOS")
+                .Opt("drag-and-drop", ValueKind.OnOff, "drag files and text between Windows and macOS's windows in Coherence")
+                .Opt("open-in-windows", ValueKind.OnOff, "macOS opens its files in programs of Windows: Open in Windows in Finder, and vmac-open")
+                .Opt("notifications", help: "macOS's notifications in Windows' notification center: in Coherence, always, or not",
+                    choices: VmSettings.NotificationModes)
+                .Opt("keymap", help: "the shortcuts of macOS's windows in Coherence: those of Windows (Ctrl+C copies), or the Mac's own (the Windows key is Command)",
+                    choices: Keymap.Names)
                 .Opt("docker", ValueKind.OnOff, "macOS's docker command uses Docker Desktop on Windows")
                 .Opt("rollback-mode", ValueKind.OnOff, "forget every change to the disk at shutdown")
                 .Opt("undo-disks", help: "the same as --rollback-mode: discard is on", choices: new[] { "off", "discard" })
@@ -144,6 +151,8 @@ namespace VMacM.Vmacmctl
 
             UsbCommands.Register(p);
             XcodeCommands.Register(p);
+            CoherenceCommands.Register(p);
+            ToolCommands.Register(p);
 
             return p.Main(argv);
         }
@@ -161,7 +170,7 @@ namespace VMacM.Vmacmctl
             return vm;
         }
 
-        static CancellationToken CtrlC()
+        internal static CancellationToken CtrlC()
         {
             var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (s, e) =>
@@ -178,7 +187,7 @@ namespace VMacM.Vmacmctl
 
         static bool Confirm(string question)
         {
-            if (Console.IsInputRedirected)
+            if (Wsl.InputRedirected)
                 throw new VMacException(question + " Add --yes to confirm.");
             Console.Write(question + " [y/N] ");
             string answer = Console.ReadLine()?.Trim().ToLowerInvariant();
@@ -294,6 +303,7 @@ namespace VMacM.Vmacmctl
                 ["displays"] = vm.Displays,
                 ["resolution"] = vm.Resolution ?? "",
                 ["displayRefresh"] = s.DisplayRefresh,
+                ["graphicsAdapter"] = HostGpus.Chosen(vm) ?? "auto",
                 ["disk"] = vm.DiskFile,
                 ["diskFormat"] = vm.DiskIsQcow2 ? "qcow2" : "raw",
                 ["diskBytesOnWindows"] = DiskBytes(vm),
@@ -303,6 +313,10 @@ namespace VMacM.Vmacmctl
                 ["autostartDelay"] = s.StartupDelay,
                 ["rollbackMode"] = s.RollbackMode,
                 ["sharedClipboard"] = s.ShareClipboard,
+                ["dragAndDrop"] = s.DragAndDrop,
+                ["openInWindows"] = s.OpenInWindows,
+                ["notifications"] = s.Notifications,
+                ["keymap"] = s.Keymap,
                 ["docker"] = s.ShareDocker,
                 ["fileHistory"] = s.FileHistoryBackup,
                 ["lastBackup"] = s.LastBackup ?? "",
@@ -316,6 +330,24 @@ namespace VMacM.Vmacmctl
                 ["toolsVersion"] = s.ToolsVersion ?? "",
                 ["icon"] = vm.IconFile ?? "",
             };
+        }
+
+        /// <summary>The adapter a VM is set to, by its name where this PC has it; "automatic" where the VM takes its pick.</summary>
+        static string AdapterText(Vm vm)
+        {
+            string chosen = HostGpus.Chosen(vm);
+            if (chosen == null)
+                return "automatic";
+            try
+            {
+                List<HostGpu> all = HostGpus.All();
+                HostGpu gpu = HostGpus.Of(vm, all);
+                return gpu != null ? $"{gpu.Name} ({gpu.Id})" : all.Count > 0 ? chosen + ", which this PC does not have now" : chosen;
+            }
+            catch (VMacException)
+            {
+                return chosen;
+            }
         }
 
         static void PrintInfo(Vm vm)
@@ -337,12 +369,17 @@ namespace VMacM.Vmacmctl
             Line("Memory", vm.MemoryMiB + " MB");
             Line("Displays", vm.Displays + (string.IsNullOrEmpty(vm.Resolution) ? "" : ", " + vm.Resolution) +
                 (s.DisplayRefresh > 0 ? $", {s.DisplayRefresh} Hz at most" : ", as fast as the PC's screen"));
+            Line("Graphics adapter", AdapterText(vm));
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
             Line("Startup view", s.StartupView);
             Line("Autostart", AutostartName(s.Autostart) + (s.Autostart != "off" && s.StartupDelay > 0 ? $", after {s.StartupDelay} seconds" : ""));
             Line("Rollback mode", s.RollbackMode ? "on" : "off");
             Line("Shared clipboard", s.ShareClipboard ? "on" : "off");
+            Line("Drag and drop", s.DragAndDrop ? "on" : "off");
+            Line("Open in Windows", s.OpenInWindows ? "on" : "off: Windows asks at the first file");
+            Line("Notifications", s.Notifications == "always" ? "in Windows, always" : s.Notifications == "off" ? "off" : "in Windows, while in Coherence");
+            Line("Keymap", s.Keymap == Keymap.Mac ? "mac: the Mac's own shortcuts" : "windows: the shortcuts of Windows");
             Line("Docker", s.ShareDocker ? "Docker Desktop on Windows" : "off");
             Line("File History", s.FileHistoryBackup ? "on" + (string.IsNullOrEmpty(s.LastBackup) ? "" : ", last backup " + s.LastBackup.Replace('T', ' ')) : "off");
             Line("Shared folders", s.SharedFolders.Count == 0 ? "none" : "");
@@ -528,6 +565,26 @@ namespace VMacM.Vmacmctl
                 reims.AddRange(new[] { "--resolution", r });
                 hardware = true;
             }
+            if (a.Has("gpu"))
+            {
+                // By its number in reims-ctl's list, which the name or the vendor and device lead to.
+                string gpu = a.Get("gpu").Trim();
+                if (gpu.Length > 0 && !gpu.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    List<HostGpu> all = HostGpus.All();
+                    List<HostGpu> fits = all.Where(g => g.Number.ToString() == gpu || g.Id.Equals(gpu, StringComparison.OrdinalIgnoreCase) ||
+                                                        g.Name.Equals(gpu, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (fits.Count == 0)
+                        fits = all.Where(g => g.Name.IndexOf(gpu, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                    if (fits.Count != 1)
+                        throw new UsageException(fits.Count == 0
+                            ? $"this PC has no graphics adapter \"{gpu}\". It has: {string.Join(", ", all.Select(g => $"{g.Number}: {g.Name}"))}."
+                            : $"\"{gpu}\" fits more than one graphics adapter: {string.Join(", ", fits.Select(g => $"{g.Number}: {g.Name}"))}. Give its number.");
+                    gpu = fits[0].Number.ToString();
+                }
+                reims.AddRange(new[] { "--gpu", gpu.Length == 0 ? "auto" : gpu });
+                hardware = true;
+            }
             if (a.Has("display-refresh"))
             {
                 string r = a.Get("display-refresh").Trim();
@@ -567,6 +624,14 @@ namespace VMacM.Vmacmctl
                 s.StartupDelay = a.Int("autostart-delay", 0, 0, 3600);
             if (a.Switch("shared-clipboard") is bool clip)
                 s.ShareClipboard = clip;
+            if (a.Switch("drag-and-drop") is bool drag)
+                s.DragAndDrop = drag;
+            if (a.Switch("open-in-windows") is bool openInWindows)
+                s.OpenInWindows = openInWindows;
+            if (a.Has("notifications"))
+                s.Notifications = a.Get("notifications");
+            if (a.Has("keymap"))
+                s.Keymap = a.Get("keymap");
             if (a.Switch("docker") is bool docker)
             {
                 s.ShareDocker = docker;
@@ -807,9 +872,21 @@ namespace VMacM.Vmacmctl
 
         // ------------------------------------------------------------- exec, enter
 
-        /// <summary>sh -c AsUser sh USER PROGRAM [ARG...]: runs the program as the user, in the user's session.</summary>
-        const string AsUser = "u=$(/usr/bin/id -u -- \"$1\") || exit 1; n=$1; shift; " +
-                              "exec /bin/launchctl asuser \"$u\" /usr/bin/sudo -u \"$n\" -i -- \"$@\"";
+        /// <summary>
+        /// sh -c AsUser sh USER PROGRAM [ARG...]: runs the program as the user, in the user's session, from
+        /// the user's login shell (their PATH, Homebrew's too). sudo -i hands what it runs to that shell
+        /// as one line and leaves each "$" in it as it is, so the login shell would read the variables of
+        /// a command line itself, before the command set them: "for f in *; do echo $f; done" printed
+        /// empty lines. The login shell gets a script of root's making instead, which names the program
+        /// and each argument in single quotes and removes itself as it starts.
+        /// </summary>
+        const string AsUser =
+            "u=$(/usr/bin/id -u -- \"$1\") || exit 1; n=$1; shift; " +
+            "f=$(/usr/bin/mktemp /tmp/vmac-exec.XXXXXXXX) || exit 1; " +
+            "q() { s=$1; while :; do case $s in *\\'*) printf \"%s'\\\\\\\\''\" \"${s%%\\'*}\"; s=${s#*\\'} ;; *) printf '%s' \"$s\"; break ;; esac; done; }; " +
+            "{ printf 'rm -f \"$0\"\\nexec'; for a in \"$@\"; do printf \" '\"; q \"$a\"; printf \"'\"; done; printf '\\n'; } > \"$f\" && " +
+            "/usr/sbin/chown \"$n\" \"$f\" || exit 1; " +
+            "exec /bin/launchctl asuser \"$u\" /usr/bin/sudo -u \"$n\" -i -- /bin/sh \"$f\"";
 
         static int Exec(Args a)
         {
@@ -841,7 +918,7 @@ namespace VMacM.Vmacmctl
             }
             // What is piped in goes to the command, once it ended: a script whose input stays open passes -n.
             byte[] input = null;
-            if (Console.IsInputRedirected && !a.Has("no-input"))
+            if (Wsl.InputRedirected && !a.Has("no-input"))
             {
                 using (var ms = new MemoryStream())
                 {

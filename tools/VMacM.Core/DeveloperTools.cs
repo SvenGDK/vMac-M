@@ -13,9 +13,11 @@ namespace VMacM
 {
     /// <summary>
     /// vMac-M's developer tools, which it sets up only on request: its extension in Visual Studio
-    /// with the registration the extension and projects of the Mac read (VisualStudioSetup), the
-    /// folder of projects each VM gets (Xcode\ProjectFolders.cs), and vmac-xcode, the build and
-    /// debug service in macOS that the extension and vmacmctl's xcode commands work through.
+    /// with the registration the extensions and projects of the Mac read (VisualStudioSetup), its
+    /// extension in Visual Studio Code (VisualStudioCodeSetup), its plugin in the JetBrains IDEs
+    /// and Android Studio (JetBrainsSetup), the folder of projects each VM gets
+    /// (Xcode\ProjectFolders.cs), and vmac-xcode, the build and debug service in macOS that the
+    /// editors and vmacmctl's xcode commands work through.
     /// </summary>
     public static class DeveloperTools
     {
@@ -64,8 +66,13 @@ namespace VMacM
             VisualStudioSetup.Register();
             status?.Invoke("Putting vMac-M's extension into Visual Studio");
             notes.AddRange(VisualStudioSetup.Install());
-            if (!VisualStudioSetup.AnyVisualStudio)
-                notes.Add("This PC has no Visual Studio 2022 (17.14 or later) or 2026: the extension goes into it as you run Install.cmd after installing it.");
+            status?.Invoke("Putting vMac-M's extension into Visual Studio Code");
+            notes.AddRange(VisualStudioCodeSetup.Install());
+            status?.Invoke("Putting vMac-M's plugin into the JetBrains IDEs");
+            notes.AddRange(JetBrainsSetup.Install());
+            if (!VisualStudioSetup.AnyVisualStudio && !VisualStudioCodeSetup.Any && !JetBrainsSetup.AnyIde)
+                notes.Add("This PC has no Visual Studio 2022 (17.14 or later) or 2026, no Visual Studio Code and no JetBrains IDE or Android Studio " +
+                          "from 2026.2 on: the extension goes into one as you run Setup or Install.cmd after installing it. vmacmctl's xcode commands work as they are.");
             notes.AddRange(UpdateRunningVms(status));
             if (Vm.All().Any(v => v.IsRunning))
                 notes.Add("VMs that run now get the folder of Visual Studio's projects at their next start.");
@@ -82,6 +89,10 @@ namespace VMacM
             var notes = new List<string>();
             status?.Invoke("Taking vMac-M's extension out of Visual Studio");
             notes.AddRange(VisualStudioSetup.Uninstall());
+            status?.Invoke("Taking vMac-M's extension out of Visual Studio Code");
+            notes.AddRange(VisualStudioCodeSetup.Uninstall());
+            status?.Invoke("Taking vMac-M's plugin out of the JetBrains IDEs");
+            notes.AddRange(JetBrainsSetup.Uninstall());
             VisualStudioSetup.Unregister();
             notes.AddRange(UpdateRunningVms(status));
             Log.Info("developer tools: off");

@@ -1,0 +1,8 @@
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Tests in the IDE's test tree: there where the IDE has the platform's test runner. -->
+<idea-plugin>
+  <extensions defaultExtensionNs="com.intellij">
+    <!-- language="": the tests' files are Swift and Objective-C, which most IDEs have no language of their own for. -->
+    <codeInsight.lineMarkerProvider language="" implementationClass="com.svengdk.vmacm.test.MacTestLineMarkerProvider"/>
+  </extensions>
+</idea-plugin>
