@@ -23,6 +23,11 @@ namespace VMacM
         public Dictionary<string, string> DiskSockets = new Dictionary<string, string>();
         /// <summary>The installation starts the VM before it is ready.</summary>
         internal bool Installing;
+        /// <summary>
+        /// The VM's window begins off the screen (REIMS_VGPU_WINDOW_CLOAKED): the vMac-M app shows the windows of
+        /// one of its apps alone, and brings the VM's own window back where a person asks for it.
+        /// </summary>
+        public bool Hidden;
     }
 
     /// <summary>Starts, stops and controls VMs.</summary>
@@ -205,10 +210,47 @@ namespace VMacM
                 });
                 n++;
             }
+            // The VM's screen for a viewer: QEMU's VNC server on a socket in the VM's folder, which the accounts that may open
+            // the folder may open. The vMac-M app shows a VM with no window through it (Vnc.cs). QEMU sends nothing and reads
+            // no screen while no viewer is connected. Its VNC server needs a keymap file, though the keys go another way.
+            if (EnsureKeymap())
+            {
+                a.AddRange(new[] { "-L", KeymapFolder });
+                a.AddRange(new[] { "-vnc", "unix:" + Opt(vm.Socket("vnc")) });
+            }
             if (vm.Settings.RollbackMode)
                 a.Add("-snapshot");
             a.AddRange(OwnArguments(vm));
             return a;
+        }
+
+        /// <summary>The folder QEMU reads its keymap from: share\keymaps\en-us, for its VNC server.</summary>
+        public static string KeymapFolder => Path.Combine(Paths.Programs, "share");
+
+        /// <summary>
+        /// Puts the keymap file of vMac-M's package (en-us.keymap, among the programs) where QEMU looks for it.
+        /// False where the package has none: programs of a vMac-M before this one, whose VMs get no VNC socket.
+        /// </summary>
+        static bool EnsureKeymap()
+        {
+            string packed = Path.Combine(Paths.Programs, "en-us.keymap");
+            string placed = Path.Combine(KeymapFolder, "keymaps", "en-us");
+            try
+            {
+                if (!File.Exists(packed))
+                    return File.Exists(placed);
+                if (!File.Exists(placed) || new FileInfo(placed).Length != new FileInfo(packed).Length)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(placed));
+                    File.Copy(packed, placed, true);
+                }
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                Log.Warn($"QEMU's keymap file: {e.Message}");
+                return File.Exists(placed);
+            }
         }
 
         /// <summary>Where QEMU keeps what a VM in rollback mode writes, until it stops.</summary>
@@ -245,7 +287,7 @@ namespace VMacM
             Reims.UpdateVmList();
             CleanRollback(vm);
             Directory.CreateDirectory(RollbackFolder(vm));
-            foreach (string kind in new[] { "vmac-qmp", "input", "qga", "agent" })
+            foreach (string kind in new[] { "vmac-qmp", "input", "qga", "agent", "vnc" })
             {
                 string sock = vm.Socket(kind);
                 if (File.Exists(sock))
@@ -259,6 +301,10 @@ namespace VMacM
             // With no value, the display runs as fast as the PC's screen.
             int refresh = vm.Settings.DisplayRefresh;
             args.AddRange(new[] { "--env", "REIMS_VGPU_WINDOW_REFRESH=" + (refresh > 0 ? refresh.ToString(CultureInfo.InvariantCulture) : "") });
+            args.AddRange(new[] { "--env", "REIMS_VGPU_WINDOW_CLOAKED=" + (o.Hidden && !o.Headless && !o.AsService ? "1" : "") });
+            // A display nobody looks at rests at a refresh a second, unless the VM's settings keep it at its rate.
+            // For measurements, VMACM_DISPLAY_REST_HZ names another rate for a resting display than one refresh a second (0.1 to 30).
+            args.AddRange(new[] { "--env", "REIMS_VGPU_REST_REFRESH=" + (vm.Settings.DisplayRest ? Environment.GetEnvironmentVariable("VMACM_DISPLAY_REST_HZ") ?? "" : "0") });
             Reims.Must(args.ToArray());
             status?.Invoke($"Starting {vm.DisplayName}");
             var start = new List<string> { "start", vm.Name };

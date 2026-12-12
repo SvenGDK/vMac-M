@@ -81,6 +81,7 @@ namespace VMacM.Vmacmctl
                 .Opt("resolution", ValueKind.Text, "the size each window opens at, such as 1920x1080", valueName: "WxH")
                 .Opt("gpu", ValueKind.Text, "the graphics adapter of this PC that draws macOS and codes its video: auto, or its number or name from \"vmacmsrvctl info\"", valueName: "ADAPTER")
                 .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
+                .Opt("display-rest", ValueKind.OnOff, "the display rests at one picture a second while nobody looks at it: with no window, or in Coherence with no window of macOS open")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
                 .Opt("autostart", help: "start with Windows: at sign-in (user-logon), as Windows starts (start-host), or not", choices: new[] { "off", "user-logon", "start-host" })
@@ -113,13 +114,15 @@ namespace VMacM.Vmacmctl
                 .Opt("device-del", ValueKind.Disk, "give a drive back to Windows", valueName: "N")
                 .Opt("qemu-args", ValueKind.Text, "more QEMU arguments of your own, in one string; empty for none", valueName: "ARGS");
 
-            p.Add("exec", "VM [--user NAME] [--timeout SECONDS] [-n] COMMAND [ARG...]",
+            Command exec = p.Add("exec", "VM [--user NAME] [--timeout SECONDS] [-n] [--live] [--keychain-cert CERT]... COMMAND [ARG...]",
                     "Runs a command in macOS, as root or as a user, and passes on what it prints and its exit code. One argument runs in the shell.",
                     Exec, ValueKind.Vm)
                 .Opt("user", ValueKind.Text, "the macOS user to run it as", valueName: "NAME")
                 .Opt("timeout", ValueKind.Number, "seconds before it is stopped (3600)", valueName: "SECONDS")
                 .Opt("no-input", ValueKind.None, "no input for the command: for scripts whose own input stays open", shortName: "n")
-                .RestIsCommand = true;
+                .Opt("live", help: "what the command prints shows while it runs, as a build's log should; without it, whole at its end");
+            JobCommands.SigningOpts(exec);
+            exec.RestIsCommand = true;
 
             p.Add("enter", "VM [--user NAME]", "Opens a shell in macOS through SSH: it needs set --ssh-port, and Remote Login in macOS.",
                     Enter, ValueKind.Vm)
@@ -153,6 +156,8 @@ namespace VMacM.Vmacmctl
             XcodeCommands.Register(p);
             CoherenceCommands.Register(p);
             ToolCommands.Register(p);
+            JobCommands.Register(p);
+            GitLabExecutor.Register(p);
 
             return p.Main(argv);
         }
@@ -303,6 +308,7 @@ namespace VMacM.Vmacmctl
                 ["displays"] = vm.Displays,
                 ["resolution"] = vm.Resolution ?? "",
                 ["displayRefresh"] = s.DisplayRefresh,
+                ["displayRest"] = s.DisplayRest,
                 ["graphicsAdapter"] = HostGpus.Chosen(vm) ?? "auto",
                 ["disk"] = vm.DiskFile,
                 ["diskFormat"] = vm.DiskIsQcow2 ? "qcow2" : "raw",
@@ -368,7 +374,8 @@ namespace VMacM.Vmacmctl
             Line("Processors", vm.Cpus);
             Line("Memory", vm.MemoryMiB + " MB");
             Line("Displays", vm.Displays + (string.IsNullOrEmpty(vm.Resolution) ? "" : ", " + vm.Resolution) +
-                (s.DisplayRefresh > 0 ? $", {s.DisplayRefresh} Hz at most" : ", as fast as the PC's screen"));
+                (s.DisplayRefresh > 0 ? $", {s.DisplayRefresh} Hz at most" : ", as fast as the PC's screen") +
+                (s.DisplayRest ? "" : ", no rest while nobody looks"));
             Line("Graphics adapter", AdapterText(vm));
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
@@ -598,6 +605,11 @@ namespace VMacM.Vmacmctl
                 if (s.DisplayRefresh == 0 || s.DisplayRefresh > 75)
                     notes.Add("macOS draws a picture for each refresh while anything on its screen moves: more than 60 a second take its " +
                               "emulated processor longer than there is time, and windows follow the mouse later. 60 suits most PCs.");
+            }
+            if (a.Switch("display-rest") is bool rest)
+            {
+                s.DisplayRest = rest;
+                hardware = true;
             }
             if (a.Has("ssh-port"))
             {
@@ -926,16 +938,28 @@ namespace VMacM.Vmacmctl
                     input = ms.ToArray();
                 }
             }
+            CancellationToken cancel = CtrlC();
+            // The certificates of this run alone: in a keychain that goes when the command has ended.
+            SigningOptions signing = JobCommands.SigningOf(a);
+            SigningSession keychain = signing != null ? SigningSession.Begin(vm, user, signing, cancel) : null;
+            if (keychain != null)
+                Console.Error.WriteLine($"A keychain for this command holds {keychain.Summary}.");
             QgaClient.ExecResult r;
             try
             {
+                if (a.Has("live"))
+                    return ExecLive(vm, a.Rest, user, input, timeout, cancel, keychain);
                 // Other runs of exec, and the rest of vMac-M, talk to macOS while this one waits.
-                r = QgaClient.ExecShared(vm, path, args, input, timeout * 1000, CtrlC());
+                r = QgaClient.ExecShared(vm, path, args, input, timeout * 1000, cancel);
             }
             catch (OperationCanceledException)
             {
                 Console.Error.WriteLine("Stopped: the command ended in macOS too.");
                 return 130;
+            }
+            finally
+            {
+                keychain?.Dispose();
             }
             using (Stream o = Console.OpenStandardOutput())
                 o.Write(r.Output, 0, r.Output.Length);
@@ -949,6 +973,44 @@ namespace VMacM.Vmacmctl
                 return 124;
             }
             return r.ExitCode;
+        }
+
+        /// <summary>exec --live: what the command prints goes to this terminal as it comes.</summary>
+        static int ExecLive(Vm vm, List<string> words, string user, byte[] input, int timeout, CancellationToken cancel, SigningSession keychain)
+        {
+            var command = new GuestCommand { User = user, Input = input };
+            if (words.Count == 1)
+                command.Argv.AddRange(new[] { "/bin/sh", "-c", words[0] });
+            else
+            {
+                if (!words[0].StartsWith("/", StringComparison.Ordinal))
+                    command.Argv.Add("/usr/bin/env");
+                command.Argv.AddRange(words);
+            }
+            if (keychain != null)
+                foreach (var pair in keychain.Env)
+                    command.Env[pair.Key] = pair.Value;
+            using (Stream o = Console.OpenStandardOutput())
+            using (Stream e = Console.OpenStandardError())
+            {
+                GuestResult r = GuestRun.Run(vm, command, timeout, cancel,
+                    (b, n) =>
+                    {
+                        o.Write(b, 0, n);
+                        o.Flush();
+                    },
+                    (b, n) =>
+                    {
+                        e.Write(b, 0, n);
+                        e.Flush();
+                    });
+                if (r.TimedOut)
+                {
+                    Console.Error.WriteLine($"The command ran longer than {timeout} seconds and was stopped.");
+                    return 124;
+                }
+                return r.ExitCode;
+            }
         }
 
         static int Enter(Args a)

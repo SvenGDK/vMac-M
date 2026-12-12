@@ -162,7 +162,10 @@ These are the steps of `build\build.sh`, to run one at a time.
    done | awk '$3 ~ "^/clang64/" { print $3 }' | sort -u | xargs cp -t $WORK/programs
    llvm-strip $WORK/programs/*.exe $WORK/programs/*.dll
    cp $WORK/ambrosia-build/ambrosia.bin $WORK/programs/ambrosia-0.1.3+vmac-m.1.bin
+   cp $WORK/qemu/pc-bios/keymaps/en-us $WORK/programs/en-us.keymap
    ```
+
+   `en-us.keymap` is the keymap file QEMU's display server starts with. vMac-M shows a VM that runs with no window through that server (`vmacmctl launch-app`), and puts the file where QEMU looks for it as a VM starts.
 
 `build\package.py` then collects the licenses and makes `dist\programs.zip`.
 
@@ -229,7 +232,7 @@ vMac-M's programs do all of this in one go with `vmacmctl create`, and put vMac-
 After a build, the source code with all patches is in `vmac-build\qemu` and `vmac-build\reims`. Change it there and run `build\Build.cmd` again. Save a change that works as a patch of its own:
 
 ```powershell
-git -C D:\vmac-build\qemu diff --output=D:\VM\patches\qemu\0019-my-change.patch
+git -C D:\vmac-build\qemu diff --output=D:\VM\patches\qemu\0020-my-change.patch
 ```
 
 vMac-M's programs for Windows build in seconds: change the source code in `tools` and run `dotnet build` as in step 9 of [By hand](#by-hand). `tools\VMacM.Core` holds what all of them share; `tools\vMac-M` the Control Center, Coherence and the clipboard; `tools\vmacmctl`, `tools\vmacmsrvctl` and `tools\vMacService` the others. A change to the tools for macOS takes `guest\build.sh`, which `build\Build.cmd -Tools` runs too; `vmacmctl installtools VM` then puts the new tools into a running macOS, as vMac-M does by itself where its own are newer.

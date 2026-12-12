@@ -119,7 +119,7 @@ namespace VMacM
         /// Starts a VM: its physical drives first, where it has some, then QEMU. A VM in
         /// Coherence starts with its window, which the app then hides.
         /// </summary>
-        public static void Start(Vm vm, string view, bool asService = false, Action<string> status = null)
+        public static void Start(Vm vm, string view, bool asService = false, Action<string> status = null, bool hidden = false)
         {
             if (vm.IsRunning)
                 return;
@@ -128,6 +128,7 @@ namespace VMacM
             {
                 Headless = asService || string.Equals(view, "headless", StringComparison.OrdinalIgnoreCase),
                 AsService = asService,
+                Hidden = hidden,
             };
             o.DiskSockets = HostDevices.PrepareDisks(vm, status);
             try

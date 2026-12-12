@@ -1,0 +1,712 @@
+A display nobody looks at rests, a display without a window takes a viewer's size, and a window can
+begin off the screen.
+
+- macOS paces its drawing by the rate of its display's mode: it draws a frame for each refresh
+  while anything on its screen moves, and an emulated macOS spends a processor on that, as the
+  host's graphics adapter spends its time. Nobody sees those frames where the VM runs with no
+  window, or where vMac-M's Coherence shows none of macOS's windows. Such a display now offers its
+  modes at one refresh a second, and at its own rate again within a twentieth of a second of the
+  next look. (Refreshes further apart under a mode that keeps its rate do not do it: macOS's
+  compositor kept two thirds of its load, and the host's adapter worked more.) A display without a
+  window is looked at through the host's reads of it, where two come within three and a half
+  seconds of each other, as QEMU's VNC server reads for a viewer; a single picture (a screendump)
+  leaves it at rest. It rests once four seconds have passed without a read. A window rests while
+  the program that shows its picture says so (the "vMac-M.Window" message with wParam 2, and 3 for
+  the end of it). REIMS_VGPU_REST_REFRESH names another rate from 0.1 to 30 Hz; 0 or off keeps
+  every display at its own rate. macOS runs a display at a rate that low at two pixels a point,
+  whatever it has at the display's own rate, so a display without a window that has one pixel a
+  point offers twice its pixels each way while it rests: its points stay what they are, and no
+  window of macOS's is moved or shrunk for a smaller screen.
+  A window at one pixel a point, whose size is its window's, keeps its rate.
+- A display without a window offered the mode it started with for good. It takes the size a viewer
+  asks for, and the viewer's pixels a point (rvg_graphics_device_set_display_size, from QEMU's
+  console as its VNC client's window changes size), and the guest learns of the mode at the next
+  refresh.
+- With REIMS_VGPU_WINDOW_CLOAKED=1 a window begins off the screen, as the "vMac-M.Window" message
+  with wParam 1 puts it. vMac-M starts a VM so of which it shows one app's windows alone.
+
+The parts that decide a rest have tests (crates/reims-vgpu/src/graphics/tests/rest.rs): which reads
+of the host's are a viewer's, the rate REIMS_VGPU_REST_REFRESH names, the mode a display without a
+window offers while it rests, and the rate of a window whose picture another program shows.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 8eb2dc3..c76a344 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -1009,6 +1009,23 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
+                                               uint32_t *width,
+                                               uint32_t *height);
+ 
++// The host asks display `display` of the device for the size `width` by `height` pixels, at
++// `scale_120ths` pixels a point in 120ths (120 at 1x, 240 at 2x; 0 for none): a viewer of a
++// display without a window does, as its own window changes size (QEMU's console, for its VNC
++// and SPICE displays). RVG_OK where the display takes the size: it offers it as its mode, and
++// the guest learns of it at the display's next refresh. RVG_ERR_INVALID_ARGUMENT, with nothing
++// changed, for a NULL `device`, a display at or past the device's count, a display with a
++// window (its size is its window's), and a size below 640 by 480 or above 8192 by 8192. On any
++// thread. Calls back: never.
++//
++// # Safety
++// `device` is NULL or a live graphics device handle.
++RvgStatus rvg_graphics_device_set_display_size(RvgGraphicsDevice *device,
++                                               uint32_t display,
++                                               uint32_t width,
++                                               uint32_t height,
++                                               uint32_t scale_120ths);
++
+ // Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, as
+ // rvg_graphics_device_cursor_position reads display 0's, which is this with `display` 0: (0, 0)
+ // before the guest moved it, after a reset, and for a display at or past the device's count. The
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index 0861131..df11edb 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -1237,6 +1237,38 @@ unsafe fn read_display(
+     }
+ }
+ 
++/// The host asks display `display` of the device for the size `width` by `height` pixels, at
++/// `scale_120ths` pixels a point in 120ths (120 at 1x, 240 at 2x; 0 for none): a viewer of a
++/// display without a window does, as its own window changes size (QEMU's console, for its VNC
++/// and SPICE displays). RVG_OK where the display takes the size: it offers it as its mode, and
++/// the guest learns of it at the display's next refresh. RVG_ERR_INVALID_ARGUMENT, with nothing
++/// changed, for a NULL `device`, a display at or past the device's count, a display with a
++/// window (its size is its window's), and a size below 640 by 480 or above 8192 by 8192. On any
++/// thread. Calls back: never.
++///
++/// # Safety
++/// `device` is NULL or a live graphics device handle.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_graphics_device_set_display_size(
++    device: *mut RvgGraphicsDevice,
++    display: u32,
++    width: u32,
++    height: u32,
++    scale_120ths: u32,
++) -> RvgStatus {
++    ffi::export(|| {
++        // SAFETY: the caller's contract.
++        let Some(d) = (unsafe { handle::get(device) }) else {
++            return RVG_ERR_INVALID_ARGUMENT;
++        };
++        if d.device.set_display_size(display, width, height, scale_120ths) {
++            RVG_OK
++        } else {
++            RVG_ERR_INVALID_ARGUMENT
++        }
++    })
++}
++
+ /// Where the guest last put display `display`'s cursor's hot spot, in that display's pixels, as
+ /// rvg_graphics_device_cursor_position reads display 0's, which is this with `display` 0: (0, 0)
+ /// before the guest moved it, after a reset, and for a display at or past the device's count. The
+diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
+index 21f9b98..302a717 100644
+--- a/crates/reims-vgpu-graphics/src/device.rs
++++ b/crates/reims-vgpu-graphics/src/device.rs
+@@ -5435,13 +5435,22 @@ impl Shared {
+         let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
+         while !self.ending() {
+             let now = now_ns();
+-            let tick = grid.next(screen.mode().period_ns(), now);
++            let period = screen.mode().period_ns();
++            let mut tick = grid.next(period, now);
+             let mut left = tick.saturating_sub(now);
+             while left > part {
+                 std::thread::sleep(REFRESH_SLEEP_PART);
+                 if self.ending() {
+                     return;
+                 }
++                // A display that rested (its screen's mode at a rate of a refresh a second, while
++                // nobody looks at it) is looked at again: its next refresh is now, at its own rate,
++                // and tells the guest of the mode.
++                if screen.mode().period_ns() < period {
++                    tick = now_ns();
++                    left = 0;
++                    break;
++                }
+                 left = tick.saturating_sub(now_ns());
+             }
+             if left > 0 {
+diff --git a/crates/reims-vgpu-graphics/src/display.rs b/crates/reims-vgpu-graphics/src/display.rs
+index 851e6d0..c99d530 100644
+--- a/crates/reims-vgpu-graphics/src/display.rs
++++ b/crates/reims-vgpu-graphics/src/display.rs
+@@ -268,6 +268,14 @@ pub trait Screen: Send + Sync + 'static {
+     /// screen shows black, with no cursor, whatever the guest sets; on, it shows what the guest
+     /// set, and its cursor, again.
+     fn power(&self, on: bool);
++
++    /// The host asks the display for another size, `width` by `height` pixels at `scale_120ths`
++    /// pixels a point in 120ths (0: none): a viewer of a display without a window does, as its
++    /// own window changes size. `true` where the screen takes the size, and offers it as its
++    /// mode from the next refresh. A window's screen has its window's size, and takes none.
++    fn sized(&self, _width: u32, _height: u32, _scale_120ths: u32) -> bool {
++        false
++    }
+ }
+ 
+ /// A screen that shows nothing, with a fixed mode: a display with no window.
+diff --git a/crates/reims-vgpu-window/src/handle.rs b/crates/reims-vgpu-window/src/handle.rs
+index bf887bc..2553e9a 100644
+--- a/crates/reims-vgpu-window/src/handle.rs
++++ b/crates/reims-vgpu-window/src/handle.rs
+@@ -303,6 +303,9 @@ pub struct Window {
+     /// Another program shows the window's picture in windows of its own, with the host's pointer
+     /// over them ([`Window::set_shown_elsewhere`]).
+     shown_elsewhere: AtomicBool,
++    /// The program that shows the window's picture shows none of the guest's windows now
++    /// ([`Window::set_idle`]).
++    idle: AtomicBool,
+     /// What the render thread draws with.
+     surface: Surface,
+     /// What it posts to the UI thread.
+@@ -350,6 +353,7 @@ impl Window {
+             frames_asked: AtomicU64::new(0),
+             shown: AtomicBool::new(false),
+             shown_elsewhere: AtomicBool::new(false),
++            idle: AtomicBool::new(false),
+             surface: Surface::new(),
+             posts,
+         })
+@@ -434,6 +438,29 @@ impl Window {
+         }
+     }
+ 
++    /// The program that shows the window's picture in windows of its own (vMac-M's Coherence)
++    /// shows none of the guest's windows now: nobody looks at the display, and it rests at a
++    /// refresh a second (`reims-vgpu`'s `rest_refresh_mhz`), or one of the guest's windows shows
++    /// again. A window that shows itself is never idle.
++    pub fn set_idle(&self, idle: bool) {
++        if self.idle.swap(idle, Ordering::AcqRel) != idle {
++            log::debug!(
++                target: "reims_vgpu_window",
++                "{}",
++                if idle {
++                    "nobody looks at the window's picture: its display rests"
++                } else {
++                    "the window's picture is looked at again"
++                }
++            );
++        }
++    }
++
++    /// Whether nobody looks at the window's picture ([`Window::set_idle`]).
++    pub fn idle(&self) -> bool {
++        self.idle.load(Ordering::Acquire)
++    }
++
+     /// Whether the window draws the guest's cursor where the guest leads it: not while another
+     /// program shows the picture ([`Window::set_shown_elsewhere`]).
+     fn draws_cursor(&self) -> bool {
+diff --git a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+index afe5d3d..c7c90be 100644
+--- a/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
++++ b/crates/reims-vgpu-window/src/native/sdl_thread/shutdown.rs
+@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+ use std::sync::{Arc, Mutex, Weak};
+ 
+ use sdl3_sys::everything::SDL_Window;
+-use windows_sys::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, WPARAM};
++use windows_sys::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, TRUE, WPARAM};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+     CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, GetSystemMetrics,
+     GetWindowLongPtrW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW,
+@@ -93,6 +93,19 @@ pub(super) unsafe fn hold(window: *mut SDL_Window, of: &Arc<Window>) {
+             ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, std::ptr::null_mut());
+         }
+         set_icon(hwnd);
++        // REIMS_VGPU_WINDOW_CLOAKED=1: the window begins off the screen, as vMac-M's message
++        // with wParam 1 puts it: vMac-M starts a VM so whose apps alone it shows, each in a
++        // window of its own, and brings the window back with wParam 0 where a person asks.
++        if std::env::var_os("REIMS_VGPU_WINDOW_CLOAKED").is_some_and(|v| v == "1") {
++            let cloak: BOOL = TRUE;
++            let result = DwmSetWindowAttribute(
++                hwnd,
++                DWMWA_CLOAK,
++                (&raw const cloak).cast(),
++                size_of::<BOOL>() as u32,
++            );
++            of.set_shown_elsewhere(result >= 0);
++        }
+     }
+ }
+ 
+@@ -142,6 +155,19 @@ unsafe extern "system" fn window_proc(
+     }
+     let vmac = VMAC_MESSAGE.load(Ordering::Relaxed);
+     if vmac != 0 && message == vmac {
++        // 2 and 3: the program that shows the picture shows none of the guest's windows now, or
++        // one again (`Window::set_idle`). The window stays off the screen as it is.
++        if wparam == 2 || wparam == 3 {
++            if let Some(window) = held(hwnd) {
++                window.set_idle(wparam == 2);
++            }
++            return 1;
++        }
++        if wparam == 0
++            && let Some(window) = held(hwnd)
++        {
++            window.set_idle(false);
++        }
+         let cloak = BOOL::from(wparam != 0);
+         // SAFETY: the window's own handle, with an attribute of a BOOL's size.
+         let result = unsafe {
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index cd82fca..38a85f6 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -55,7 +55,7 @@
+ use std::borrow::Cow;
+ use std::collections::HashMap;
+ use std::marker::PhantomData;
+-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+ 
+ use metal2vulkan_runtime::host_time;
+@@ -1341,7 +1341,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                         let shown = Arc::new(Shown::default());
+                         let screen = HeadlessScreen {
+                             shown: Arc::clone(&shown),
+-                            mode: headless[display],
++                            mode: Mutex::new(headless[display]),
+                         };
+                         (Arc::new(screen), shown)
+                     }
+@@ -1533,6 +1533,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+         })
+     }
+ 
++    /// The host asks display `display` for the size `width` by `height` pixels, at
++    /// `scale_120ths` pixels a point in 120ths (0: none), as a viewer of a display without a
++    /// window does ([`Screen::sized`]). `true` where the display takes it: the guest learns of
++    /// the mode at the display's next refresh. `false` for a display with a window, whose size
++    /// is its window's, for a size out of range, and for a display at or past the device's count.
++    pub fn set_display_size(&self, display: u32, width: u32, height: u32, scale_120ths: u32) -> bool {
++        entry::run(|_| {
++            self.reads
++                .get(display as usize)
++                .is_some_and(|read| read.sized(width, height, scale_120ths))
++        })
++    }
++
+     /// How many displays the device has: 1 to `RGFX_DISPLAYS_MAX`
+     /// ([`GraphicsConfig::display_count`]).
+     pub fn display_count(&self) -> u32 {
+@@ -5574,13 +5587,138 @@ pub(crate) struct Shown {
+     /// (no scanout, no presented surface; `sink`'s module doc, "A display the guest does not
+     /// drive"). Display 0's draws nothing then, as before: the option ROM drives it at once.
+     pub(crate) black_undriven: bool,
++    /// When the host last read the display (`read`), in milliseconds since the first read of the
++    /// process, plus one; 0 before any. A display without a window is looked at through its
++    /// reads alone ([`HeadlessScreen`]).
++    pub(crate) read_at: AtomicU64,
++    /// When it read the display the time before that, on the same clock; 0 before two reads.
++    pub(crate) read_before: AtomicU64,
++}
++
++/// The clock of [`Shown::read_at`]: milliseconds since its first use, plus one.
++fn read_clock_ms() -> u64 {
++    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++    let start = *START.get_or_init(std::time::Instant::now);
++    u64::try_from(start.elapsed().as_millis())
++        .unwrap_or(u64::MAX - 1)
++        .saturating_add(1)
+ }
+ 
++/// How long after a read of the host's a display without a window counts as looked at.
++const WATCHED_MS: u64 = 4000;
++
++/// How far apart two reads of the host's are at most for a viewer's: QEMU's VNC server reads many
++/// times a second while the screen changes, and every three seconds while it stands still. A
++/// single picture (a screendump) is one read, and leaves the display at rest: a change of the
++/// display's rate is a change of its mode to the guest, and no picture is worth two of them.
++const VIEWER_GAP_MS: u64 = 3500;
++
+ impl Shown {
+     /// Whether the display's panel is off.
+     pub(crate) fn asleep(&self) -> bool {
+         self.asleep.load(Ordering::Acquire)
+     }
++
++    /// The host reads the display now.
++    pub(crate) fn read_now(&self) {
++        let before = self.read_at.swap(read_clock_ms(), Ordering::AcqRel);
++        self.read_before.store(before, Ordering::Release);
++    }
++
++    /// Whether a viewer reads the display: the host read it within [`WATCHED_MS`], and the time
++    /// before that no longer than [`VIEWER_GAP_MS`] earlier.
++    pub(crate) fn watched(&self) -> bool {
++        looked_at(
++            self.read_at.load(Ordering::Acquire),
++            self.read_before.load(Ordering::Acquire),
++            read_clock_ms(),
++        )
++    }
++}
++
++/// Whether the host's last two reads of a display, at `at` and at `before` on the clock of
++/// [`read_clock_ms`] (0: none yet), are a viewer's that still looks at `now`.
++fn looked_at(at: u64, before: u64, now: u64) -> bool {
++    at != 0
++        && before != 0
++        && at.saturating_sub(before) < VIEWER_GAP_MS
++        && now.saturating_sub(at) < WATCHED_MS
++}
++
++/// The rate of a display nobody looks at, in thousandths of a hertz: a display without a window
++/// that no viewer reads, and a window whose picture another program shows no part of
++/// (`reims-vgpu-window`'s `Window::set_idle`). The guest paces its drawing by the rate of its
++/// display's mode: it draws a frame for each refresh while anything on its screen moves, and an
++/// emulated guest spends a processor on that, as the host's graphics adapter spends its time. At
++/// one refresh a second it draws next to nothing. (Refreshes that come further apart under a mode
++/// that keeps its rate do not do it: measured with macOS 27 and an animation that never ends, the
++/// guest's compositor kept two thirds of its load, and the host's adapter worked more, not less.)
++/// The display is back at its own rate within a twentieth of a second of the next look.
++/// `REIMS_VGPU_REST_REFRESH` names another rate in hertz, from 0.1 to 30; 0 or `off` keeps a
++/// display at its own rate whoever looks. `None`: no rest.
++pub(crate) fn rest_refresh_mhz() -> Option<u32> {
++    static REST: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
++    *REST.get_or_init(|| {
++        let Some(text) = std::env::var_os("REIMS_VGPU_REST_REFRESH") else {
++            // The crate's tests read a display's mode without a viewer: theirs keeps its rate
++            // unless the variable names one.
++            return if cfg!(test) { None } else { Some(1000) };
++        };
++        let text = text.to_string_lossy();
++        let (rest, read) = rest_refresh_of(&text);
++        if !read {
++            log::warn!(
++                target: "reims_vgpu",
++                "REIMS_VGPU_REST_REFRESH={} is no rate from 0.1 to 30 Hz, 0 or off: a display \
++                 nobody looks at rests at 1 Hz",
++                text.trim()
++            );
++        }
++        rest
++    })
++}
++
++/// The resting rate a value of `REIMS_VGPU_REST_REFRESH` names, in thousandths of a hertz
++/// (`None`: no rest), and whether the value is one this reads: a rate from 0.1 to 30 Hz, 0,
++/// `off`, or nothing for 1 Hz. Any other value gives 1 Hz and `false`.
++fn rest_refresh_of(text: &str) -> (Option<u32>, bool) {
++    let text = text.trim();
++    if text.is_empty() {
++        return (Some(1000), true);
++    }
++    match text.parse::<f64>() {
++        Ok(hz) if (0.1..=30.0).contains(&hz) => (Some(hz_to_mhz(hz)), true),
++        Ok(hz) if hz == 0.0 => (None, true),
++        _ if text.eq_ignore_ascii_case("off") => (None, true),
++        _ => (Some(1000), false),
++    }
++}
++
++/// The mode a display without a window offers while it rests at `rest_mhz`
++/// ([`HeadlessScreen`]'s `mode` says why): at two pixels a point its own at the resting rate, at
++/// one pixel a point twice its pixels each way at the resting rate, and its own, rate and all,
++/// where it is too large to double. A rest never raises a display's rate.
++fn rested(mut mode: Mode, rest_mhz: u32) -> Mode {
++    if mode.scale_120ths >= 180 {
++        mode.refresh_mhz = rest_mhz.min(mode.refresh_mhz);
++    } else if mode.width <= 4096 && mode.height <= 4096 {
++        mode.refresh_mhz = rest_mhz.min(mode.refresh_mhz);
++        mode.width *= 2;
++        mode.height *= 2;
++        mode.scale_120ths = 240;
++    }
++    mode
++}
++
++/// The rate of a window's display whose screen runs at `own`: the resting rate where another
++/// program shows the window's picture and none of the guest's windows (`idle`), and the window
++/// has two pixels a point (`dense`); a window at one pixel a point keeps its rate
++/// ([`WindowScreen`]'s `refresh_now_mhz` says why).
++fn window_rate(own: u32, dense: bool, idle: bool, rest: Option<u32>) -> u32 {
++    match rest {
++        Some(rest) if dense && idle => rest.min(own),
++        _ => own,
++    }
+ }
+ 
+ /// A drawable the window's render thread drew into.
+@@ -5814,8 +5952,9 @@ impl HostCursor {
+ struct HeadlessScreen {
+     /// The guest's scanout.
+     shown: Arc<Shown>,
+-    /// The mode it offers ([`headless_mode`]).
+-    mode: Mode,
++    /// The mode it offers ([`headless_mode`]), or the size a viewer asked for since
++    /// ([`Screen::sized`]).
++    mode: Mutex<Mode>,
+ }
+ 
+ /// The mode a display without a window offers for the config's `headless_mode`
+@@ -5836,8 +5975,44 @@ fn headless_mode(asked: Option<(u16, u16)>) -> Mode {
+ }
+ 
+ impl Screen for HeadlessScreen {
++    /// Its mode, at its own rate while a viewer reads the display ([`Shown::watched`]), and at
++    /// the rate of a display nobody looks at otherwise ([`rest_refresh_mhz`]).
++    ///
++    /// macOS runs a display at a rate that low at two pixels a point, whatever it has at the
++    /// display's own rate (measured on macOS 27.2 at 1 and at 10 Hz: such modes are not "safe"
++    /// to it, it takes the preferred mode's HiDPI form, and refuses a program that asks for
++    /// another). A display of one pixel a point would so have half its points each way while it
++    /// rests, and macOS would move and shrink the guest's windows to fit. So such a display
++    /// offers twice its pixels each way while it rests, as a display of two pixels a point: its
++    /// points stay what they are, and macOS draws the larger picture once a second.
+     fn mode(&self) -> Mode {
+-        self.mode
++        let mode = *self.mode.lock();
++        match rest_refresh_mhz() {
++            // A display of one pixel a point too large to double keeps its rate: half its points
++            // would cost the guest's windows their size.
++            Some(rest) if !self.shown.watched() => rested(mode, rest),
++            _ => mode,
++        }
++    }
++
++    /// A viewer's size becomes the display's mode, as a window's would: its width rounded down
++    /// to a multiple of 16 and its height to even ([`geometry::offered_mode`]), from 640 by 480
++    /// to 8192 by 8192.
++    fn sized(&self, width: u32, height: u32, scale_120ths: u32) -> bool {
++        if !(640..=8192).contains(&width) || !(480..=8192).contains(&height) {
++            return false;
++        }
++        let (width, height) = geometry::offered_mode((u64::from(width), u64::from(height)));
++        let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
++        let mut mode = self.mode.lock();
++        mode.width = clamp(width);
++        mode.height = clamp(height);
++        mode.scale_120ths = if (120..=480).contains(&scale_120ths) {
++            scale_120ths
++        } else {
++            0
++        };
++        true
+     }
+ 
+     fn scanout(&self, scanout: Option<Scanout>) {
+@@ -5895,6 +6070,10 @@ impl Screen for SharedScreen {
+         self.cursor.power(on);
+         self.screen.power(on);
+     }
++
++    fn sized(&self, width: u32, height: u32, scale_120ths: u32) -> bool {
++        self.screen.sized(width, height, scale_120ths)
++    }
+ }
+ 
+ impl WindowScreen {
+@@ -6036,11 +6215,20 @@ impl WindowScreen {
+         if cfg!(test) {
+             return self.refresh_mhz;
+         }
+-        self.window
++        let own = self
++            .window
+             .screen_refresh_hz()
+             .map_or(self.refresh_mhz, |hz| {
+                 hz_to_mhz(reims_vgpu_window::screens::limited_refresh(hz))
+-            })
++            });
++        // Another program shows the window's picture, and none of the guest's windows: nobody
++        // looks at the display ([`rest_refresh_mhz`]). A window at one pixel a point keeps its
++        // rate: macOS runs a display at a resting rate at two pixels a point
++        // ([`HeadlessScreen`]'s `mode`), and with half its points each way it would move and
++        // shrink the windows a person has minimized.
++        let dense = (*self.shown.drawable.lock())
++            .is_some_and(|d| scale_in_120ths(d.scale) >= 180);
++        window_rate(own, dense, self.window.idle(), rest_refresh_mhz())
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu/src/graphics/read.rs b/crates/reims-vgpu/src/graphics/read.rs
+index 9eace43..45b425d 100644
+--- a/crates/reims-vgpu/src/graphics/read.rs
++++ b/crates/reims-vgpu/src/graphics/read.rs
+@@ -149,6 +149,11 @@ impl<P: ApiPlatform> DisplayRead<P> {
+         )
+     }
+ 
++    /// The host asks the display for another size ([`Screen::sized`]).
++    pub(crate) fn sized(&self, width: u32, height: u32, scale_120ths: u32) -> bool {
++        self.screen.sized(width, height, scale_120ths)
++    }
++
+     /// What the display shows now, into the first `width * height * 4` bytes of `dst`, rows of
+     /// `width * 4` bytes, BGRA8 (the module doc), with the display's mode, `(width, height)`,
+     /// which is returned whatever the result. [`Error::InvalidArgument`], with nothing written,
+@@ -156,6 +161,9 @@ impl<P: ApiPlatform> DisplayRead<P> {
+     /// refuses the target or the draw, a pass or a command of it among them (the module doc);
+     /// [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU, once.
+     pub(crate) fn read(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
++        // The host looks at the display: one without a window runs at its own rate from here
++        // on, until the reads stop (`Shown::watched`).
++        self.shown.read_now();
+         let mode = offered_in_room(self.screen.mode(), self.displays);
+         let size = (mode.width, mode.height);
+         (size, self.read_at(size, dst))
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index 4597e98..a598df3 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -22,6 +22,7 @@ mod full_ring;
+ mod prepass;
+ mod reset_chain;
+ mod reset_walks;
++mod rest;
+ mod settle;
+ mod stage;
+ mod trail;
+diff --git a/crates/reims-vgpu/src/graphics/tests/rest.rs b/crates/reims-vgpu/src/graphics/tests/rest.rs
+new file mode 100644
+index 0000000..07ec5b3
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/tests/rest.rs
+@@ -0,0 +1,127 @@
++//! A display nobody looks at rests ([`rest_refresh_mhz`]): which reads of the host's are a
++//! viewer's, the rate the environment names, the mode a display without a window offers while
++//! it rests, and the rate of a window whose picture another program shows.
++
++use super::*;
++
++/// The mode of a display of `width` by `height` pixels at 60 Hz and `scale_120ths`.
++fn at_60_hz(width: u32, height: u32, scale_120ths: u32) -> Mode {
++    Mode {
++        width,
++        height,
++        refresh_mhz: 60_000,
++        scale_120ths,
++    }
++}
++
++/// A viewer reads again and again, as QEMU's VNC server does for a client; one read alone, a
++/// screendump, is no viewer's, and a viewer that stopped reading four seconds ago has left.
++#[test]
++fn two_reads_close_together_are_a_viewer_s() {
++    // Never read, and read once.
++    assert!(!looked_at(0, 0, 10_000));
++    assert!(!looked_at(5_000, 0, 5_100));
++    // Two reads three seconds apart, the last one a second ago.
++    assert!(looked_at(8_000, 5_000, 9_000));
++    // Two single pictures, further apart than a viewer's reads.
++    assert!(!looked_at(8_500, 5_000, 9_000));
++    assert!(looked_at(8_499, 5_000, 9_000));
++    // The viewer left: its last read is four seconds old.
++    assert!(looked_at(8_000, 7_900, 11_999));
++    assert!(!looked_at(8_000, 7_900, 12_000));
++}
++
++/// `REIMS_VGPU_REST_REFRESH` names a rate from 0.1 to 30 Hz, or no rest with 0 or `off`; a
++/// value that is neither rests a display at 1 Hz and is reported.
++#[test]
++fn the_environment_names_the_resting_rate() {
++    assert_eq!(rest_refresh_of(""), (Some(1000), true));
++    assert_eq!(rest_refresh_of("  "), (Some(1000), true));
++    assert_eq!(rest_refresh_of(" 0.5 "), (Some(500), true));
++    assert_eq!(rest_refresh_of("0.1"), (Some(100), true));
++    assert_eq!(rest_refresh_of("30"), (Some(30_000), true));
++    assert_eq!(rest_refresh_of("0"), (None, true));
++    assert_eq!(rest_refresh_of("0.0"), (None, true));
++    assert_eq!(rest_refresh_of("OFF"), (None, true));
++    assert_eq!(rest_refresh_of("31"), (Some(1000), false));
++    assert_eq!(rest_refresh_of("0.05"), (Some(1000), false));
++    assert_eq!(rest_refresh_of("-1"), (Some(1000), false));
++    assert_eq!(rest_refresh_of("fast"), (Some(1000), false));
++}
++
++/// macOS runs a display at a resting rate at two pixels a point. A display of one pixel a point
++/// offers twice its pixels each way while it rests, so that its points stay what they are; one
++/// no screen shows yet (scale 0) counts as one pixel a point.
++#[test]
++fn a_resting_display_of_one_pixel_a_point_offers_twice_its_pixels() {
++    let rests = Mode {
++        width: 3840,
++        height: 2160,
++        refresh_mhz: 1000,
++        scale_120ths: 240,
++    };
++    assert_eq!(rested(at_60_hz(1920, 1080, 120), 1000), rests);
++    assert_eq!(rested(at_60_hz(1920, 1080, 0), 1000), rests);
++    // One and a quarter pixels a point is below the one and a half that count as two.
++    assert_eq!(rested(at_60_hz(1920, 1080, 150), 1000), rests);
++    // The largest that doubles: 4096 each way.
++    assert_eq!(
++        rested(at_60_hz(4096, 4096, 120), 1000),
++        Mode {
++            width: 8192,
++            height: 8192,
++            refresh_mhz: 1000,
++            scale_120ths: 240,
++        }
++    );
++}
++
++/// A display of one and a half pixels a point and more keeps its pixels and its scale at rest.
++#[test]
++fn a_resting_display_of_two_pixels_a_point_keeps_its_pixels() {
++    for own in [at_60_hz(5120, 2784, 240), at_60_hz(2880, 1620, 180)] {
++        assert_eq!(
++            rested(own, 1000),
++            Mode {
++                refresh_mhz: 1000,
++                ..own
++            }
++        );
++    }
++}
++
++/// A display of one pixel a point that is too large to double keeps its mode, rate and all:
++/// with half its points each way the guest would move and shrink its windows.
++#[test]
++fn a_display_too_large_to_double_keeps_its_rate() {
++    for own in [at_60_hz(5120, 1440, 120), at_60_hz(2160, 4112, 120)] {
++        assert_eq!(rested(own, 1000), own);
++    }
++}
++
++/// A resting rate above a display's own leaves the display at its own.
++#[test]
++fn a_rest_never_raises_a_display_s_rate() {
++    let slow = Mode {
++        refresh_mhz: 24_000,
++        ..at_60_hz(1920, 1080, 240)
++    };
++    assert_eq!(rested(slow, 30_000), slow);
++    let slow = Mode {
++        refresh_mhz: 24_000,
++        ..at_60_hz(1920, 1080, 120)
++    };
++    assert_eq!(rested(slow, 30_000).refresh_mhz, 24_000);
++}
++
++/// A window's display rests where another program shows its picture and none of the guest's
++/// windows, and the window has two pixels a point; at one pixel a point, with the guest's
++/// windows on the screen, or with no resting rate it keeps its screen's rate.
++#[test]
++fn a_window_rests_only_where_it_is_idle_at_two_pixels_a_point() {
++    assert_eq!(window_rate(60_000, true, true, Some(1000)), 1000);
++    assert_eq!(window_rate(60_000, false, true, Some(1000)), 60_000);
++    assert_eq!(window_rate(60_000, true, false, Some(1000)), 60_000);
++    assert_eq!(window_rate(60_000, true, true, None), 60_000);
++    assert_eq!(window_rate(24_000, true, true, Some(30_000)), 24_000);
++}
+diff --git a/docs/api.md b/docs/api.md
+index 5ba62cf..3fcbb28 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -498,6 +498,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+ | `rvg_graphics_device_read_display` | never | its draw on the GPU |
+ | `rvg_graphics_device_cursor_position` | never | nothing |
+ | `rvg_graphics_device_read_display_at` | never | its draw on the GPU |
++| `rvg_graphics_device_set_display_size` | never | nothing |
+ | `rvg_graphics_device_cursor_position_at` | never | nothing |
+ | `rvg_graphics_device_pool_added` | never | nothing |
+ | `rvg_graphics_device_pool_removed` | never | nothing |

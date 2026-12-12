@@ -1,0 +1,108 @@
+A viewer's size for a display without a window.
+
+QEMU's VNC server passes on the size its client asks for (the client's window changed its size) to
+the console's device, where the device takes one. The graphics card took none: a VM that runs with
+no window kept the size it started with, and vMac-M's viewer of such a VM showed macOS at that
+size whatever the screen it was on. The card now hands the size to its display
+(rvg_graphics_device_set_display_size), which offers it to the guest as its mode. A display with a
+window keeps its window's size.
+
+The request of a VNC client carries no scale, so macOS drew one pixel a point on every screen, and
+its apps came out small on a screen that Windows scales. vMac-M's viewer names its screen's pixels
+a point in the flags of the request's first screen, which the protocol leaves to the two ends and
+other clients leave 0; the VNC server passes it on as the physical size that makes that scale.
+
+Two pixels a point on a screen that Windows scales are more pixels than the screen has: 5120 by
+2784 on a screen of 3840 by 2160 at 150 %. The VNC server cut every display to 5120 by 2160; it
+now carries up to 8192 by 4320.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index f4af4a5..d904939 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -2247,8 +2247,35 @@ static bool reims_graphics_pci_read_ended(ReimsGraphicsPCIState *s)
+     return true;
+ }
+ 
++/*
++ * A viewer of a head asks for a size, as QEMU's VNC server does for a client
++ * whose window changes its size. A display without a window takes it as its
++ * mode (rvg_graphics_device_set_display_size), and the guest learns of it at
++ * the display's next refresh; a display with a window keeps its window's
++ * size. Where the viewer names its physical size, the pixels a point follow
++ * from it: 120 a point in 120ths at 96 pixels an inch, 240 at 192.
++ */
++static void reims_graphics_pci_ui_info(void *opaque, uint32_t idx,
++                                       QemuUIInfo *info)
++{
++    ReimsGraphicsHead *head = opaque;
++    ReimsGraphicsPCIState *s = head->s;
++    uint32_t scale = 0;
++
++    if (!s->device || info->width == 0 || info->height == 0) {
++        return;
++    }
++    if (info->width_mm > 0) {
++        scale = (uint32_t)(info->width * 25.4 / info->width_mm / 96.0 * 120.0 +
++                           0.5);
++    }
++    rvg_graphics_device_set_display_size(s->device, head->index, info->width,
++                                         info->height, scale);
++}
++
+ static const GraphicHwOps reims_graphics_pci_console_ops = {
+     .gfx_update = reims_graphics_pci_gfx_update,
++    .ui_info = reims_graphics_pci_ui_info,
+ };
+ 
+ static void reims_graphics_pci_init(Object *obj)
+diff --git a/ui/vnc.c b/ui/vnc.c
+index 10acb3e..0b7f16f 100644
+--- a/ui/vnc.c
++++ b/ui/vnc.c
+@@ -2660,6 +2660,22 @@ static int protocol_client_msg(VncState *vs, uint8_t *data, size_t len)
+         trace_vnc_msg_client_set_desktop_size(vs, vs->ioc, w, h, screens);
+         if (qemu_console_ui_info_supported(vs->vd->dcl.con)) {
+             QemuUIInfo info = { .width = w, .height = h };
++            /*
++             * vMac-M's viewer names its screen's pixels a point in the first
++             * screen's flags, in 120ths (120 at 1x, 240 at 2x); other clients
++             * leave them 0. The console's device gets it as the size in
++             * millimetres that makes that scale at 96 pixels an inch.
++             */
++            if (screens >= 1) {
++                uint32_t scale = read_u32(data, 20);
++
++                if (scale >= 120 && scale <= 480) {
++                    info.width_mm = (uint16_t)(w * 25.4 * 120.0 /
++                                               (96.0 * scale) + 0.5);
++                    info.height_mm = (uint16_t)(h * 25.4 * 120.0 /
++                                                (96.0 * scale) + 0.5);
++                }
++            }
+             qemu_console_set_ui_info(vs->vd->dcl.con, &info, false);
+             vnc_desktop_resize_ext(vs, 4 /* Request forwarded */);
+         } else {
+diff --git a/ui/vnc.h b/ui/vnc.h
+index 8eae550..4aa7d1c 100644
+--- a/ui/vnc.h
++++ b/ui/vnc.h
+@@ -74,8 +74,14 @@ typedef void VncSendHextileTile(VncState *vs,
+ 
+ /* VNC_MAX_WIDTH must be a multiple of VNC_DIRTY_PIXELS_PER_BIT. */
+ 
+-#define VNC_MAX_WIDTH ROUND_UP(5120, VNC_DIRTY_PIXELS_PER_BIT)
+-#define VNC_MAX_HEIGHT 2160
++/*
++ * vMac-M: up to 8192 by 4320, where QEMU has 5120 by 2160. vMac-M's viewer
++ * asks a display without a window for two pixels a point on a screen that
++ * Windows scales, which is more pixels than the screen has: 5120 by 2784 on
++ * one of 3840 by 2160 at 150 %. A larger display is cut to these.
++ */
++#define VNC_MAX_WIDTH ROUND_UP(8192, VNC_DIRTY_PIXELS_PER_BIT)
++#define VNC_MAX_HEIGHT 4320
+ 
+ /* VNC_DIRTY_BITS is the number of bits in the dirty bitmap. */
+ #define VNC_DIRTY_BITS (VNC_MAX_WIDTH / VNC_DIRTY_PIXELS_PER_BIT)

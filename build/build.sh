@@ -125,6 +125,9 @@ mkdir -p "$PACKAGE"
 cp qemu-system-aarch64.exe qemu-img.exe storage-daemon/qemu-storage-daemon.exe "$GRAPHICS/bin/reims-vgpu-compile.exe" \
   "$WORK"/tools/bin/reims-{ctl,restore}.exe "$PACKAGE/"
 cp "$WORK/ambrosia-build/ambrosia.bin" "$PACKAGE/ambrosia-$AMBROSIA_VERSION.bin"
+# QEMU's VNC server, through which vMac-M shows a VM that runs with no window, starts with a keymap file. vMac-M puts it
+# where QEMU looks for it (share\keymaps\en-us) as a VM starts.
+cp "$WORK/qemu/pc-bios/keymaps/en-us" "$PACKAGE/en-us.keymap"
 # The libraries they load. Reims opens libva and its driver by name when macOS plays a video.
 {
   ldd "$PACKAGE"/*.exe

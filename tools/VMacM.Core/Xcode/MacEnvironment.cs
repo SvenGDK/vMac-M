@@ -68,10 +68,25 @@ done
 echo ""devtools	$(/usr/sbin/DevToolsSecurity -status 2>&1 | head -1)""
 ";
 
+        /// <summary>
+        /// Waits until the user macOS signs in by itself is at the Mac's screen. A build runs as the user at the
+        /// screen: one that came before that user would run as another account, with another home folder.
+        /// </summary>
+        const string DesktopScript = @"
+u=$(/usr/bin/defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)
+[ -n ""$u"" ] || { echo none; exit 0; }
+i=0
+while [ $i -lt 120 ]; do
+  [ ""$(/usr/bin/stat -f %Su /dev/console 2>/dev/null)"" = ""$u"" ] && { echo ""in $u""; exit 0; }
+  i=$((i+1)); /bin/sleep 2
+done
+echo ""late $u""
+";
+
         static string CacheFile(Vm vm) => Path.Combine(vm.Dir, "xcode-env.json");
 
         /// <summary>The form of the answer the file keeps: one of an older vMac-M, which lacks what this one asks, is asked again.</summary>
-        const long CacheForm = 2;
+        const long CacheForm = 3;
 
         /// <summary>The next query asks macOS again: something it answered changed.</summary>
         public static void Forget(Vm vm)
@@ -103,6 +118,10 @@ echo ""devtools	$(/usr/sbin/DevToolsSecurity -status 2>&1 | head -1)""
                 {
                 }
             }
+            // Right after a VM's start macOS may still sign its user in: the desktop comes first.
+            string desktop = bridge.MustRun("Waiting for the desktop", MacBridge.Shell(DesktopScript), 300000).Trim();
+            if (desktop.StartsWith("late ", StringComparison.Ordinal))
+                Log.Warn($"{vm.Name}: {desktop.Substring(5)} is not signed in at the Mac after four minutes; Xcode's tools run without that user's desktop");
             string text = bridge.MustRun("Looking for Xcode", MacBridge.Shell(Script), 120000);
             var env = new MacEnvironment();
             foreach (string line in text.Split('\n'))

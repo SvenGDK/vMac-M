@@ -94,6 +94,27 @@ namespace VMacM.App
         public readonly VmSession Session;
         public Vm Vm => Session.Vm;
         IntPtr source;
+        /// <summary>The window of this app that shows the screen of a VM with no window of its own; null for a VM that has one.</summary>
+        VncViewer viewer;
+        /// <summary>
+        /// Coherence began for one app (vmacmctl launch-app, a Start menu shortcut): once macOS's last
+        /// window is closed, nothing of the VM shows any more, and a VM with no window is let go of.
+        /// </summary>
+        public bool AppOnly;
+        /// <summary>For one app: the apps that were asked for, by bundle ID or name. Their windows show whenever they opened.</summary>
+        readonly HashSet<string> launched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>
+        /// For one app: the windows other apps had open when it began. They stay in macOS; a window that opens
+        /// afterwards shows, whichever app it belongs to (the Simulator's, where Xcode starts it). Null until the
+        /// first list of windows.
+        /// </summary>
+        HashSet<long> leftInMac;
+        bool hadWindow;
+        DateTime emptySince = DateTime.MaxValue, entered;
+        /// <summary>Looks every few seconds whether anything of the VM shows: while nothing does, its display rests.</summary>
+        readonly System.Windows.Forms.Timer restTimer = new System.Windows.Forms.Timer { Interval = 3000 };
+        DateTime nothingSince = DateTime.MaxValue;
+        bool resting;
         Win32.RECT savedRect;
         bool savedZoomed;
         QmpClient qmp;
@@ -129,6 +150,11 @@ namespace VMacM.App
                 settled.Stop();
                 input?.Nudge();
             };
+            restTimer.Tick += (s, e) =>
+            {
+                CheckRest();
+                CheckAppOnly();
+            };
         }
 
         // ------------------------------------------------------------ enter, leave
@@ -153,14 +179,29 @@ namespace VMacM.App
                 return;
             source = FindSource();
             if (source == IntPtr.Zero)
-                throw new VMacException($"{Vm.DisplayName} runs with no window, which Coherence needs. Shut it down and start it in its window or in Coherence.");
+            {
+                // A VM with no window, such as one the service started: its screen comes through QEMU's VNC server into a window of this app.
+                viewer = new VncViewer(Vm);
+                viewer.Lost += () => host.Post(() =>
+                {
+                    if (Active)
+                        Leave();
+                });
+                viewer.Show();
+                source = viewer.Handle;
+            }
+            hadWindow = false;
+            // No window shows yet: where none ever does, the time counts from here.
+            emptySince = DateTime.UtcNow;
+            entered = DateTime.UtcNow;
+            leftInMac = null;
             IntPtr monitor = Win32.MonitorFromWindow(source, Win32.MONITOR_DEFAULTTONEAREST);
             var info = new Win32.MONITORINFO { Size = Marshal.SizeOf(typeof(Win32.MONITORINFO)) };
             Win32.GetMonitorInfo(monitor, ref info);
             area = Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
             // The window's place before Coherence: from the file an earlier start of the app left,
             // where Coherence ran when it ended; else as it is now.
-            if (!ReadState(Vm, out savedRect, out savedZoomed))
+            if (viewer == null && !ReadState(Vm, out savedRect, out savedZoomed))
             {
                 savedZoomed = Win32.IsZoomed(source);
                 Win32.GetWindowRect(source, out savedRect);
@@ -171,12 +212,21 @@ namespace VMacM.App
             Win32.TaskbarButton(source, false);
             if (Win32.IsIconic(source) || savedZoomed)
                 Win32.ShowWindow(source, Win32.SW_RESTORE);
-            // macOS takes the size of its window: the screen's, without the taskbar.
-            var frame = new Win32.RECT(area.Left, area.Top, area.Right, area.Bottom);
-            uint dpi = Win32.GetDpiForWindow(source);
-            Win32.AdjustWindowRectExForDpi(ref frame, (int)Win32.GetWindowLongPtr(source, Win32.GWL_STYLE), false,
-                (int)Win32.GetWindowLongPtr(source, Win32.GWL_EXSTYLE), dpi == 0 ? 96 : dpi);
-            Win32.SetWindowPos(source, IntPtr.Zero, frame.Left, frame.Top, frame.Width, frame.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+            if (viewer != null)
+            {
+                // The viewer stays as large as the VM's screen and asks the VM for a display that fills the area.
+                Win32.SetWindowPos(source, IntPtr.Zero, area.Left, area.Top, 0, 0, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE | Win32.SWP_NOSIZE);
+                viewer.SetArea(area.Size);
+            }
+            else
+            {
+                // macOS takes the size of its window: the screen's, without the taskbar.
+                var frame = new Win32.RECT(area.Left, area.Top, area.Right, area.Bottom);
+                uint dpi = Win32.GetDpiForWindow(source);
+                Win32.AdjustWindowRectExForDpi(ref frame, (int)Win32.GetWindowLongPtr(source, Win32.GWL_STYLE), false,
+                    (int)Win32.GetWindowLongPtr(source, Win32.GWL_EXSTYLE), dpi == 0 ? 96 : dpi);
+                Win32.SetWindowPos(source, IntPtr.Zero, frame.Left, frame.Top, frame.Width, frame.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+            }
 
             qmp = new QmpClient(Vm.Socket("input"), 5000);
             input = new InputQueue(qmp, this);
@@ -184,10 +234,25 @@ namespace VMacM.App
             menuBar = new MenuBarStrip(this);
             Active = true;
             Session.Coherence = true;
-            Log.Info($"{Vm.Name}: Coherence on");
+            nothingSince = DateTime.MaxValue;
+            resting = false;
+            restTimer.Start();
+            Log.Info($"{Vm.Name}: Coherence on{(viewer != null ? ", through this app's viewer of the VM's screen" : "")}");
         }
 
         public void Leave() => Leave(false);
+
+        /// <summary>Begins anew on the screen as it is now, as what it was: for all of macOS's windows, or for one app's.</summary>
+        public void Refit()
+        {
+            bool only = AppOnly;
+            List<string> asked = launched.ToList();
+            Leave();
+            Enter();
+            AppOnly = only;
+            foreach (string app in asked)
+                launched.Add(app);
+        }
 
         /// <summary>
         /// Shows the VM in its window again. With @resume, as the app ends while the VM runs on, the
@@ -200,6 +265,11 @@ namespace VMacM.App
             // What was on its way between Windows and macOS by drag and drop stops here (DragDrop.cs).
             EndDragDrop();
             Active = false;
+            // The next Coherence shows every window again, unless it begins for one app too.
+            AppOnly = false;
+            launched.Clear();
+            restTimer.Stop();
+            Rest(false);
             try
             {
                 if (!Session.Ended)
@@ -220,7 +290,14 @@ namespace VMacM.App
             input = null;
             qmp?.Dispose();
             qmp = null;
-            if (Win32.IsWindow(source))
+            if (viewer != null)
+            {
+                // The VM runs on with no window, as before.
+                viewer.CloseNow();
+                viewer = null;
+                source = IntPtr.Zero;
+            }
+            else if (Win32.IsWindow(source))
             {
                 Win32.SetWindowPos(source, IntPtr.Zero, savedRect.Left, savedRect.Top, savedRect.Width, savedRect.Height,
                     Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
@@ -300,7 +377,18 @@ namespace VMacM.App
         public static void Restore(Vm vm)
         {
             if (!ReadState(vm, out var r, out bool zoomed))
+            {
+                // A VM that started with its window off the screen, for one app, and never came to Coherence: the window shows as it is.
+                if (vm.Pid is int running)
+                {
+                    foreach (IntPtr w in Win32.WindowsOf(running))
+                    {
+                        Win32.SendMessageTimeout(w, CloakMessage, IntPtr.Zero, IntPtr.Zero, 0x0002, 2000, out _);
+                        Win32.TaskbarButton(w, true);
+                    }
+                }
                 return;
+            }
             int? pid = vm.Pid;
             if (pid != null)
             {
@@ -320,6 +408,60 @@ namespace VMacM.App
             ClearState(vm);
         }
 
+        /// <summary>
+        /// While none of macOS's windows shows on the desktop, and not its menu bar, nobody looks at the VM's screen. After ten
+        /// seconds of that the VM's window is told (the "vMac-M.Window" message, 2), and its display rests at a refresh a second
+        /// until a window shows again (3): macOS draws next to nothing meanwhile, and builds have the processors.
+        /// </summary>
+        /// <summary>
+        /// For one app: once no app's window has shown for some seconds, nothing of the VM shows any
+        /// more (AppHost.DropBack). macOS tells of its windows as they change, and says nothing while
+        /// none is there, so the timer looks too. An app that opened no window at all gets a minute
+        /// and a half for its start.
+        /// </summary>
+        void CheckAppOnly()
+        {
+            if (!AppOnly || !Active || emptySince == DateTime.MaxValue)
+                return;
+            // A VM with a window of its own stays as it is, with nothing on the desktop: what other apps had open
+            // stays in macOS until the VM is shown in its window, or in Coherence as a whole.
+            if (!ThroughViewer)
+                return;
+            if ((DateTime.UtcNow - emptySince).TotalSeconds >= (hadWindow ? 4 : 90) && (DateTime.UtcNow - entered).TotalSeconds >= 20)
+            {
+                AppOnly = false;
+                host.Post(() => host.DropBack(this));
+            }
+        }
+
+        void CheckRest()
+        {
+            if (!Active)
+                return;
+            bool looked = forms.Count > 0 || (menuBar != null && menuBar.Visible);
+            if (looked)
+            {
+                nothingSince = DateTime.MaxValue;
+                Rest(false);
+            }
+            else if (nothingSince == DateTime.MaxValue)
+                nothingSince = DateTime.UtcNow;
+            else if ((DateTime.UtcNow - nothingSince).TotalSeconds >= 10)
+                Rest(true);
+        }
+
+        void Rest(bool on)
+        {
+            if (resting == on)
+                return;
+            resting = on;
+            if (viewer != null)
+                viewer.Paused = on;
+            else if (Win32.IsWindow(source))
+                Win32.SendMessageTimeout(source, CloakMessage, (IntPtr)(on ? 2 : 3), IntPtr.Zero, 0x0002, 2000, out _);
+            Log.Info($"{Vm.Name}: {(on ? "nothing of it shows: its display rests" : "its display runs at its rate again")}");
+        }
+
         void Cloak(bool on)
         {
             // QEMU answers within moments; a VM that hangs must not hang the app.
@@ -333,6 +475,7 @@ namespace VMacM.App
         {
             Leave(resume);
             settled.Dispose();
+            restTimer.Dispose();
             foreach (Icon i in icons.Values)
                 i.Dispose();
             icons.Clear();
@@ -342,6 +485,15 @@ namespace VMacM.App
         }
 
         // --------------------------------------------------------- macOS's windows
+
+        /// <summary>An app was asked for by its bundle ID or name (vmacmctl launch-app, a Start menu shortcut): its windows show.</summary>
+        public void NoteLaunch(string app)
+        {
+            if (!string.IsNullOrWhiteSpace(app))
+                launched.Add(app.Trim());
+        }
+
+        bool WasLaunched(MacWindow w) => launched.Contains(w.Bundle ?? "") || launched.Contains(w.App ?? "");
 
         /// <summary>The agent's list of windows, front to back: on the app's thread.</summary>
         public void OnWindows(Dictionary<string, object> json)
@@ -405,6 +557,17 @@ namespace VMacM.App
                     continue;
                 shown.Add(w);
             }
+            if (AppOnly)
+            {
+                // The app that was asked for shows alone: what other apps had open before stays in macOS.
+                if (leftInMac == null)
+                    leftInMac = new HashSet<long>(shown.Where(w => w.Layer == 0 && !WasLaunched(w)).Select(w => w.Id));
+                else
+                    leftInMac.IntersectWith(list.Select(w => w.Id));
+                shown.RemoveAll(w => leftInMac.Contains(w.Id) && !WasLaunched(w));
+            }
+            else
+                leftInMac = null;
             MacWindow front = shown.FirstOrDefault(w => w.Layer == 0 && !w.IsSystemUi && w.Pid == FrontPid) ??
                               shown.FirstOrDefault(w => w.Layer == 0 && !w.IsSystemUi);
             long previousFront = FrontWindow;
@@ -413,6 +576,22 @@ namespace VMacM.App
             FrontBundle = list.FirstOrDefault(w => w.Pid == FrontPid && !string.IsNullOrEmpty(w.Bundle))?.Bundle ?? front?.Bundle ?? "";
             input?.FrontChanged(FrontWindow);
 
+            // For one app: once its windows, and every other app's, are closed, the VM shows nothing any more.
+            bool apps = shown.Any(w => w.Layer == 0 && !w.IsSystemUi);
+            if (apps)
+            {
+                hadWindow = true;
+                emptySince = DateTime.MaxValue;
+            }
+            else if (emptySince == DateTime.MaxValue)
+                emptySince = DateTime.UtcNow;
+            CheckAppOnly();
+            // A window to show: the display runs at its rate again before the window draws.
+            if (shown.Count > 0)
+            {
+                nothingSince = DateTime.MaxValue;
+                Rest(false);
+            }
             var keep = new HashSet<long>(shown.Select(w => w.Id));
             foreach (var gone in forms.Where(kv => !keep.Contains(kv.Key)).ToList())
             {
@@ -603,6 +782,8 @@ namespace VMacM.App
         /// <summary>Pixels of Windows' screen for a point of macOS's.</summary>
         public double Scale => scale;
         public IntPtr Source => source;
+        /// <summary>Whether the VM has no window of its own, and this app shows its screen.</summary>
+        public bool ThroughViewer => viewer != null;
 
         /// <summary>A point on Windows' screen as the guest's absolute pointer takes it, 0 to 32767 on each axis.</summary>
         public (int x, int y) ToPointer(int screenX, int screenY)

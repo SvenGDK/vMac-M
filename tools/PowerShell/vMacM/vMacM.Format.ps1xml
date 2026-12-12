@@ -550,6 +550,208 @@ that say the most. Format-List * shows every property of an object.
       </TableControl>
     </View>
     <View>
+      <Name>vMacM.JobResult</Name>
+      <ViewSelectedBy><TypeName>vMacM.JobResult</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Job</Label><Width>16</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Template</Label><Width>20</Width></TableColumnHeader>
+          <TableColumnHeader><Label>ExitCode</Label><Width>8</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>TimedOut</Label><Width>8</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Kept</Label><Width>5</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Seconds</Label><Width>8</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Artifacts</Label><Width>9</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>OutputPath</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Job</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Template</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>ExitCode</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>TimedOut</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Kept</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>$_.Duration.TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>@($_.Artifacts).Count</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>OutputPath</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.Standby</Name>
+      <ViewSelectedBy><TypeName>vMacM.Standby</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Name</Label><Width>18</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Template</Label><Width>20</Width></TableColumnHeader>
+          <TableColumnHeader><Label>State</Label><Width>10</Width></TableColumnHeader>
+          <TableColumnHeader><Label>User</Label><Width>12</Width></TableColumnHeader>
+          <TableColumnHeader><Label>MemoryMB</Label><Width>8</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Ready</Label><Width>19</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Simulators</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Template</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>State</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>User</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>MemoryMB</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.Ready) { $_.Ready.ToString('yyyy-MM-dd HH:mm:ss') }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>@($_.Simulators) -join ', '</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.TemplateStep</Name>
+      <ViewSelectedBy><TypeName>vMacM.TemplateStep</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Number</Label><Width>6</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Step</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <Wrap />
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Number</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Step</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.Runner</Name>
+      <ViewSelectedBy><TypeName>vMacM.Runner</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Name</Label><Width>16</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Enabled</Label><Width>7</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Mode</Label><Width>10</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Runs in</Label><Width>20</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Max</Label><Width>3</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Repositories</Label><Width>30</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Labels</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.Enabled) { 'yes' } else { 'no' }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>Mode</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.Mode -eq 'persistent') { $_.VMName } else { $_.Template }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>Max</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>@($_.Repositories) -join ', '</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>@($_.Labels) -join ','</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.RunnerStatus</Name>
+      <ViewSelectedBy><TypeName>vMacM.RunnerStatus</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Name</Label><Width>16</Width></TableColumnHeader>
+          <TableColumnHeader><Label>State</Label><Width>9</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Queued</Label><Width>6</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>VMs</Label><Width>5</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Done</Label><Width>5</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Failed</Label><Width>6</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>LastPoll</Label><Width>19</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Error</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>State</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Queued</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>"$(@($_.VMs).Count)/$($_.Max)"</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>Done</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Failed</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.LastPoll) { $_.LastPoll.ToString('yyyy-MM-dd HH:mm:ss') }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>Error</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.RunnerVM</Name>
+      <ViewSelectedBy><TypeName>vMacM.RunnerVM</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Runner</Label><Width>16</Width></TableColumnHeader>
+          <TableColumnHeader><Label>VMName</Label><Width>18</Width></TableColumnHeader>
+          <TableColumnHeader><Label>State</Label><Width>9</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Since</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Runner</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.VMName) { $_.VMName } else { '(being made)' }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>State</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.Since) { $_.Since.ToString('yyyy-MM-dd HH:mm:ss') }</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.RunnerCheck</Name>
+      <ViewSelectedBy><TypeName>vMacM.RunnerCheck</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Name</Label><Width>16</Width></TableColumnHeader>
+          <TableColumnHeader><Label>State</Label><Width>8</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Text</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <Wrap />
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>State</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Text</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.Api</Name>
+      <ViewSelectedBy><TypeName>vMacM.Api</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Enabled</Label><Width>7</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Answers</Label><Width>7</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Url</Label><Width>26</Width></TableColumnHeader>
+          <TableColumnHeader><Label>MaxJobs</Label><Width>7</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Pipe</Label></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Enabled</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Answers</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($_.Url) { $_.Url } else { 'the pipe alone' }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><PropertyName>MaxJobs</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Pipe</PropertyName></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
       <Name>vMacM.GraphicsAdapter</Name>
       <ViewSelectedBy><TypeName>vMacM.GraphicsAdapter</TypeName></ViewSelectedBy>
       <TableControl>

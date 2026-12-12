@@ -211,45 +211,148 @@ namespace VMacM
     /// </summary>
     public sealed class QgaClient : IDisposable
     {
-        readonly Socket socket;
-        readonly NetworkStream stream;
-        readonly StreamReader reader;
+        Socket socket;
+        NetworkStream stream;
+        StreamReader reader;
         readonly Mutex turn;
         bool owned;
 
-        public QgaClient(Vm vm, int syncTimeoutMs = 60000)
+        /// <summary>The longest wait for an answer on one connection, before another connection takes its place.</summary>
+        const int RoundMs = 20000;
+        const string NoAnswer = "macOS does not answer vMac-M: it has not started yet, or it hangs.";
+        /// <summary>When macOS last answered this program, by VM: right after an answer, QEMU is not asked first.</summary>
+        static readonly ConcurrentDictionary<string, DateTime> answered = new ConcurrentDictionary<string, DateTime>();
+
+        /// <summary>
+        /// Connects to macOS's guest agent and waits up to @syncTimeoutMs for its first answer.
+        ///
+        /// QEMU takes one program at a time on this channel, and learns that one has gone only
+        /// once macOS's agent reads: until then the next waits in a queue of one, and Windows
+        /// refuses the one after it with an error about buffer space. So no program connects
+        /// while macOS starts: QEMU says when macOS's agent has the channel open, and the first
+        /// program to connect then gets its answer at once. A connection that gets no answer for
+        /// twenty seconds gives way to a new one, which QEMU serves as soon as the agent reads.
+        /// </summary>
+        public QgaClient(Vm vm, int syncTimeoutMs = 60000, CancellationToken cancel = default)
         {
-            turn = Turn("vMac-M.qga." + vm.Name.ToLowerInvariant());
+            string key = vm.Name.ToLowerInvariant();
+            if (!(answered.TryGetValue(key, out DateTime last) && (DateTime.UtcNow - last).TotalSeconds < 10))
+                WaitForChannel(vm, DateTime.UtcNow.AddMilliseconds(syncTimeoutMs), cancel);
+            turn = Turn("vMac-M.qga." + key);
             try
             {
-                owned = turn.WaitOne(Math.Max(syncTimeoutMs, 30000));
-            }
-            catch (AbandonedMutexException)
-            {
-                owned = true;
-            }
-            if (!owned)
-                throw new VMacException("Another program of vMac-M is talking to macOS. Try again in a moment.");
-            try
-            {
-                socket = UnixEndPoint.Connect(vm.Socket("qga"), 5000);
-                stream = new NetworkStream(socket, true);
-                reader = new StreamReader(stream, new UTF8Encoding(false));
-                Sync(syncTimeoutMs);
-            }
-            catch (SocketException e)
-            {
-                Release();
-                // QEMU takes one program at a time here, and learns that one has gone only once
-                // macOS's agent reads: until then the next waits in a queue of one, and Windows
-                // refuses the one after it with an error about buffer space.
-                throw new VMacException("macOS does not answer vMac-M: it has not started yet, or it hangs.", e);
+                var turnUntil = DateTime.UtcNow.AddMilliseconds(Math.Max(syncTimeoutMs, 30000));
+                while (!owned)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    try
+                    {
+                        owned = turn.WaitOne(250);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        owned = true;
+                    }
+                    if (!owned && DateTime.UtcNow >= turnUntil)
+                        throw new VMacException("Another program of vMac-M is talking to macOS. Try again in a moment.");
+                }
+                var until = DateTime.UtcNow.AddMilliseconds(syncTimeoutMs);
+                while (true)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (!vm.IsRunning)
+                        throw new VMacException(NoAnswer);
+                    int left = (int)Math.Max(0, (until - DateTime.UtcNow).TotalMilliseconds);
+                    bool answer = false;
+                    Exception why = null;
+                    try
+                    {
+                        socket = UnixEndPoint.Connect(vm.Socket("qga"), Math.Max(500, Math.Min(5000, left)));
+                        stream = new NetworkStream(socket, true);
+                        reader = new StreamReader(stream, new UTF8Encoding(false));
+                        answer = Sync(Math.Min(RoundMs, Math.Max(500, left)), cancel);
+                    }
+                    catch (Exception e) when (e is SocketException || e is IOException)
+                    {
+                        // The place and the queue are taken by programs that left, or the connection broke.
+                        why = e;
+                    }
+                    if (answer)
+                        break;
+                    Close();
+                    if (DateTime.UtcNow >= until)
+                        throw new VMacException(NoAnswer, why);
+                    if (cancel.WaitHandle.WaitOne(500))
+                        cancel.ThrowIfCancellationRequested();
+                }
+                answered[key] = DateTime.UtcNow;
             }
             catch
             {
+                Close();
                 Release();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Whether macOS has its guest agent's channel open, as QEMU says: true once macOS's
+        /// agent runs, false while macOS starts or shuts down, null where QEMU does not say.
+        /// </summary>
+        public static bool? ChannelOpen(Vm vm)
+        {
+            try
+            {
+                using (var qmp = new QmpClient(vm.Socket("vmac-qmp"), 3000))
+                    if (qmp.Execute("query-chardev", null, 5000) is System.Collections.IEnumerable list)
+                        foreach (object o in list)
+                            if (o is Dictionary<string, object> c && c.Str("label") == "vmacqga")
+                                return c.Get("frontend-open") as bool?;
+            }
+            catch (Exception e) when (e is VMacException || e is IOException || e is SocketException || e is ObjectDisposedException)
+            {
+            }
+            return null;
+        }
+
+        /// <summary>Waits, with no connection to the channel, until macOS's agent has it open.</summary>
+        static void WaitForChannel(Vm vm, DateTime until, CancellationToken cancel)
+        {
+            int unknown = 0;
+            while (true)
+            {
+                cancel.ThrowIfCancellationRequested();
+                bool? open = vm.IsRunning ? ChannelOpen(vm) : null;
+                // Where QEMU does not say, the connection itself shows it, as before.
+                if (open == true || (open == null && ++unknown >= 2))
+                    return;
+                if (open == false)
+                    unknown = 0;
+                if (DateTime.UtcNow >= until)
+                {
+                    if (open == false)
+                        throw new VMacException(NoAnswer);
+                    return;
+                }
+                if (cancel.WaitHandle.WaitOne(open == false ? 500 : 200))
+                    cancel.ThrowIfCancellationRequested();
+            }
+        }
+
+        void Close()
+        {
+            try
+            {
+                reader?.Dispose();
+                stream?.Dispose();
+                socket?.Dispose();
+            }
+            catch (Exception e) when (e is IOException || e is SocketException || e is ObjectDisposedException)
+            {
+            }
+            reader = null;
+            stream = null;
+            socket = null;
         }
 
         /// <summary>
@@ -281,25 +384,29 @@ namespace VMacM
             }
         }
 
-        /// <summary>Waits until macOS answers, after the answers to what was asked before.</summary>
-        void Sync(int timeoutMs)
+        /// <summary>
+        /// Waits on this connection until macOS answers, after the answers to what was asked
+        /// before. False: no answer within @timeoutMs, or QEMU closed the connection.
+        /// </summary>
+        bool Sync(int timeoutMs, CancellationToken cancel)
         {
             var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             long id = new Random().Next(1, int.MaxValue);
             while (true)
             {
                 if (DateTime.UtcNow > deadline)
-                    throw new VMacException("macOS does not answer vMac-M: it has not started yet, or it hangs.");
+                    return false;
+                cancel.ThrowIfCancellationRequested();
                 id++;
                 Write(new Dictionary<string, object> { ["execute"] = "guest-sync", ["arguments"] = new Dictionary<string, object> { ["id"] = id } });
-                stream.ReadTimeout = 3000;
+                stream.ReadTimeout = (int)Math.Max(250, Math.Min(3000, (deadline - DateTime.UtcNow).TotalMilliseconds));
                 try
                 {
                     while (true)
                     {
                         string line = reader.ReadLine();
                         if (line == null)
-                            throw new VMacException("macOS's agent closed the connection.");
+                            return false;
                         line = line.Trim('ÿ', ' ', '\t');
                         if (line.Length == 0)
                             continue;
@@ -314,7 +421,7 @@ namespace VMacM
                             continue;
                         }
                         if (IsNumber(r.Get("return"), id))
-                            return;
+                            return true;
                     }
                 }
                 catch (IOException)

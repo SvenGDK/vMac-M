@@ -36,6 +36,7 @@ namespace VMacM.App
         readonly NumericUpDown displays = new NumericUpDown { Width = 80, Minimum = 1, Maximum = 4 };
         readonly TextBox resolution = new TextBox { Width = 160 };
         readonly ComboBox refresh = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+        readonly CheckBox displayRest = new CheckBox { Text = "One picture a second while nobody looks at the screen", AutoSize = true };
         // The rates the list offers, in hertz: 0 is the PC's screen's. A rate set by vmacmctl joins them.
         readonly List<int> refreshRates = new List<int> { 60, 120, 0 };
         readonly NumericUpDown ssh = new NumericUpDown { Width = 100, Minimum = 0, Maximum = 65535 };
@@ -169,6 +170,8 @@ namespace VMacM.App
             Row(g, "Displays", displays, "Each display has a window of its own; Coherence shows the first.");
             Row(g, "Window size", resolution, "WIDTHxHEIGHT in points, such as 1920x1080; macOS follows the window's size.");
             Row(g, "Pictures a second", refresh, "macOS draws one for each while anything on its screen moves. More than 60 take its emulated processor longer than there is time: windows then follow the mouse later.");
+            Row(g, "Display at rest", displayRest, "With no window, and in Coherence while no window of macOS is open, macOS draws next to nothing: the " +
+                                                   "processors and the graphics adapter are free for builds. Turn it off for a VM whose jobs test Mac apps by their windows.");
             Row(g, "Graphics adapter", gpu, "The adapter of this PC that draws macOS's screen and decodes and encodes its video. Automatic takes the only " +
                                             "one, or a graphics card before the processor's own.");
             Row(g, "SSH from Windows", ssh, "localhost:NUMBER on Windows leads to macOS's SSH (Remote Login in macOS); 0 for none.");
@@ -327,6 +330,7 @@ namespace VMacM.App
             foreach (int hz in refreshRates)
                 refresh.Items.Add(hz == 0 ? "As many as the PC's screen shows" : hz == VmSettings.DefaultDisplayRefresh ? $"{hz} (recommended)" : hz.ToString(CultureInfo.InvariantCulture));
             refresh.SelectedIndex = refreshRates.IndexOf(s.DisplayRefresh);
+            displayRest.Checked = s.DisplayRest;
             ssh.Value = vm.SshPort ?? 0;
             gpu.Items.Clear();
             gpu.Items.Add("Automatic");
@@ -462,6 +466,7 @@ namespace VMacM.App
             s.StartupView = Launcher.Views[Math.Max(0, view.SelectedIndex)];
             if (refresh.SelectedIndex >= 0)
                 s.DisplayRefresh = refreshRates[refresh.SelectedIndex];
+            s.DisplayRest = displayRest.Checked;
             s.Autostart = autostart.SelectedIndex == 1 ? "logon" : autostart.SelectedIndex == 2 ? "service" : "off";
             s.StartupDelay = (int)delay.Value;
             s.ShareClipboard = clipboard.Checked;

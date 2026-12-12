@@ -67,22 +67,26 @@ namespace VMacM.App
                                 "comes back to the file."));
 
             g.Controls.Add(Caption("Mac apps in Windows' \"Open with\"", true));
-            offered.Columns.Add("App", LogicalToDeviceUnits(170));
-            offered.Columns.Add("Offered for", LogicalToDeviceUnits(330));
+            offered.Columns.Add("App", LogicalToDeviceUnits(160));
+            offered.Columns.Add("Offered for", LogicalToDeviceUnits(260));
+            offered.Columns.Add("Start menu", LogicalToDeviceUnits(80));
             g.Controls.Add(offered);
             var buttons = new FlowLayoutPanel { AutoSize = true };
             var add = new Button { Text = "Add...", AutoSize = true };
             var change = new Button { Text = "Change files...", AutoSize = true };
+            var shortcut = new Button { Text = "Start menu shortcut", AutoSize = true };
             var remove = new Button { Text = "Remove", AutoSize = true };
             add.Click += (s, e) => AddOffer();
             change.Click += (s, e) => ChangeOffer();
+            shortcut.Click += (s, e) => ToggleShortcut();
             offered.DoubleClick += (s, e) => ChangeOffer();
             remove.Click += (s, e) => RemoveOffer();
-            buttons.Controls.AddRange(new Control[] { add, change, remove });
+            buttons.Controls.AddRange(new Control[] { add, change, shortcut, remove });
             g.Controls.Add(buttons);
             g.Controls.Add(Note("Windows offers these apps for files of their kinds, each under its name with the VM's after it. A file in a shared " +
                                 "folder opens where it lies. Of any other file, what the Mac app saves reaches the file of Windows too. " +
-                                "Changes to this list take effect at once."));
+                                "An app with a shortcut is in the Start menu's folder vMac-M and opens alone, with nothing else of the VM on the " +
+                                "desktop. Changes to this list take effect at once."));
             return g;
         }
 
@@ -114,6 +118,7 @@ namespace VMacM.App
                 offered.Items.Add(new ListViewItem(new[]
                 {
                     e.Name, e.Extensions.Count == 0 ? "every file, under \"Choose another app\"" : string.Join(" ", e.Extensions),
+                    e.Shortcut ? "shortcut" : "",
                 }) { Tag = e });
             }
         }
@@ -129,11 +134,28 @@ namespace VMacM.App
                     if (picker.ShowDialog(this) != DialogResult.OK || picker.Chosen == null)
                         return;
                     string icon = Path.Combine(Paths.Cache, "icons", vm.Name, picker.Chosen.Bundle + ".ico");
-                    OpenWith.Add(vm, picker.Chosen.Bundle, picker.Chosen.Name, picker.Extensions, File.Exists(icon) ? icon : null);
+                    OpenWith.Add(vm, picker.Chosen.Bundle, picker.Chosen.Name, picker.Extensions, File.Exists(icon) ? icon : null, picker.Shortcut);
                 }
                 ShowOffers();
                 // macOS tells the app's icon where vMac-M has none yet.
                 host.Refresh();
+            }
+            catch (Exception e) when (e is VMacException || e is IOException || e is UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>Gives the chosen app a shortcut in the Start menu, or takes it away.</summary>
+        void ToggleShortcut()
+        {
+            if (offered.SelectedItems.Count == 0 || !(offered.SelectedItems[0].Tag is OpenWithEntry entry))
+                return;
+            try
+            {
+                string icon = Path.Combine(Paths.Cache, "icons", vm.Name, entry.Bundle + ".ico");
+                OpenWith.Add(vm, entry.Bundle, entry.Name, entry.Extensions, File.Exists(icon) ? icon : null, !entry.Shortcut);
+                ShowOffers();
             }
             catch (Exception e) when (e is VMacException || e is IOException || e is UnauthorizedAccessException)
             {
@@ -186,9 +208,11 @@ namespace VMacM.App
         readonly ListView list = new ListView { View = View.Details, FullRowSelect = true, Width = 560, Height = 300, HideSelection = false, MultiSelect = false };
         readonly TextBox extensions = new TextBox { Width = 560 };
         readonly Button ok = new Button { Text = "Add", DialogResult = DialogResult.OK, Enabled = false };
+        readonly CheckBox shortcut = new CheckBox { Text = "A shortcut in the Start menu, which opens the app alone", AutoSize = true, Checked = true };
         List<MacApp> apps;
 
         public MacApp Chosen { get; private set; }
+        public bool Shortcut => shortcut.Checked;
         public List<string> Extensions => OpenWith.Clean(extensions.Text.Split(new[] { ' ', ',', ';' }, StringSplitOptions.RemoveEmptyEntries));
 
         public MacAppPicker(Vm vm, IEnumerable<string> offeredAlready)
@@ -198,7 +222,7 @@ namespace VMacM.App
             Text = "A Mac app for \"Open with\"";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
-            ClientSize = new Size(600, 520);
+            ClientSize = new Size(600, 550);
             var g = Grid(1);
             var top = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty };
             top.Controls.Add(new Label { Text = "Find", AutoSize = true, Margin = new Padding(3, 7, 6, 3) });
@@ -213,6 +237,7 @@ namespace VMacM.App
             g.Controls.Add(extensions);
             g.Controls.Add(Note("Those the app names for its documents, to change as you like. With none, Windows lists the app for every file " +
                                 "under \"Choose another app\"."));
+            g.Controls.Add(shortcut);
             var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
             Controls.Add(g);
             Controls.Add(Buttons(cancel, ok));

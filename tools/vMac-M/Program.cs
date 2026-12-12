@@ -20,6 +20,7 @@ namespace VMacM.App
     ///   vMac-M start VM [VIEW]      starts a VM: window, coherence or headless
     ///   vMac-M coherence|window VM  switches a running VM's view
     ///   vMac-M launch VM BUNDLE     opens a macOS app, as a pinned app's taskbar button does
+    ///   vMac-M launch-app VM APP    opens a macOS app alone: a VM that is off starts with no window, and only the app's windows show
     ///   vMac-M settings VM          a VM's settings
     ///   vMac-M new                  a new VM
     ///   vMac-M cleanup|memory|media disk cleanup, the memory cleaner, media download and conversion
@@ -148,6 +149,13 @@ namespace VMacM.App
                     r["command"] = "launch";
                     r["vm"] = Need(args, 1, "launch VM BUNDLE");
                     r["bundle"] = Need(args, 2, "launch VM BUNDLE");
+                    break;
+                case "launch-app":
+                    // As a Mac app's shortcut in the Start menu and vmacmctl launch-app ask: the app alone, with nothing else of the VM on the desktop.
+                    r["command"] = "launch";
+                    r["vm"] = Need(args, 1, "launch-app VM APP");
+                    r["bundle"] = Need(args, 2, "launch-app VM APP");
+                    r["appOnly"] = true;
                     break;
                 case "open":
                     // As Windows' "Open with" starts it for a Mac app, and vmacmctl open: "-" stands for the app macOS has for each file.

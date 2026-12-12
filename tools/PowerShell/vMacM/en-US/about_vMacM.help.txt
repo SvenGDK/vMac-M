@@ -46,8 +46,8 @@ LONG DESCRIPTION
         Invoke-VMacCommand, Enter-VMac, Install-VMacTools
 
     Windows and macOS together
-        Save-VMacScreenshot, Copy-VMacItem, Open-VMacFile, Get-VMacApp,
-        Get-VMacOpenWith, Add-VMacOpenWith, Remove-VMacOpenWith,
+        Save-VMacScreenshot, Copy-VMacItem, Open-VMacFile, Start-VMacApp,
+        Get-VMacApp, Get-VMacOpenWith, Add-VMacOpenWith, Remove-VMacOpenWith,
         Get-VMacKeymapRule, Add-VMacKeymapRule, Remove-VMacKeymapRule,
         Reset-VMacKeymap
 
@@ -67,6 +67,18 @@ LONG DESCRIPTION
         Get-VMacSmartCardReader, Clear-VMacDisk, Clear-VMacMemory,
         Save-VMacMedia, Convert-VMacMedia, Get-VMacWsl, Install-VMacWsl,
         Uninstall-VMacWsl
+
+    Jobs of a build agent, in one-time clones of a template
+        Invoke-VMacJob, New-VMacTemplate, Get-VMacStandby, New-VMacStandby,
+        Remove-VMacStandby, Initialize-VMacSimulator
+
+    Runners for CI
+        Get-VMacRunner, Add-VMacRunner, Set-VMacRunner, Remove-VMacRunner,
+        Test-VMacRunner, Install-VMacRunner, New-VMacGitLabRunnerConfig
+
+    The control plane, vMac-M's HTTP API for other programs
+        Get-VMacApi, Enable-VMacApi, Disable-VMacApi, Get-VMacApiToken,
+        New-VMacApiToken, Invoke-VMacApi
 
     Xcode projects (they need vMac-M's developer tools:
     Set-VMacHost -DeveloperTools $true)
@@ -99,6 +111,10 @@ LONG DESCRIPTION
         Get-VMacSnapshot macos | Where-Object Name -like 'Weekly*' |
             Remove-VMacSnapshot
         Get-VMacApp macos | Where-Object Name -eq TextEdit | Add-VMacOpenWith
+
+    A runner goes by its Name, as a VM does:
+
+        Get-VMacRunner | Where-Object { -not $_.Enabled } | Remove-VMacRunner
 
     Files go down the pipeline into the cmdlets that take files:
 
@@ -140,6 +156,8 @@ LONG DESCRIPTION
         VMacStopped         Ctrl+C stopped the tool (exit code 130)
         VMacBuildFailed     a build failed where a cmdlet needs its result
         VMacWaitTimedOut    macOS did not answer in time (Start-VMac -Wait)
+        VMacRunnerNotFound  there is no runner of that name
+        VMacNoToken         a runner needs an access token, and got none
         VMacToolNotFound    the module can't find vmacmctl.exe
 
         try { Stop-VMac ci-mac }
@@ -152,9 +170,10 @@ LONG DESCRIPTION
     exit code in its Data: $_.Exception.Data['ExitCode'].
 
     Some results are no errors, as a script reads them itself:
-    Invoke-VMacBuild returns Succeeded, Test-VMacProject returns each test's
-    Outcome, and Test-VMacInstallation returns each finding's State: ok,
-    note or problem.
+    Invoke-VMacBuild and Invoke-VMacJob return Succeeded, Test-VMacProject
+    returns each test's Outcome, Test-VMacInstallation returns each
+    finding's State (ok, note or problem), and Test-VMacRunner each runner's
+    (ok or problem).
 
   COMMANDS IN MACOS
     Invoke-VMacCommand returns the lines a command prints and puts its exit
@@ -166,6 +185,74 @@ LONG DESCRIPTION
         Invoke-VMacCommand macos 'sw_vers -productVersion'
         $r = Invoke-VMacCommand macos -User me 'brew outdated' -PassThru
         if ($r.ExitCode -ne 0) { $r.ErrorOutput }
+
+    The lines come when the command has ended. -Live passes them on as the
+    command prints them, as a build's log should come:
+
+        Invoke-VMacCommand ci-mac -User builder -Live './build.sh'
+
+  JOBS IN ONE-TIME VMS
+    Invoke-VMacJob runs a script or command in a linked clone of a template:
+    the clone is made in under a second, started with no window, and deleted
+    when the job is done. Nothing a job does reaches the template or another
+    job, so jobs of one template run side by side. The cmdlet shows what the
+    job prints as it comes and returns one object with ExitCode, Succeeded,
+    TimedOut, the seconds each step took, and the Artifacts on Windows:
+
+        $job = Invoke-VMacJob xcode-27 -ScriptPath .\build.sh -Copy . `
+            -Artifact 'build/*.ipa' -OutputPath .\artifacts
+        if (-not $job.Succeeded) { exit $job.ExitCode }
+
+    New-VMacTemplate builds a template for jobs from a vmacfile, a YAML
+    file that names macOS, an account, Xcode, packages and scripts of your
+    own; -Check lists the steps and builds nothing. New-VMacStandby
+    prepares VMs that stand by: started, signed in and paused, so that
+    Invoke-VMacJob -Standby runs within seconds. Initialize-VMacSimulator
+    starts simulated devices once inside a template, so that its clones
+    start them quickly.
+
+  SIGNING CERTIFICATES FOR ONE RUN
+    Invoke-VMacCommand, Invoke-VMacJob, Invoke-VMacBuild, Test-VMacProject
+    and Export-VMacArchive take the signing certificates of one run:
+
+        -KeychainCertificate                  .p12 files of Windows, names of
+                                              environment variables that hold
+                                              one in Base64, or auto
+        -KeychainCertificatePasswordVariable  the name of the environment
+                                              variable with the password
+        -ProvisioningProfile                  files of Windows, or names of
+                                              environment variables
+
+    vMac-M makes a keychain for them in macOS, where codesign and xcodebuild
+    find the identities and ask nothing, and deletes it when the run has
+    ended. No cmdlet takes a password or a token as text: a secret is named
+    by its environment variable, and a runner's token may come as a secure
+    string, which the tool reads from its input.
+
+        Export-VMacArchive .\App.xcodeproj -Method app-store-connect `
+            -KeychainCertificate BUILD_CERTIFICATE `
+            -ProvisioningProfile BUILD_PROFILE
+
+  RUNNERS AND THE CONTROL PLANE
+    A runner watches the queue of a repository of GitHub Actions and gives
+    each job a VM of its own, a clone of a template that goes with the job:
+
+        Add-VMacRunner ios my-org/my-app -Template xcode-27 -Max 2 `
+            -TokenVariable GH_TOKEN
+        Get-VMacRunner -Status
+
+    New-VMacGitLabRunnerConfig returns the settings with which GitLab
+    Runner does the same. The runners work inside vMac-M's Windows service,
+    or in a terminal with "vmacmsrvctl runner run".
+
+    The control plane is an HTTP API for programs that make VMs, run jobs
+    and read logs. Enable-VMacApi turns it on, and Invoke-VMacApi sends a
+    request through its named pipe, which needs no token. An answer in JSON
+    becomes objects, and a log comes line by line as it is written:
+
+        Enable-VMacApi
+        (Invoke-VMacApi /v1/vms).vms
+        Invoke-VMacApi '/v1/jobs/ID/log?follow=1'
 
   FILES OF WINDOWS IN MACOS
     Copy-VMacItem copies files and folders into a running macOS, and out of
@@ -190,7 +277,8 @@ LONG DESCRIPTION
 
         Remove-VMac, Reset-VMac, Stop-VMac -Kill, Restore-VMacSnapshot,
         Remove-VMacSnapshot, Clear-VMacDisk, Reset-VMacSimulator,
-        Remove-VMacOpenWith -All, Reset-VMacKeymap
+        Remove-VMacOpenWith -All, Reset-VMacKeymap, New-VMacApiToken,
+        New-VMacTemplate -Replace, Invoke-VMacApi -Method Delete
 
     -Confirm:$false answers for a script:
 
@@ -247,6 +335,22 @@ EXAMPLES
         $problems = Test-VMacInstallation | Where-Object State -eq problem
         if ($problems) { $problems | Format-List Area, Text, Fix; exit 1 }
 
+    A template for jobs from a vmacfile, with a VM that stands by, and a
+    job that takes it:
+
+        New-VMacTemplate C:\ci\vmacfile.yaml
+        New-VMacStandby xcode-27 -Simulator 'iPhone 17'
+        $job = Invoke-VMacJob xcode-27 -Standby -ScriptPath .\ui-tests.sh `
+            -Artifact 'reports/*.xml' -OutputPath .\reports
+        $job | Format-List Succeeded, ExitCode, Duration, Artifacts
+
+    A runner for the jobs of a repository, and a look at what it does:
+
+        Add-VMacRunner ios my-org/my-app -Template xcode-27 `
+            -Token (Read-Host 'Token' -AsSecureString)
+        Test-VMacRunner ios
+        Get-VMacRunner -Status | Format-Table Name, State, Queued, Done
+
 NOTE
     vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. Free software under the GNU
     General Public License, version 2 or later (GPL-2.0-or-later).
@@ -254,6 +358,7 @@ NOTE
 SEE ALSO
     Get-VMac
     Invoke-VMacCommand
+    Invoke-VMacJob
     Invoke-VMacBuild
     vmacmctl help
     vmacmsrvctl help

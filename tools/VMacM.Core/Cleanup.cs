@@ -57,6 +57,14 @@ namespace VMacM
                 Id = "rollback", Title = "What VMs in rollback mode wrote", Recommended = true,
                 Detail = "Left where such a VM was cut off", Bytes = RollbackFiles().Sum(Size),
             });
+            List<Vm> leftovers = JobLeftovers();
+            items.Add(new CleanupItem
+            {
+                Id = "jobs", Title = "What jobs left behind", Recommended = true,
+                Detail = (leftovers.Count == 0 ? "VMs" : string.Join(", ", leftovers.Select(v => v.Name)) + ": VMs") +
+                         " of jobs whose program ended before it deleted them, and logs, artifacts and results of the control plane's jobs from over 30 days ago",
+                Bytes = leftovers.Sum(FolderSize) + OldJobLogs().Sum(Size) + OldJobFolders().Sum(d => FilesIn(d).Sum(Size)),
+            });
             items.Add(new CleanupItem
             {
                 Id = "logs", Title = "Old logs", Recommended = true,
@@ -108,6 +116,34 @@ namespace VMacM
                     case "rollback":
                         freed += Delete(RollbackFiles());
                         break;
+                    case "jobs":
+                        foreach (Vm vm in JobLeftovers())
+                        {
+                            long size = FolderSize(vm);
+                            try
+                            {
+                                Jobs.Destroy(vm);
+                                freed += size;
+                            }
+                            catch (VMacException e)
+                            {
+                                Log.Warn(e.Message);
+                            }
+                        }
+                        freed += Delete(OldJobLogs());
+                        foreach (string folder in OldJobFolders().ToList())
+                        {
+                            freed += Delete(FilesIn(folder));
+                            try
+                            {
+                                Directory.Delete(Paths.Long(folder), true);
+                            }
+                            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                            {
+                                Log.Warn($"{folder}: {e.Message}");
+                            }
+                        }
+                        break;
                     case "logs":
                         freed += Delete(OldLogs());
                         break;
@@ -132,6 +168,73 @@ namespace VMacM
                         Delete(new[] { f });
             Log.Info($"disk cleanup on Windows freed {freed / 1_000_000} MB");
             return freed;
+        }
+
+        /// <summary>The VMs of jobs that were cut off, and the VMs that stood by and stopped or were never ready.</summary>
+        static List<Vm> JobLeftovers()
+        {
+            try
+            {
+                return Jobs.Leftovers().Concat(Standby.Broken()).ToList();
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is VMacException)
+            {
+                return new List<Vm>();
+            }
+        }
+
+        static long FolderSize(Vm vm)
+        {
+            try
+            {
+                return Directory.GetFiles(Paths.Long(vm.Dir), "*", SearchOption.AllDirectories).Sum(f => Size(Paths.Short(f)));
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return 0;
+            }
+        }
+
+        static IEnumerable<string> OldJobLogs()
+        {
+            string dir = Path.Combine(Paths.Logs, "jobs");
+            if (!Directory.Exists(dir))
+                yield break;
+            foreach (string f in Directory.GetFiles(dir))
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(f) > TimeSpan.FromDays(30))
+                    yield return f;
+        }
+
+        /// <summary>The folders the control plane kept jobs' artifacts and results in, where nothing in them changed for 30 days.</summary>
+        static IEnumerable<string> OldJobFolders()
+        {
+            string dir = ControlPlane.JobsFolder;
+            if (!Directory.Exists(dir))
+                yield break;
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                DateTime newest = Directory.GetLastWriteTimeUtc(d);
+                foreach (string f in FilesIn(d))
+                {
+                    DateTime t = File.GetLastWriteTimeUtc(f);
+                    if (t > newest)
+                        newest = t;
+                }
+                if (DateTime.UtcNow - newest > TimeSpan.FromDays(30))
+                    yield return d;
+            }
+        }
+
+        static IEnumerable<string> FilesIn(string folder)
+        {
+            try
+            {
+                return Directory.GetFiles(folder, "*", SearchOption.AllDirectories);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return new string[0];
+            }
         }
 
         static long Size(string f)

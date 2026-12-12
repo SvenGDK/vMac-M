@@ -58,6 +58,25 @@ namespace VMacM
             DiskWork.Run(source, DiskWork.Copy, $"vMac-M copies {source.DisplayName}'s disk already: clone it once that is done.",
                 () => CloneNow(source, displayName, linked, template, progress));
 
+        /// <summary>
+        /// A linked clone for a job, which several programs may ask for at once: each waits its
+        /// turn at the source's disk, up to @waitSeconds, where Clone would refuse.
+        /// </summary>
+        public static Vm LinkedCloneInTurn(Vm source, string name, int waitSeconds, System.Threading.CancellationToken cancel = default)
+        {
+            var until = DateTime.UtcNow.AddSeconds(waitSeconds);
+            while (true)
+            {
+                // A job that is stopped while it waits for its turn makes no clone any more.
+                cancel.ThrowIfCancellationRequested();
+                if (DiskWork.TryRun(source, DiskWork.Copy, () => CloneNow(source, name, true, false, null), out Vm made))
+                    return made;
+                if (DateTime.UtcNow > until)
+                    throw new VMacException($"vMac-M works on {source.DisplayName}'s disk for over {waitSeconds} seconds: try again once that is done.");
+                cancel.WaitHandle.WaitOne(200);
+            }
+        }
+
         static Vm CloneNow(Vm source, string displayName, bool linked, bool template, Action<string, double> progress)
         {
             if (source.IsRunning)
@@ -180,6 +199,49 @@ namespace VMacM
             });
         }
 
+        /// <summary>
+        /// Gives a shut-down VM another name: its folder's, by which the commands know it. What
+        /// Windows offers of it under its old name (shortcuts, Open with) goes.
+        /// </summary>
+        public static Vm Rename(Vm vm, string name)
+        {
+            if (!Vm.ValidName(name))
+                throw new VMacException("A VM's name has up to 30 letters (A to Z), digits and hyphens.");
+            if (string.Equals(vm.Name, name, StringComparison.Ordinal))
+                return vm;
+            return DiskWork.Run(vm, DiskWork.Layers, $"vMac-M works on {vm.DisplayName}'s disk now: try again once that is done.", () =>
+            {
+                if (vm.IsRunning)
+                    throw new VMacException($"Shut {vm.DisplayName} down first.");
+                bool sameFolder = string.Equals(vm.Name, name, StringComparison.OrdinalIgnoreCase);
+                if (!sameFolder && (Directory.Exists(Path.Combine(Paths.Vms, name)) || Directory.Exists(Path.Combine(Paths.Templates, name)) ||
+                                    Directory.Exists(Path.Combine(Paths.Archives, name))))
+                    throw new VMacException($"There is a VM, a template or an archive named {name} already.");
+                string target = Path.Combine(Path.GetDirectoryName(vm.Dir), name);
+                OpenWith.Unoffer(vm);
+                Shortcuts.Remove(vm);
+                Images.Exclusive(() =>
+                {
+                    if (sameFolder)
+                    {
+                        // The same name in other letters: Windows moves a folder onto itself only by way of another name.
+                        string between = target + ".renaming";
+                        Directory.Move(Paths.Long(vm.Dir), Paths.Long(between));
+                        Directory.Move(Paths.Long(between), Paths.Long(target));
+                    }
+                    else
+                        Directory.Move(Paths.Long(vm.Dir), Paths.Long(target));
+                    return true;
+                });
+                TomlDocument toml = TomlDocument.Load(Path.Combine(target, "vm.toml"));
+                toml.Set("", "name", name);
+                toml.Save(Path.Combine(target, "vm.toml"));
+                Reims.UpdateVmList();
+                Log.Info($"{vm.Name}: named {name} now");
+                return Vm.Open(target);
+            });
+        }
+
         /// <summary>Makes a template a VM again.</summary>
         public static Vm ConvertToVm(Vm template)
         {
@@ -206,7 +268,14 @@ namespace VMacM
         /// Deletes a VM or template and everything in it; bases nothing uses go with it. A VM or template that
         /// shared a base with it alone merges its disk into that base. Returns how many such bases took in a disk.
         /// </summary>
-        public static int Delete(Vm vm, Action<string, double> progress = null)
+        public static int Delete(Vm vm, Action<string, double> progress = null) => Delete(vm, progress, true);
+
+        /// <summary>
+        /// Deletes a VM as Delete does. Without @merge, what it shared a base with stays as it is: a
+        /// template that serves one job after another keeps its base, and is not merged and frozen
+        /// again around each of them.
+        /// </summary>
+        public static int Delete(Vm vm, Action<string, double> progress, bool merge)
         {
             string busy = $"vMac-M works on {vm.DisplayName}'s disk now: delete it once that is done.";
             HashSet<string> shared = DiskWork.Run(vm, DiskWork.Layers, busy, () =>
@@ -233,7 +302,7 @@ namespace VMacM
                 Log.Info($"{vm.Name}: deleted");
                 return bases;
             });
-            int merged = MergeRelatives(shared, progress);
+            int merged = merge ? MergeRelatives(shared, progress) : 0;
             Images.RemoveUnusedBases();
             return merged;
         }

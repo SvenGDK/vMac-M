@@ -55,9 +55,14 @@ namespace VMacM.Vmacmctl
                 if (action == "test")
                 {
                     c.Opt("only", ValueKind.Text, "only these tests: Target/Class/method, or a package's filter", valueName: "TEST", repeatable: true)
-                        .Opt("results", ValueKind.File, "writes each test's result as JSON into FILE", valueName: "FILE")
+                        .Opt("results", ValueKind.File, "writes each test's result as JSON into FILE, while the tests run and whole at their end", valueName: "FILE")
+                        .Opt("junit", ValueKind.File, "writes a JUnit XML report into FILE, while the tests run and whole at their end", valueName: "FILE")
+                        .Opt("result-bundle", ValueKind.Folder, "brings Xcode's result bundle (.xcresult) to this folder of Windows, while the tests run", valueName: "FOLDER")
+                        .Opt("test-diagnostics", help: "lets Xcode collect a device's diagnostics after a failed test, which takes minutes")
                         .Opt("list", help: "lists the tests, runs none");
                 }
+                if (action != "clean")
+                    JobCommands.SigningOpts(c);
             }
 
             p.Add("xcode-tests", "PROJECT [-j]",
@@ -72,6 +77,7 @@ namespace VMacM.Vmacmctl
             BuildOptions(archive);
             archive.Options.First(o => o.Name == "configuration").Help = "Debug or Release (Release)";
             archive.Options.First(o => o.Name == "destination").Help = "mac or generic:PLATFORM, such as generic:iOS (what the scheme's app is for)";
+            JobCommands.SigningOpts(archive);
             archive.Opt("method", help: "how Xcode exports the archive (debugging)", choices: XcodeArchive.Methods)
                 .Opt("out", ValueKind.Folder, "the folder of Windows the exported files go to (build\\archive in the project's folder)", valueName: "FOLDER")
                 .Opt("export-options", ValueKind.File, "a property list of export options of your own, as Xcode's Organizer writes one", valueName: "FILE")
@@ -412,6 +418,7 @@ namespace VMacM.Vmacmctl
                 Action = action,
                 Xcode = a.Get("xcode"),
                 Verbose = a.Has("verbose"),
+                TestDiagnostics = action == "test" && a.Has("test-diagnostics"),
             };
             r.ExtraArguments.AddRange(a.All("xcode-arg"));
             r.OnlyTests.AddRange(a.All("only"));
@@ -428,20 +435,73 @@ namespace VMacM.Vmacmctl
         static int Build(Args a, string action)
         {
             bool msbuild = a.Has("msbuild");
+            // What the command line alone shows to be wrong is said before a VM starts for it.
+            if (action == "test" && a.Get("result-bundle") != null && !a.Has("list") &&
+                MacProject.Find(a.Arg(0, "PROJECT")).Kind == MacProjectKind.SwiftPackage &&
+                Destination.Parse(a.Get("destination")).Kind == Destination.Kinds.Mac)
+                throw new UsageException("A Swift package tested on this Mac runs through swift test, which writes no result bundle: " +
+                                         "--junit FILE gives its report, or --destination simulator:NAME tests it through Xcode.");
             Session s = Connect(a);
             BuildRequest r = Request(a, s, action);
             if (action == "test" && a.Has("list"))
                 return ListTests(s, r, a);
             string resultsFile = a.Get("results");
+            string junitFile = a.Get("junit");
+            string bundleFolder = a.Get("result-bundle");
             string resultBundle = null;
+            LiveTests live = null;
+            LiveFolder liveBundle = null;
+            string reports = null;
             if (action == "test")
             {
                 string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
                 if (r.Project.Kind == MacProjectKind.SwiftPackage && r.Destination.Kind == Destination.Kinds.Mac)
+                {
                     r.XunitReport = $"{r.Project.DerivedData(s.Env.Home)}/Tests/{stamp}.xml";
+                }
+                else if (bundleFolder != null)
+                {
+                    // Xcode writes the bundle into the VM's transfer folder, which is a folder of Windows: its files are
+                    // on this PC as Xcode writes them, and go on to the folder asked for while the tests run.
+                    if (!Transfer.Has(s.Vm))
+                        throw new VMacException($"{s.Vm.DisplayName} has no transfer folder yet: shut it down and start it again.");
+                    string id = stamp + "-" + Guid.NewGuid().ToString("n").Substring(0, 6);
+                    reports = Path.Combine(Transfer.Root(s.Vm), "reports", id);
+                    Directory.CreateDirectory(reports);
+                    string name = (r.Scheme ?? r.Project.Name) + ".xcresult";
+                    r.ResultBundle = resultBundle = $"{Transfer.MacRoot}/reports/{id}/{name}";
+                    string target = bundleFolder.EndsWith(".xcresult", StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(bundleFolder)
+                        : Path.Combine(Path.GetFullPath(bundleFolder), name);
+                    if (Directory.Exists(target))
+                        Directory.Delete(target, true);
+                    liveBundle = new LiveFolder(Path.Combine(reports, name), target);
+                }
                 else
                     r.ResultBundle = resultBundle = $"{r.Project.DerivedData(s.Env.Home)}/Tests/{stamp}.xcresult";
                 s.Bridge.MustRun("Making the results' folder", new RemoteCommand("/bin/mkdir", "-p", r.Project.DerivedData(s.Env.Home) + "/Tests"));
+                // The tests as they end: a build agent's page shows them during the run.
+                live = new LiveTests();
+                if (junitFile != null || resultsFile != null)
+                {
+                    DateTime written = DateTime.MinValue;
+                    string title = r.Scheme ?? r.Project.Name;
+                    live.Changed += () =>
+                    {
+                        if ((DateTime.UtcNow - written).TotalMilliseconds < 500)
+                            return;
+                        written = DateTime.UtcNow;
+                        try
+                        {
+                            if (junitFile != null)
+                                JUnit.Save(junitFile, live.Run, title, false);
+                            if (resultsFile != null)
+                                File.WriteAllText(resultsFile, Json.Write(live.Run));
+                        }
+                        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                        {
+                        }
+                    };
+                }
             }
             TextWriter log = null;
             if (a.Get("log") is string logFile)
@@ -453,12 +513,19 @@ namespace VMacM.Vmacmctl
             Console.WriteLine($"{Verb(action)} {what} ({r.Configuration}) for {DestinationName(r.Destination)} in {s.Vm.DisplayName}, with " +
                               $"{s.DeveloperDir.Replace("/Contents/Developer", "")}");
             BuildOutcome o;
+            CancellationToken cancel = CtrlC();
+            // The certificates of this build alone: in a keychain that goes when the build has ended.
+            SigningOptions signing = action == "clean" ? null : JobCommands.SigningOf(a);
+            SigningSession keychain = signing != null ? SigningSession.Begin(s.Vm, s.Env.User, signing, cancel) : null;
+            if (keychain != null)
+                Console.WriteLine($"A keychain for this build holds {keychain.Summary}.");
             try
             {
-                o = XcodeBuild.Run(s.Bridge, s.Map, r, s.DeveloperDir, s.Env.Home, Console.WriteLine, log, CtrlC());
+                o = XcodeBuild.Run(s.Bridge, s.Map, r, s.DeveloperDir, s.Env.Home, Console.WriteLine, log, cancel, live != null ? live.Line : (Action<string>)null);
             }
             finally
             {
+                keychain?.Dispose();
                 log?.Dispose();
             }
             // Sources a build generates into the project's folder belong on Windows too.
@@ -471,9 +538,37 @@ namespace VMacM.Vmacmctl
             if (action == "test")
             {
                 TestRun results = TestResults.Read(s.Bridge, s.Map, r, s.DeveloperDir);
+                // A package on the Mac: swift test reports XCTest's tests only in what it prints.
+                if (!string.IsNullOrEmpty(r.XunitReport))
+                    results = TestResults.WithPrinted(results, live.Run);
+                // The result bundle has the last word; where a run left none, what the tests printed stands.
+                else if (results.Results.Count == 0 && live.Run.Results.Count > 0)
+                {
+                    results = live.Run;
+                    foreach (TestResult unfinished in results.Results.Where(x => x.Outcome == "running"))
+                        unfinished.Outcome = "failed";
+                }
                 Console.WriteLine(results.Summary);
                 if (resultsFile != null)
                     File.WriteAllText(resultsFile, Json.Write(results));
+                if (junitFile != null)
+                {
+                    JUnit.Save(junitFile, results, r.Scheme ?? r.Project.Name, true);
+                    Console.WriteLine($"JUnit report: {Path.GetFullPath(junitFile)}");
+                }
+                if (liveBundle != null)
+                {
+                    liveBundle.Dispose();
+                    Console.WriteLine($"Result bundle: {liveBundle.Target} ({liveBundle.Files} files)");
+                    try
+                    {
+                        Directory.Delete(reports, true);
+                    }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    {
+                        Log.Warn($"{reports}: {e.Message}");
+                    }
+                }
             }
             string time = o.Time.TotalSeconds < 90 ? $"{o.Time.TotalSeconds:0.0} s" : $"{o.Time.TotalMinutes:0.0} min";
             if (o.Cancelled)
@@ -548,12 +643,19 @@ namespace VMacM.Vmacmctl
             Console.WriteLine($"Archiving {r.Scheme} ({r.Configuration}) for {DestinationName(r.Destination)} in {s.Vm.DisplayName}, with " +
                               $"{s.DeveloperDir.Replace("/Contents/Developer", "")}");
             ArchiveOutcome o;
+            CancellationToken cancel = CtrlC();
+            // The certificates and profiles of this archive alone: in a keychain that goes when it is exported.
+            SigningOptions signing = JobCommands.SigningOf(a);
+            SigningSession keychain = signing != null ? SigningSession.Begin(s.Vm, s.Env.User, signing, cancel) : null;
+            if (keychain != null)
+                Console.WriteLine($"A keychain for this archive holds {keychain.Summary}.");
             try
             {
-                o = XcodeArchive.Run(s.Bridge, s.Map, r, method, options, output, s.DeveloperDir, s.Env.Home, Console.WriteLine, log, CtrlC());
+                o = XcodeArchive.Run(s.Bridge, s.Map, r, method, options, output, s.DeveloperDir, s.Env.Home, Console.WriteLine, log, cancel);
             }
             finally
             {
+                keychain?.Dispose();
                 log?.Dispose();
             }
             foreach (string note in o.Notes)

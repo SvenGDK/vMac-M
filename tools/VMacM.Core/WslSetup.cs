@@ -363,6 +363,30 @@ namespace VMacM
             "\n" +
             "# WSL passes these variables on to the program; what the shell's own WSLENV names stays.\n" +
             "WSLENV=VMACM_WSL/w:VMACM_VM/w:VMACM_DATA/w:VMACM_ROOT/w${WSLENV:+:$WSLENV}\n" +
+            "# And the variables the command line names: a secret for a job (--pass-env NAME), a runner's token\n" +
+            "# (--token-env NAME), a signing certificate and its password (--keychain-cert NAME, with NAME_PASSWORD\n" +
+            "# and P12_PASSWORD; \"auto\" for VMACM_CERTIFICATE and the ones beside it).\n" +
+            "prev=\n" +
+            "for a in \"$@\"; do\n" +
+            "    name=\n" +
+            "    case $prev in\n" +
+            "        --pass-env|--token-env|--keychain-cert|--keychain-cert-password|--provisioning-profile) name=$a ;;\n" +
+            "    esac\n" +
+            "    case $a in\n" +
+            "        --pass-env=*|--token-env=*|--keychain-cert=*|--keychain-cert-password=*|--provisioning-profile=*) name=${a#*=} ;;\n" +
+            "    esac\n" +
+            "    prev=$a\n" +
+            "    name=${name#env:}\n" +
+            "    case $name in\n" +
+            "        ''|*[!A-Za-z0-9_]*|[0-9]*) continue ;;\n" +
+            "        auto)\n" +
+            "            WSLENV=$WSLENV:VMACM_CERTIFICATE/w:VMACM_CERTIFICATE_PASSWORD/w:VMACM_PROVISIONING_PROFILE/w:P12_PASSWORD/w\n" +
+            "            for n in 2 3 4 5 6 7 8 9; do\n" +
+            "                WSLENV=$WSLENV:VMACM_CERTIFICATE_$n/w:VMACM_CERTIFICATE_${n}_PASSWORD/w:VMACM_PROVISIONING_PROFILE_$n/w\n" +
+            "            done ;;\n" +
+            "        *) WSLENV=$WSLENV:$name/w:${name}_PASSWORD/w:P12_PASSWORD/w ;;\n" +
+            "    esac\n" +
+            "done\n" +
             "export WSLENV VMACM_WSL\n" +
             "\n" +
             "# Tab completion asks the program what fits: nothing more is needed for that. The program gets\n" +

@@ -45,7 +45,8 @@ namespace VMacM
             string check =
                 // the oldest: the service itself, not one of its connections
                 $"s=$(pgrep -o -f {pattern})\n" +
-                "a=$(pgrep -x AppleQEMUGuestAgent | head -1)\n" +
+                // By its path: macOS keeps 16 letters of a program's name, and the agent's has 19.
+                "a=$(pgrep -f '/usr/libexec/[A]ppleQEMUGuestAgent' | head -1)\n" +
                 "[ -n \"$s\" ] || { echo none; exit 0; }\n" +
                 "[ \"$(ps -o ppid= -p $s | tr -d ' ')\" = \"$a\" ] && echo ok || echo other\n";
             string state = qga.Shell(check, 30000).Text.Trim();

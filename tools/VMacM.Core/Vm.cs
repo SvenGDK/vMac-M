@@ -42,6 +42,60 @@ namespace VMacM
         public string Name { get; set; }
     }
 
+    /// <summary>
+    /// The mark of a VM vMac-M made for one job: a linked clone of a template or VM that goes
+    /// when the job is done. The program that made it is named with its start time, which tells
+    /// it from a later program that got the same number.
+    /// </summary>
+    public sealed class JobMark
+    {
+        /// <summary>
+        /// job: one run of a script; standby: started ahead and paused, for a job to come; build: a template in the making;
+        /// gitlab: a job of GitLab Runner's, which several programs run one after another; kept: a job's VM left for a look
+        /// </summary>
+        public string Kind { get; set; }
+        /// <summary>The template or VM it is a clone of</summary>
+        public string Source { get; set; }
+        public int Owner { get; set; }
+        public long OwnerStarted { get; set; }
+        /// <summary>For a standby VM: the macOS user that is signed in, and the simulated devices that run</summary>
+        public string User { get; set; }
+        public List<string> Simulators { get; set; } = new List<string>();
+        /// <summary>For a standby VM: when it was ready, in UTC</summary>
+        public string Ready { get; set; }
+        /// <summary>For a job of GitLab Runner's: the file that holds the job's record between its programs</summary>
+        public string State { get; set; }
+
+        /// <summary>Whether the program that made it still runs.</summary>
+        public bool OwnerRuns
+        {
+            get
+            {
+                if (Owner <= 0 || !Native.ProcessRunning(Owner))
+                    return false;
+                try
+                {
+                    using (Process p = Process.GetProcessById(Owner))
+                        return OwnerStarted == 0 || p.StartTime.ToUniversalTime().Ticks == OwnerStarted;
+                }
+                catch (Exception e) when (e is ArgumentException || e is InvalidOperationException)
+                {
+                    return false;
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    return true; // another account's process, such as the service's: it is there
+                }
+            }
+        }
+
+        public static JobMark Mine(string kind, string source)
+        {
+            using (Process self = Process.GetCurrentProcess())
+                return new JobMark { Kind = kind, Source = source, Owner = self.Id, OwnerStarted = self.StartTime.ToUniversalTime().Ticks };
+        }
+    }
+
     /// <summary>What vMac-M keeps of a VM, beside reims-ctl's vm.toml: vmac.json.</summary>
     public sealed class VmSettings
     {
@@ -83,6 +137,11 @@ namespace VMacM
         /// </summary>
         public int DisplayRefresh { get; set; } = DefaultDisplayRefresh;
         public const int DefaultDisplayRefresh = 60;
+        /// <summary>
+        /// The display rests at a refresh a second while nobody looks at it: the VM runs with no window, or Coherence
+        /// shows none of macOS's windows. Off for a VM whose jobs test Mac apps by their windows, which draw at that rate then.
+        /// </summary>
+        public bool DisplayRest { get; set; } = true;
         public bool RollbackMode { get; set; }
         /// <summary>off, logon (when you sign in to Windows) or service (as Windows starts)</summary>
         public string Autostart { get; set; } = "off";
@@ -101,6 +160,8 @@ namespace VMacM
         public string Created { get; set; }
         /// <summary>The version of the guest tools vMac-M last put into macOS</summary>
         public string ToolsVersion { get; set; }
+        /// <summary>Set for a VM made for one job (Jobs.cs); null for every other VM</summary>
+        public JobMark Job { get; set; }
     }
 
     /// <summary>A VM: its folder, reims-ctl's settings of it, and vMac-M's.</summary>

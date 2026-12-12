@@ -187,6 +187,43 @@ namespace VMacM.Xcode
             return run;
         }
 
+        /// <summary>
+        /// The results of a package's tests on the Mac. swift test writes a report of XCTest's tests only where
+        /// they run in parallel, so the tests its reports lack come from what the tests printed, in the order
+        /// they ran. The reports have the last word on the tests they hold.
+        /// </summary>
+        public static TestRun WithPrinted(TestRun reports, TestRun printed)
+        {
+            var run = new TestRun();
+            var left = new List<TestResult>(reports.Results);
+            foreach (TestResult p in printed.Results)
+            {
+                // Swift Testing prints a test's name alone; XCTest prints module, class and name.
+                TestResult same = left.FirstOrDefault(x => x.Name == p.Name &&
+                    (string.IsNullOrEmpty(p.Target) || x.Target == p.Target) && (string.IsNullOrEmpty(p.Suite) || x.Suite == p.Suite));
+                if (same != null)
+                {
+                    left.Remove(same);
+                    if (same.Messages.Count == 0)
+                        same.Messages.AddRange(p.Messages);
+                    run.Results.Add(same);
+                    continue;
+                }
+                var mine = new TestResult
+                {
+                    // The identifier swift test takes: Module.Suite/test
+                    Id = !string.IsNullOrEmpty(p.Target) && !string.IsNullOrEmpty(p.Suite) ? $"{p.Target}.{p.Suite}/{p.Name}" : p.Id,
+                    Name = p.Name, Suite = p.Suite, Target = p.Target, Seconds = p.Seconds,
+                    // A test that began and never ended took the run down with it.
+                    Outcome = p.Outcome == "running" ? "failed" : p.Outcome,
+                };
+                mine.Messages.AddRange(p.Messages);
+                run.Results.Add(mine);
+            }
+            run.Results.AddRange(left);
+            return run;
+        }
+
         static void Walk(Dictionary<string, object> node, List<string> path, TestRun run)
         {
             if (node == null)

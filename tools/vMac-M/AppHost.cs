@@ -38,6 +38,10 @@ namespace VMacM.App
         readonly Dictionary<string, CoherenceController> coherence = new Dictionary<string, CoherenceController>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> wantedView = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> pendingLaunch = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The VMs whose Coherence begins for one app, and ends with its last window (vmacmctl launch-app).</summary>
+        readonly HashSet<string> appOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The VMs of the service, and of jobs, this app holds while it shows an app of theirs (AppLease).</summary>
+        readonly HashSet<string> leased = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Files to open in a VM's macOS once someone is signed in there: each with the app's bundle ID, or null for macOS's choice.</summary>
         readonly Dictionary<string, List<(string Bundle, string[] Files)>> pendingOpen =
             new Dictionary<string, List<(string, string[])>>(StringComparer.OrdinalIgnoreCase);
@@ -72,7 +76,8 @@ namespace VMacM.App
             clipboard = new ClipboardSync(this);
             notifications = new NotificationBridge(this);
             usb = new UsbWatcher(this);
-            Sessions = new SessionManager(true, vm => !ServiceMark.IsSet(vm));
+            // The service's VMs and the VMs of jobs are not the app's, until it shows an app of one (Launch).
+            Sessions = new SessionManager(true, vm => AppLease.IsMine(vm) || (!ServiceMark.IsSet(vm) && vm.Settings.Job == null));
             Sessions.Added += OnAdded;
             Sessions.Removed += s => Post(() => OnRemoved(s));
             SystemEvents.PowerModeChanged += OnPower;
@@ -208,7 +213,7 @@ namespace VMacM.App
                         SetView(Vm.Get(r.Str("vm")), r.Str("view"));
                         break;
                     case "launch":
-                        Launch(Vm.Get(r.Str("vm")), r.Str("bundle"));
+                        Launch(Vm.Get(r.Str("vm")), r.Str("bundle"), r.Bool("appOnly"));
                         break;
                     case "open":
                         OpenFiles(Vm.Get(r.Str("vm")), r.Str("bundle"), (r.List("files") ?? new List<object>()).OfType<string>().ToArray());
@@ -435,6 +440,10 @@ namespace VMacM.App
             }
             catch (Exception e) when (e is VMacException || e is IOException || e is System.Net.Sockets.SocketException)
             {
+                appOnly.Remove(s.Vm.Name);
+                pendingLaunch.Remove(s.Vm.Name);
+                if (leased.Remove(s.Vm.Name))
+                    AppLease.Release(s.Vm);
                 wantedView[s.Vm.Name] = "window";
                 Notify(e.Message, ToolTipIcon.Warning);
                 return;
@@ -446,9 +455,12 @@ namespace VMacM.App
                 Notify($"In {s.Vm.DisplayName}, allow vMac-M Agent in System Settings > Privacy & Security > Accessibility, to raise, move and " +
                        "close windows and show their titles. The Control Center asks macOS for it: VM > Ask macOS for permissions.");
             Changed?.Invoke();
+            if (appOnly.Remove(s.Vm.Name))
+                c.AppOnly = true;
             if (pendingLaunch.TryGetValue(s.Vm.Name, out string bundle))
             {
                 pendingLaunch.Remove(s.Vm.Name);
+                c.NoteLaunch(bundle);
                 OpenApp(s, bundle);
             }
         }
@@ -466,10 +478,9 @@ namespace VMacM.App
             // The screens changed: each Coherence starts again on its screen.
             foreach (CoherenceController c in coherence.Values.Where(c => c.Active).ToList())
             {
-                c.Leave();
                 try
                 {
-                    c.Enter();
+                    c.Refit();
                 }
                 catch (VMacException e)
                 {
@@ -498,18 +509,92 @@ namespace VMacM.App
         }
 
         /// <summary>Opens a macOS app, as its pinned taskbar button asks: the VM starts in Coherence first where it is off.</summary>
-        public void Launch(Vm vm, string bundle)
+        public void Launch(Vm vm, string bundle, bool forOneApp = false)
         {
             if (string.IsNullOrWhiteSpace(bundle))
-                throw new VMacException("Name the app's bundle ID, such as com.apple.Safari.");
+                throw new VMacException("Name the app: its name, or its bundle ID such as com.apple.Safari.");
+            if (vm.IsTemplate)
+                throw new VMacException($"{vm.DisplayName} is a template: make a VM from it first (vmacmctl clone).");
             VmSession s = SessionOf(vm);
-            if (!vm.IsRunning || s == null || !s.AgentReady || !InCoherence(vm))
+            if (vm.IsRunning && s != null && s.AgentReady && InCoherence(vm))
             {
-                pendingLaunch[vm.Name] = bundle;
-                StartVm(vm, "coherence");
+                if (coherence.TryGetValue(vm.Name, out CoherenceController shows))
+                    shows.NoteLaunch(bundle);
+                OpenApp(s, bundle);
                 return;
             }
-            OpenApp(s, bundle);
+            pendingLaunch[vm.Name] = bundle;
+            if (forOneApp)
+                appOnly.Add(vm.Name);
+            if (!vm.IsRunning)
+            {
+                if (!forOneApp)
+                {
+                    StartVm(vm, "coherence");
+                    return;
+                }
+                // For one app the VM starts with its window off the screen: the app's windows are all that shows of it.
+                wantedView[vm.Name] = "coherence";
+                RunSta($"Starting {vm.DisplayName}", () =>
+                {
+                    Launcher.Start(vm, "coherence", false, null, true);
+                    // Its button in the taskbar goes as its window is there.
+                    for (int i = 0; i < 100 && vm.IsRunning; i++)
+                    {
+                        List<IntPtr> windows = vm.Pid is int pid ? Win32.WindowsOf(pid) : new List<IntPtr>();
+                        if (windows.Count > 0)
+                        {
+                            foreach (IntPtr w in windows)
+                                Win32.TaskbarButton(w, false);
+                            break;
+                        }
+                        Thread.Sleep(150);
+                    }
+                }, () =>
+                {
+                    Sessions.Scan();
+                    Changed?.Invoke();
+                });
+                return;
+            }
+            // A VM the service started, or a job's: the app takes it for as long as it shows an app of it.
+            if ((ServiceMark.IsSet(vm) || vm.Settings.Job != null) && !AppLease.IsMine(vm))
+            {
+                AppLease.Take(vm);
+                leased.Add(vm.Name);
+                wantedView[vm.Name] = "coherence";
+                // The service lets go of macOS's agent within moments; the agent's answer brings Coherence and the app.
+                Sessions.Scan();
+                return;
+            }
+            if (s == null || !s.AgentReady)
+            {
+                wantedView[vm.Name] = "coherence";
+                Notify($"{vm.DisplayName} opens the app once macOS has started and someone is signed in.");
+                return;
+            }
+            SetView(vm, "coherence");
+        }
+
+        /// <summary>
+        /// The last window of a Coherence that began for one app is closed. A VM with no window of its
+        /// own runs on as it did before: its screen is no longer read, and a VM of the service is the
+        /// service's again. A VM with a window stays in Coherence, with nothing on the desktop.
+        /// </summary>
+        public void DropBack(CoherenceController c)
+        {
+            Vm vm = c.Vm;
+            if (!c.ThroughViewer)
+                return;
+            c.Leave();
+            wantedView.Remove(vm.Name);
+            if (leased.Remove(vm.Name))
+            {
+                AppLease.Release(vm);
+                Sessions.Scan();
+            }
+            Log.Info($"{vm.Name}: its last window is closed; it runs on with no window");
+            Changed?.Invoke();
         }
 
         /// <summary>
@@ -711,8 +796,11 @@ namespace VMacM.App
             {
                 try
                 {
+                    // A bundle ID such as com.apple.Safari, or the app's name as Finder shows it.
+                    bool id = System.Text.RegularExpressions.Regex.IsMatch(bundle, @"^[A-Za-z0-9-]+(\.[A-Za-z0-9_-]+)+$") &&
+                              !bundle.EndsWith(".app", StringComparison.OrdinalIgnoreCase);
                     using (var qga = new QgaClient(s.Vm, 15000))
-                        qga.MustShell($"launchctl asuser {uid} sudo -u {QgaClient.ShellQuote(user)} /usr/bin/open -b {QgaClient.ShellQuote(bundle)}",
+                        qga.MustShell($"launchctl asuser {uid} sudo -u {QgaClient.ShellQuote(user)} /usr/bin/open {(id ? "-b" : "-a")} {QgaClient.ShellQuote(bundle)}",
                             "Opening the app", 60000);
                 }
                 catch (Exception e) when (e is VMacException || e is IOException || e is System.Net.Sockets.SocketException)
@@ -748,6 +836,9 @@ namespace VMacM.App
             permissionsTold.Remove(s.Vm.Name);
             notifications.Forget(s.Vm);
             pendingOpen.Remove(s.Vm.Name);
+            appOnly.Remove(s.Vm.Name);
+            if (!s.Vm.IsRunning && leased.Remove(s.Vm.Name))
+                AppLease.Release(s.Vm);
             // What macOS saved last in a copy of an opened file is carried back before nobody watches the copies.
             OpenMirrors kept;
             lock (mirrors)

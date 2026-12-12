@@ -32,6 +32,8 @@ namespace VMacM
         public List<string> Extensions = new List<string>();
         /// <summary>The name of its program in vMac-M's folder, which is the name Windows knows it by.</summary>
         public string Exe = "";
+        /// <summary>Whether the Start menu has a shortcut that opens the app, and nothing else of the VM.</summary>
+        public bool Shortcut = true;
     }
 
     public sealed class OpenWithIndex
@@ -341,7 +343,7 @@ exit 0";
         /// Has Windows offer a Mac app for files with @extensions (all files where there are none),
         /// or changes the files it is offered for. @icon is a picture of the app, or null.
         /// </summary>
-        public static OpenWithEntry Add(Vm vm, string bundle, string name, IEnumerable<string> extensions, string icon = null)
+        public static OpenWithEntry Add(Vm vm, string bundle, string name, IEnumerable<string> extensions, string icon = null, bool? shortcut = null)
         {
             if (string.IsNullOrWhiteSpace(bundle))
                 throw new VMacException("Name the app's bundle ID, such as com.apple.TextEdit.");
@@ -363,6 +365,8 @@ exit 0";
             entry.Name = name;
             entry.Extensions = Clean(extensions);
             entry.Exe = ExeName(vm, name, index.Apps.Where(a => a != entry).Select(a => a.Exe));
+            if (shortcut != null)
+                entry.Shortcut = shortcut.Value;
             Register(vm, entry, icon);
             Json.Save(IndexFile(vm), index);
             Changed();
@@ -483,6 +487,7 @@ exit 0";
             GiveIcon(Path.Combine(Folder(vm), entry.Exe), ico);
             using (RegistryKey i = Registry.CurrentUser.CreateSubKey(ApplicationsKey + "\\" + entry.Exe + @"\DefaultIcon"))
                 i.SetValue("", ico);
+            MakeShortcut(vm, entry);
             Changed();
             return true;
         }
@@ -561,12 +566,65 @@ exit 0";
                 {
                 }
             }
+            MakeShortcut(vm, entry);
+        }
+
+        /// <summary>The folder of the Start menu the apps' shortcuts lie in.</summary>
+        public static string ShortcutFolder =>
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "vMac-M");
+
+        /// <summary>An app's shortcut in the Start menu: named as Windows shows the app, such as "Xcode (macOS)".</summary>
+        public static string ShortcutFile(Vm vm, OpenWithEntry entry) =>
+            Path.Combine(ShortcutFolder, Path.GetFileNameWithoutExtension(entry.Exe) + ".lnk");
+
+        /// <summary>
+        /// The app's shortcut in the Start menu, where the entry has one: Windows' search finds it by
+        /// the app's name, and it opens that app alone, with nothing else of the VM on the desktop
+        /// (the vMac-M app's "launch-app").
+        /// </summary>
+        static void MakeShortcut(Vm vm, OpenWithEntry entry)
+        {
+            string file = ShortcutFile(vm, entry);
+            try
+            {
+                if (!entry.Shortcut)
+                {
+                    if (File.Exists(file))
+                        File.Delete(file);
+                    return;
+                }
+                string ico = IconFile(vm, entry);
+                Shortcuts.Make(file, AppLink.AppExe, Run.Join(new[] { "launch-app", vm.Name, entry.Bundle }),
+                    File.Exists(ico) ? ico : Path.Combine(Paths.Bin, "macos.ico"), $"Opens {entry.Name} in {vm.DisplayName}");
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is System.Runtime.InteropServices.COMException)
+            {
+                Log.Warn($"{vm.Name}: the Start menu's shortcut of {entry.Name}: {e.Message}");
+            }
+        }
+
+        static void RemoveShortcut(Vm vm, OpenWithEntry entry)
+        {
+            try
+            {
+                string file = ShortcutFile(vm, entry);
+                if (File.Exists(file))
+                    File.Delete(file);
+                // The folder goes with its last shortcut.
+                if (Directory.Exists(ShortcutFolder) && !Directory.EnumerateFileSystemEntries(ShortcutFolder).Any())
+                    Directory.Delete(ShortcutFolder);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                Log.Warn($"{vm.Name}: the Start menu's shortcut of {entry.Name}: {e.Message}");
+            }
         }
 
         static void Unregister(Vm vm, OpenWithEntry entry)
         {
             if (string.IsNullOrEmpty(entry.Exe))
                 return;
+            RemoveShortcut(vm, entry);
             Registry.CurrentUser.DeleteSubKeyTree(ApplicationsKey + "\\" + entry.Exe, false);
             foreach (string e in entry.Extensions)
             {

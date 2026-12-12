@@ -504,20 +504,33 @@ namespace VMacM.App
         {
         }
 
-        static ITaskbarList taskbar;
-
-        /// <summary>Shows or hides a window's taskbar button, another process's window too.</summary>
+        /// <summary>
+        /// Shows or hides a window's taskbar button, another process's window too. The taskbar's
+        /// object is made for each call: one kept from a thread that has ended since cannot be used
+        /// any more, and a VM that starts for one app hides its button from a thread of its own.
+        /// A taskbar that cannot be reached leaves the button as it is.
+        /// </summary>
         public static void TaskbarButton(IntPtr hwnd, bool show)
         {
-            if (taskbar == null)
+            ITaskbarList taskbar = null;
+            try
             {
                 taskbar = (ITaskbarList)new TaskbarList();
                 taskbar.HrInit();
+                if (show)
+                    taskbar.AddTab(hwnd);
+                else
+                    taskbar.DeleteTab(hwnd);
             }
-            if (show)
-                taskbar.AddTab(hwnd);
-            else
-                taskbar.DeleteTab(hwnd);
+            catch (Exception e) when (e is COMException || e is InvalidComObjectException || e is InvalidCastException)
+            {
+                Log.Warn($"the taskbar's button of a window: {e.Message}");
+            }
+            finally
+            {
+                if (taskbar != null)
+                    Marshal.ReleaseComObject(taskbar);
+            }
         }
     }
 }

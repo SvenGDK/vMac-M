@@ -116,6 +116,7 @@ namespace VMacM.Vmacmsrvctl
                     ", through which USB devices of this PC reach macOS. Windows asks for administrator rights.", UsbSetup);
 
             WslCommands.Register(p);
+            RunnerCommands.Register(p);
 
             p.Add("disk-helper", "VM", "", DiskHelper, ValueKind.Vm).Hidden = true;
             p.Add("usb-helper", "install MSI | share BUSID | share-kept BUSID | share-apple BUSID | replug BUSID | unshare BUSID | unshare-apple BUSID | cleanup", "",
@@ -344,7 +345,7 @@ namespace VMacM.Vmacmsrvctl
             {
                 if (id == "all")
                     include.UnionWith(Optional);
-                else if (Optional.Contains(id, StringComparer.OrdinalIgnoreCase) || id == "bases" || id == "rollback" || id == "logs" || id == "caches" || id == "xcode" || id == "snapshots")
+                else if (Optional.Contains(id, StringComparer.OrdinalIgnoreCase) || id == "bases" || id == "rollback" || id == "jobs" || id == "logs" || id == "caches" || id == "xcode" || id == "snapshots")
                     include.Add(id);
                 else
                     throw new UsageException($"there is nothing named {id}. These are: {string.Join(", ", Optional)}, all.");

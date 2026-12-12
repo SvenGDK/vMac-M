@@ -65,6 +65,11 @@ namespace VMacM.Xcode
         public string ResultBundle;
         /// <summary>For tests of a package: where swift test writes its xUnit report, a path of macOS.</summary>
         public string XunitReport;
+        /// <summary>
+        /// For tests: Xcode collects the diagnostics of a simulated or real device after a test that failed.
+        /// Off by default: on an emulated processor that takes ten minutes and more for each run.
+        /// </summary>
+        public bool TestDiagnostics;
         /// <summary>Every line of the tool's output goes out, not the short form.</summary>
         public bool Verbose;
     }
@@ -176,6 +181,8 @@ namespace VMacM.Xcode
                     c.Argv.Add("-allowProvisioningUpdates");
                 if (!string.IsNullOrEmpty(r.ResultBundle) && r.Action.StartsWith("test", StringComparison.Ordinal))
                     c.Argv.AddRange(new[] { "-resultBundlePath", r.ResultBundle });
+                if (r.Action.StartsWith("test", StringComparison.Ordinal) && !r.TestDiagnostics && !r.ExtraArguments.Contains("-collect-test-diagnostics"))
+                    c.Argv.AddRange(new[] { "-collect-test-diagnostics", "never" });
                 foreach (string t in r.OnlyTests)
                     c.Argv.Add("-only-testing:" + t);
                 c.Argv.AddRange(r.ExtraArguments);
@@ -211,15 +218,15 @@ namespace VMacM.Xcode
         static bool IsPattern(string filter) => filter.IndexOfAny(new[] { '*', '+', '?', '[', ']', '{', '}', '^', '$', '|', '\\' }) >= 0;
 
         public static BuildOutcome Run(MacBridge bridge, MacPathMap map, BuildRequest r, string developerDir, string home,
-            Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default) =>
-            RunCommand(bridge, map, Command(r, developerDir, home), r.Verbose, onLine, rawLog, cancel);
+            Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default, Action<string> onRawLine = null) =>
+            RunCommand(bridge, map, Command(r, developerDir, home), r.Verbose, onLine, rawLog, cancel, onRawLine);
 
         /// <summary>
         /// Runs a command of xcodebuild or swift in macOS as Run does a request: its lines in their
         /// short form, the compilers' messages with the files of Windows they are about.
         /// </summary>
         public static BuildOutcome RunCommand(MacBridge bridge, MacPathMap map, RemoteCommand cmd, bool verbose,
-            Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default)
+            Action<string> onLine, TextWriter rawLog = null, CancellationToken cancel = default, Action<string> onRawLine = null)
         {
             var started = DateTime.UtcNow;
             var outcome = new BuildOutcome();
@@ -232,6 +239,7 @@ namespace VMacM.Xcode
             var errLines = new LineSplitter(line =>
             {
                 rawLog?.WriteLine(line);
+                onRawLine?.Invoke(line);
                 parser.Line(line);
             });
             cmd.OnError = (b, o, n) =>
@@ -257,6 +265,7 @@ namespace VMacM.Xcode
                     var outLines = new LineSplitter(line =>
                     {
                         rawLog?.WriteLine(line);
+                        onRawLine?.Invoke(line);
                         parser.Line(line);
                     });
                     var buf = new byte[65536];

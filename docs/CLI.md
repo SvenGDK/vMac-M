@@ -1,6 +1,6 @@
 # vmacmctl and vmacmsrvctl
 
-`vmacmctl` controls vMac-M's VMs, and `vmacmsrvctl` vMac-M on the PC: its settings, its Windows service, the drives and smart card readers a VM can have, and the system tools. Both work in PowerShell, the Command Prompt and Windows Terminal, in the shells of WSL, in scripts and on build agents. The PowerShell module `vMacM` does the same with objects ([PowerShell module](#powershell-module)).
+`vmacmctl` controls vMac-M's VMs, and `vmacmsrvctl` vMac-M on the PC: its settings, its Windows service, the runners and the control plane for CI ([CI.md](CI.md)), the drives and smart card readers a VM can have, and the system tools. Both work in PowerShell, the Command Prompt and Windows Terminal, in the shells of WSL, in scripts and on build agents. The PowerShell module `vMacM` does the same with objects ([PowerShell module](#powershell-module)).
 
 Setup and `Install.cmd` put them on the PATH of new terminals. They are in the folder `data\bin` of vMac-M, or in the folder that `data.txt` names.
 
@@ -30,7 +30,7 @@ A VM goes by the name of its folder, as `vmacmctl list -a` shows it, or by the n
 | 1 | It did not work; the reason is on the error output. |
 | 2 | The command line is wrong; the right one is on the error output. |
 | 130 | Ctrl+C stopped it; a command of `vmacmctl exec` ended in macOS too. |
-| Any other | `vmacmctl exec` passes on the exit code of the command in macOS; 124 means it ran out of time. |
+| Any other | `vmacmctl exec` and `vmacmctl run-job` pass on the exit code of the command in macOS; 124 means it ran out of time. |
 
 `-j` gives JSON where a command lists something. Its characters beyond ASCII come escaped (`\u00fc`), so the output reads the same in any code page.
 
@@ -195,6 +195,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--displays N` | displays, 1 to 4, each in a window |
 | `--resolution WxH` | the size each window opens at, such as `1920x1080` |
 | `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
+| `--display-rest on\|off` | the display runs at one picture a second while nobody looks at it: the VM has no window, or Coherence shows no window of macOS (on). Off for a VM whose jobs test Mac apps by their windows. |
 | `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own. |
 | `--ssh-port NUMBER` | SSH from Windows: `localhost:NUMBER` leads to macOS's SSH; 0 for none |
 | `--startup-view window\|coherence\|headless` | how it starts |
@@ -226,7 +227,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 ### exec, enter
 
 ```
-vmacmctl exec VM [--user NAME] [--timeout SECONDS] [-n] COMMAND [ARG...]
+vmacmctl exec VM [--user NAME] [--timeout SECONDS] [-n] [--live] [--keychain-cert CERT]... COMMAND [ARG...]
 vmacmctl enter VM [--user NAME]
 ```
 
@@ -236,9 +237,89 @@ What the command prints arrives whole and in order, whatever its size up to 1 GB
 
 What you pipe into `exec` goes to the command's input, once it ended. A script whose own input stays open, as on many CI systems and in background jobs, passes `-n`: the command gets no input, and `exec` doesn't wait for one. `--timeout` stops the command after that many seconds (3600). A stop, by `--timeout` or Ctrl+C, ends the command in macOS with every program it started.
 
+`--live` shows what the command prints while it runs, as a build's log should; the output then counts as text, and a command with binary output runs without it. `--keychain-cert`, `--keychain-cert-password` and `--provisioning-profile` give the command signing certificates and profiles for this run alone ([CI.md](CI.md#signing-certificates-for-one-build)).
+
 Options come before the command; a word that begins with `-` there is an option, and an unknown one is an error. A command that begins with `-` comes after `--`.
 
 `enter` opens an interactive shell in macOS through SSH, with Windows' own SSH client. It needs `--ssh-port` and **Remote Login** in macOS's System Settings > General > Sharing.
+
+### run-job
+
+```
+vmacmctl run-job TEMPLATE [OPTIONS] [--script FILE | COMMAND [ARG...]]
+```
+
+Runs a script or command in a new VM, a linked clone of a template or shut-down VM, shows what it prints while it runs, brings its artifacts to Windows and deletes the VM. Jobs of one template run side by side. The exit code is the job's ([CI.md](CI.md#jobs-in-one-time-vms)).
+
+| Option | |
+|---|---|
+| `--script FILE` | a script file of Windows to run in macOS, in place of a command |
+| `--user NAME` | the macOS user the job runs as (the one macOS signs in by itself, else root) |
+| `--env NAME=VALUE` | a variable for the job; repeatable |
+| `--pass-env NAME` | pass a variable of this terminal on to the job, such as a secret; repeatable |
+| `--cd FOLDER` | the folder of macOS the job runs in (its own, `~/vmac-job`) |
+| `--copy PATH[=MACPATH]` | a file or folder of Windows the job starts with, and where it goes (the job's folder); repeatable |
+| `--artifact MACPATH` | a file or folder of macOS to bring back, with `*` and `?`; repeatable |
+| `--out FOLDER` | where the artifacts go (`artifacts\JOB`) |
+| `--results FOLDER` | a folder of Windows the job writes while it runs: macOS has it at `$VMACM_RESULTS` |
+| `--timeout SECONDS` | seconds before the job is stopped (3600) |
+| `--boot-timeout SECONDS` | seconds macOS may take to start (600) |
+| `--cpus N`, `--memsize MB` | processors and memory of the job's VM (the template's) |
+| `--keep never\|failed\|always` | keep the job's VM, shut down, to look at it |
+| `--standby` | take a VM that stands by for the template, where one does |
+| `--label TEXT` | a note for the job's VM, such as the build's number |
+| `--keychain-cert`, `--keychain-cert-password`, `--provisioning-profile` | signing for this job alone, as for `exec` |
+| `-q`, `--quiet` | no lines about the job's steps |
+| `-j`, `--json` | the job's result as JSON, on the last lines |
+
+### standby, standby-list, standby-remove, simulator-warm
+
+```
+vmacmctl standby TEMPLATE [--count N] [--simulator DEVICE]... [--user NAME] [--cpus N] [--memsize MB]
+vmacmctl standby-list [-j]
+vmacmctl standby-remove [TEMPLATE]
+vmacmctl simulator-warm TEMPLATE --device DEVICE... [--user NAME] [--standby N] [--cpus N] [--memsize MB]
+```
+
+`standby` prepares VMs that stand by for jobs of a template: started, signed in, with the simulated devices of `--simulator` running, and paused. `run-job TEMPLATE --standby` takes one and runs within seconds. `standby-list` lists them, and `standby-remove` turns them off and deletes them: a template's, or all.
+
+`simulator-warm` starts simulated devices once inside the template itself, so that its clones start them in a fraction of the first start's minutes; `--standby N` then prepares that many standby VMs with the devices running ([CI.md](CI.md#simulators-that-are-ready)).
+
+### build
+
+```
+vmacmctl build [-f FILE] [--check] [--fresh] [--replace] [--template on|off] [--env NAME=VALUE]... [--pass-env NAME]... [-j]
+```
+
+Builds a template from a vmacfile (`vmacfile.yaml` in this folder, or `-f FILE`): macOS from an IPSW or a clone, an account, settings, Xcode, simulator runtimes, Homebrew packages, a CI runner, files and scripts ([CI.md](CI.md#templates-from-a-vmacfile) has the file's settings). A build that stopped goes on from its step when the command runs again.
+
+| Option | |
+|---|---|
+| `--check` | read the vmacfile and list the steps, and build nothing |
+| `--fresh` | discard a build of this name that stopped, and start over |
+| `--replace` | put the new template in the place of one of the same name, once it is built |
+| `--template on\|off` | seal the result as a template, or leave a VM (the vmacfile's `template`) |
+| `--env NAME=VALUE`, `--pass-env NAME` | variables for the steps; repeatable |
+| `-j`, `--json` | the result as JSON, on the last lines |
+
+### runner-install, gitlab-executor
+
+```
+vmacmctl runner-install VM github|gitlab [--version VERSION] [--user NAME]
+vmacmctl gitlab-executor config|prepare|run|cleanup [--template NAME] [--user NAME] [--cpus N] [--memsize MB] [--standby]
+```
+
+`runner-install` puts the runner program of GitHub Actions (into `~/actions-runner` of `--user`, or of the person signed in) or of GitLab (into `/usr/local/bin`) into a running VM. macOS downloads it from its maker and checks it against the maker's SHA-256 sum; `--version` names another version than the newest.
+
+`gitlab-executor` is what GitLab Runner calls for each part of a job, once its `config.toml` has the lines `vmacmsrvctl runner gitlab-config` prints ([CI.md](CI.md#gitlab-runner)).
+
+### launch-app
+
+```
+vmacmctl launch-app VM APP
+```
+
+Opens one Mac app on the Windows desktop, by its name or bundle ID, and nothing else of the VM. A VM that is off starts with its window off the screen; a VM that runs with no window, in vMac-M's service too, shows the app's windows through the vMac-M app. Once the app's last window is closed, nothing of the VM shows ([CI.md](CI.md#one-mac-app-on-the-desktop)).
 
 ### snapshot, snapshot-list, snapshot-switch, snapshot-delete
 
@@ -312,7 +393,7 @@ Devices of one name, as two iPhones, take more than the name:
 
 ```
 vmacmctl open VM [--app APP] FILE...
-vmacmctl open-with VM [--apps] [--refresh] [--add APP [--types "EXT..."]] [--remove APP] [--remove-all] [-j]
+vmacmctl open-with VM [--apps] [--refresh] [--add APP [--types "EXT..."] [--no-shortcut]] [--remove APP] [--remove-all] [-j]
 ```
 
 `open` opens files of Windows in macOS: in the Mac app `--app` names, by its name or bundle ID, or each in the app macOS has for it. A VM that is off starts first, and the files open once someone is signed in. A file in a shared folder opens where it lies. Of any other file, vMac-M keeps a copy for macOS and carries what the app saves back to the file of Windows. Where both changed, it writes over neither: macOS's version goes beside the file, with "(from macOS)" in its name.
@@ -325,10 +406,11 @@ vmacmctl open-with VM [--apps] [--refresh] [--add APP [--types "EXT..."]] [--rem
 | `--refresh` | read the apps from macOS anew; the VM must run |
 | `--add APP` | have Windows offer a Mac app, by its name or bundle ID; repeatable |
 | `--types "EXT..."` | with one `--add`: the file name extensions to offer it for, such as `"txt md"`; none: those the app names |
+| `--no-shortcut` | with `--add`: no shortcut of the app in the Start menu |
 | `--remove APP` | offer a Mac app no longer; repeatable |
 | `--remove-all` | offer none of the VM's apps any longer |
 
-Windows shows each app under its name with the VM's after it, such as **TextEdit (macOS)**, and with the app's own icon. An app with no extensions shows for every file under **Choose another app**.
+Windows shows each app under its name with the VM's after it, such as **TextEdit (macOS)**, and with the app's own icon. An app with no extensions shows for every file under **Choose another app**. Each added app also gets a shortcut in the Start menu's folder **vMac-M**, which opens the app as `vmacmctl launch-app` does.
 
 ### copy
 
@@ -351,7 +433,7 @@ Copies to macOS belong to the person signed in at the Mac, or to `--user NAME`. 
 vmacmctl screenshot VM [--out FILE]
 ```
 
-Saves a picture of a running VM's screen as `.png`, `.jpg` or `.bmp`, also in Coherence and for a VM that runs with no window. Without `--out` it goes to `Pictures\vMac-M`, and the command prints the file's path.
+Saves a picture of a running VM's screen as `.png`, `.jpg` or `.bmp`, also in Coherence and for a VM that runs with no window. Without `--out` it goes to `Pictures\vMac-M`, and the command prints the file's path. A display that rests, in a VM with no window, has twice its pixels each way, and so has its picture ([CI.md](CI.md#one-mac-app-on-the-desktop)).
 
 ### keymap
 
@@ -377,7 +459,7 @@ These commands build, test, run and open Xcode projects, Xcode workspaces and Sw
 
 Before a build, they check that the Xcode in macOS is ready: its license accepted and its first launch done. Where not, they say what to run, such as `vmacmctl exec VM xcodebuild -license accept`; `xcode-info` shows both for each Xcode.
 
-Each of them works with the VM of `--vm`, else of the environment variable `VMACM_VM`, else the default VM of Visual Studio's **Tools > Options > vMac-M**, else the only VM, the only running one, or the one named `macos`. A VM that is off starts without a window, or with one where `--window` asks for it.
+Each of them works with the VM of `--vm`, else of the environment variable `VMACM_VM`, else the default VM of Visual Studio's **Tools > Options > vMac-M**, else the only VM, the only running one, or the one named `macos`. A VM that is off starts without a window, or with one where `--window` asks for it. Xcode's tools run as the user at the Mac's screen: where macOS signs a user in by itself, a command that comes right after the VM's start waits for that user's desktop.
 
 Before it works on a project, a command brings a copy of the project's folder on the Mac's disk up to date, and Xcode works on that copy: only changed files go across, and what a build writes into the project's folder comes back to Windows. Version control folders, `bin`, `obj`, `.vs`, `DerivedData`, `.build` and `.swiftpm` stay out.
 
@@ -404,7 +486,11 @@ vmacmctl xcode-clean PROJECT [OPTIONS]
 | `-v`, `--verbose` | every line the tools print |
 | `--log FILE` | the tools' whole output into FILE |
 | `--only TEST` | `xcode-test`: only this test, as `Target/Suite/test`, or a package's filter; repeatable |
-| `--results FILE` | `xcode-test`: each test's result as JSON |
+| `--results FILE` | `xcode-test`: each test's result as JSON, written anew as tests end and whole at the end |
+| `--junit FILE` | `xcode-test`: a JUnit XML report, written anew as tests end and whole at the end |
+| `--result-bundle FOLDER` | `xcode-test`: Xcode's result bundle (`.xcresult`) in this folder of Windows, while the tests run. A Swift package tested on the Mac runs through `swift test`, which writes none: `--junit` gives its report. |
+| `--test-diagnostics` | `xcode-test`: Xcode collects the diagnostics of a simulated or real device after a test that failed, into the result bundle. Without it vMac-M leaves that out: it takes ten minutes and more on an emulated processor. |
+| `--keychain-cert`, `--keychain-cert-password`, `--provisioning-profile` | `xcode-build`, `xcode-test`, `xcode-archive`: signing for this build alone ([CI.md](CI.md#signing-certificates-for-one-build)) |
 | `--list` | `xcode-test`: list the tests instead of running them |
 
 Errors and warnings name the files of Windows they are about. The exit code is 0 where the build or every test succeeded.
@@ -582,6 +668,53 @@ vMac-M's Windows service starts the VMs set to `start-host` as Windows starts, b
 
 The service runs the VMs as the system account, in Windows' session 0. The graphics driver must offer Vulkan there; where a VM does not start from the service, the log says why (`data\logs\vmac-m.log`).
 
+### runner
+
+```
+vmacmsrvctl runner add NAME --repo OWNER/REPO --template TEMPLATE --token-env NAME [OPTIONS]
+vmacmsrvctl runner set NAME [OPTIONS]
+vmacmsrvctl runner remove NAME
+vmacmsrvctl runner list [-j]
+vmacmsrvctl runner status [-j]
+vmacmsrvctl runner check NAME
+vmacmsrvctl runner run
+vmacmsrvctl runner gitlab-config --template TEMPLATE [--user NAME] [--cpus N] [--memsize MB] [--standby 1]
+```
+
+A runner watches a repository of GitHub Actions and gives each job that waits for its labels a VM of its own, a clone of the template that goes with the job ([CI.md](CI.md#runners-for-github-actions)). The runners work in vMac-M's service, or in a terminal with `runner run`. `gitlab-config` prints the settings with which GitLab Runner does the same ([CI.md](CI.md#gitlab-runner)).
+
+| Option | |
+|---|---|
+| `--repo OWNER/REPO` | a repository whose jobs it takes; repeatable with `--org` |
+| `--org NAME` | register the runners with an organization, for the repositories named |
+| `--template NAME` | the template each job's VM is a clone of |
+| `--vm VM`, `--mode persistent` | one VM that holds a runner you registered, and rests between jobs |
+| `--labels LABELS` | the runner's labels, comma-separated (`self-hosted,macOS,ARM64,vmac-m`) |
+| `--max N` | how many job VMs run at once (1) |
+| `--user NAME` | the macOS user the runner runs as (the one the template signs in) |
+| `--cpus N`, `--memsize MB` | processors and memory of each job's VM (the template's) |
+| `--standby N` | how many VMs stand by for the next jobs (0) |
+| `--idle pause\|stop`, `--idle-seconds SECONDS` | what a persistent VM does when no job is left, and after how long (pause, 300); for a job VM, how long its runner waits for a job |
+| `--poll SECONDS` | seconds between looks at the queue (20) |
+| `--runner-folder FOLDER` | where GitHub's runner lies in macOS, from the user's home (`actions-runner`) |
+| `--runner-group ID` | with `--org`: the ID of the runner group the runners join (1, the default group) |
+| `--api-url URL` | GitHub Enterprise Server's API: `https://HOST/api/v3` |
+| `--token-env NAME`, `--token-stdin` | the access token: from a variable, or from the input |
+| `--enabled on\|off` | `set`: whether the runner works |
+
+### api
+
+```
+vmacmsrvctl api status [-j]
+vmacmsrvctl api enable [--port N] [--address IP] [--max-jobs N]
+vmacmsrvctl api disable
+vmacmsrvctl api token [--new]
+vmacmsrvctl api run
+vmacmsrvctl api request METHOD PATH [--body JSON | --body-file FILE]
+```
+
+The control plane: an HTTP API on the pipe `\\.\pipe\vMac-M.api` and on a port of this PC (7310), through which other programs make VMs, run jobs and read logs ([CI.md](CI.md#the-control-plane) lists the requests). `enable` turns it on and makes its token; vMac-M's service hosts it, or `api run` in a terminal. `token` prints the token for the port, and `--new` makes another. `request` sends one request through the pipe and prints the answer: `vmacmsrvctl api request GET /v1/vms`.
+
 ### cleanup
 
 ```
@@ -595,6 +728,7 @@ Disk cleanup: what vMac-M leaves on Windows, and caches, logs and build data in 
 | `layers` | Windows: disk layers no snapshot or clone needs, merged into the VM's disk; its size shows as `?` | yes |
 | `bases` | Windows: disks that deleted linked clones and snapshots read through | yes |
 | `rollback` | Windows: what VMs in rollback mode wrote where they were cut off | yes |
+| `jobs` | Windows: VMs of jobs that were cut off, standby VMs that stopped, and logs of the control plane's jobs from over 30 days ago | yes |
 | `logs` | Windows: earlier logs of QEMU and of each VM | yes |
 | `partial` | Windows: unfinished downloads | no |
 | `installers` | Windows: downloaded macOS installers | no |
@@ -684,7 +818,7 @@ vMac-M's commands in the Linux distributions of WSL ([WSL](#wsl)).
 
 ## PowerShell module
 
-The module `vMacM` has 84 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects instead of text, so VMs go through the pipeline:
+The module `vMacM` has 104 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects instead of text, so VMs go through the pipeline:
 
 ```powershell
 Get-VMac | Where-Object State -eq running | Stop-VMac
@@ -707,7 +841,7 @@ Import-Module "$(Split-Path (Get-Command vmacmctl).Source)\PowerShell\vMacM"
 | Change settings | `Set-VMac` |
 | A picture of a VM's screen | `Save-VMacScreenshot` |
 | Copy files between Windows and macOS, open files of Windows in Mac apps | `Copy-VMacItem`, `Open-VMacFile` |
-| Mac apps under **Open with** | `Get-VMacApp`, `Get-VMacOpenWith`, `Add-VMacOpenWith`, `Remove-VMacOpenWith` |
+| Mac apps under **Open with**, and one Mac app alone on the desktop | `Get-VMacApp`, `Get-VMacOpenWith`, `Add-VMacOpenWith`, `Remove-VMacOpenWith`, `Start-VMacApp` |
 | The shortcuts of Coherence | `Get-VMacKeymapRule`, `Add-VMacKeymapRule`, `Remove-VMacKeymapRule`, `Reset-VMacKeymap` |
 | Shared folders, smart cards, drives | `Add-VMacSharedFolder`, `Set-VMacSharedFolder`, `Remove-VMacSharedFolder`, `Add-VMacSmartCard`, `Remove-VMacSmartCard`, `Add-VMacDrive`, `Remove-VMacDrive` |
 | Run a command in macOS, open a shell, renew vMac-M's tools | `Invoke-VMacCommand`, `Enter-VMac`, `Install-VMacTools` |
@@ -723,6 +857,11 @@ Import-Module "$(Split-Path (Get-Command vmacmctl).Source)\PowerShell\vMacM"
 | Simulated devices | `Get-VMacSimulator`, `Start-VMacSimulator`, `Stop-VMacSimulator`, `Reset-VMacSimulator`, `Set-VMacSimulator`, `Save-VMacSimulatorScreenshot`, `Save-VMacSimulatorVideo` |
 | Apps in a simulated device | `Install-VMacSimulatorApp`, `Uninstall-VMacSimulatorApp`, `Start-VMacSimulatorApp`, `Stop-VMacSimulatorApp`, `Open-VMacSimulatorUrl`, `Send-VMacSimulatorNotification` |
 | The log of the Mac or a device | `Get-VMacLog` |
+| A job in a one-time VM | `Invoke-VMacJob` |
+| VMs that stand by for jobs, and simulated devices started once in a template | `Get-VMacStandby`, `New-VMacStandby`, `Remove-VMacStandby`, `Initialize-VMacSimulator` |
+| A template from a vmacfile, a CI runner's program in a VM | `New-VMacTemplate`, `Install-VMacRunner` |
+| Runners for GitHub Actions, the settings for GitLab Runner | `Get-VMacRunner`, `Add-VMacRunner`, `Set-VMacRunner`, `Remove-VMacRunner`, `Test-VMacRunner`, `New-VMacGitLabRunnerConfig` |
+| The control plane | `Get-VMacApi`, `Enable-VMacApi`, `Disable-VMacApi`, `Get-VMacApiToken`, `New-VMacApiToken`, `Invoke-VMacApi` |
 
 A cmdlet takes a VM by the name of its folder or the name Windows shows of it, as a value or from the pipeline. `Get-VMac` lists every VM, running or not. What belongs to a VM (snapshots, shared folders, drives, USB devices, Mac apps) carries the VM's name, so it goes into the cmdlets for it with nothing more to type. **Tab** completes VM names, snapshots, shared folders, smart card readers, drives, USB devices, graphics adapters, Mac apps, keymap rules, WSL distributions, destinations, simulated devices and tests.
 

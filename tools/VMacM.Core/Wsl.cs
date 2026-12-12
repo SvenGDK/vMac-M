@@ -49,6 +49,14 @@ namespace VMacM
         public static bool On => Current != null;
 
         /// <summary>
+        /// For the message about an environment variable that is not set: in a shell of WSL, the
+        /// variable may be set there and still not reach this program, which WSL gives only the
+        /// variables that WSLENV names. Empty on Windows.
+        /// </summary>
+        public static string VariableHint(string name) =>
+            On ? $" In a shell of WSL, a variable reaches vMac-M once WSLENV names it: export WSLENV={name}/w:$WSLENV" : "";
+
+        /// <summary>
         /// Whether this program's input is a pipe or a file. A terminal of Linux is none, also where
         /// WSL hands it over as a pipe: "vmacmctl exec VM COMMAND | grep x" has pipes for all three,
         /// and waits for no input.
@@ -393,7 +401,27 @@ namespace VMacM
         {
             foreach (Option o in cmd.Options)
             {
-                if (!IsPath(o.Kind) || !a.Values.TryGetValue(o.Name, out List<string> values))
+                if (!a.Values.TryGetValue(o.Name, out List<string> values))
+                    continue;
+                if (o.Name == "keychain-cert" || o.Name == "provisioning-profile")
+                {
+                    // A file, or the name of a variable: a name begins with no slash, and stays.
+                    for (int i = 0; i < values.Count; i++)
+                        values[i] = ToWindows(values[i]);
+                    continue;
+                }
+                if (cmd.Name == "run-job" && o.Name == "copy")
+                {
+                    // PATH, or PATH=MACPATH: what follows the last = is a path of macOS, unless the whole names a file.
+                    for (int i = 0; i < values.Count; i++)
+                    {
+                        string whole = ToWindows(values[i]);
+                        int eq = values[i].LastIndexOf('=');
+                        values[i] = eq <= 0 || File.Exists(whole) || Directory.Exists(whole) ? whole : ToWindows(values[i].Substring(0, eq)) + values[i].Substring(eq);
+                    }
+                    continue;
+                }
+                if (!IsPath(o.Kind))
                     continue;
                 // xcode-lsp names each project as PROJECT, or PROJECT|SCHEME|DESTINATION.
                 bool withScheme = cmd.Name == "xcode-lsp" && o.Name == "project";

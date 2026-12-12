@@ -16,6 +16,7 @@ vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qem
 - [USB devices, drives and smart cards](#usb-devices-drives-and-smart-cards)
 - [System tools](#system-tools)
 - [Developers: the command line, Docker and servers](#developers-the-command-line-docker-and-servers)
+- [Build agents and CI](#build-agents-and-ci)
 - [What works and what doesn't](#what-works-and-what-doesnt)
 - [Xcode and your iPhone](#xcode-and-your-iphone)
 - [Android phones](#android-phones)
@@ -43,7 +44,8 @@ vMac-M is a virtual machine (VM), a Mac made of software. [QEMU](https://www.qem
 - Open files of Windows in Mac apps from Explorer's **Open with** menu, files of macOS in programs of Windows, and drag files between the two
 - Use Homebrew and other command line tools for the Mac, and Docker through Docker Desktop on Windows
 - Use USB devices of your PC in macOS: drives, cameras, game controllers, disc drives, boards such as the Raspberry Pi Pico
-- Run macOS without a window as part of an automated build
+- Run builds and tests for GitHub Actions, GitLab and other CI systems, each job in a VM of its own that goes when the job is done
+- Open a single Mac app, such as Xcode or the Simulator, from the Start menu, while the VM itself runs with no window
 - Try out macOS and its programs
 
 An emulated processor is much slower than a real one. Expect to wait a few seconds for a program to open. Games and video editing are too much for it.
@@ -223,11 +225,33 @@ vmacmctl stop macos
 
 The PowerShell module `vMacM` does the same with objects, and the tools work from WSL too ([PowerShell and WSL](#powershell-and-wsl)).
 
-**Without a window.** `vmacmctl start VM --view headless` runs a VM with no window, as a build agent needs it. vMac-M's Windows service starts VMs as Windows starts, before anyone signs in: install it with `vmacmsrvctl service install` in a terminal you opened as administrator, and set a VM to `vmacmctl set VM --autostart start-host`.
+**Without a window.** `vmacmctl start VM --view headless` runs a VM with no window. vMac-M's Windows service starts VMs as Windows starts, before anyone signs in: install it with `vmacmsrvctl service install` in a terminal you opened as administrator, and set a VM to `vmacmctl set VM --autostart start-host`. While nobody looks at such a VM's screen, its display refreshes once a second, and the processors and the graphics card are free for the work in macOS.
 
 **Docker.** With Docker shared, `docker` in macOS runs its containers in Docker Desktop on Windows, which runs them in Windows' Hyper-V. Install the `docker` command in macOS, with Homebrew for one: `brew install docker`.
 
 **VMs in macOS.** macOS runs on an emulated processor without the virtualization of a real Apple chip. Docker Desktop for Mac, UTM's virtualization and other VMs inside macOS can't start for that reason; Docker through Windows takes the place of Docker Desktop. The iOS and watchOS Simulators run, slowly: they need no virtualization.
+
+## Build agents and CI
+
+vMac-M runs builds and tests of macOS for a CI system on a Windows PC. [docs/CI.md](docs/CI.md) is the guide.
+
+```powershell
+vmacmctl build -f vmacfile.yaml
+vmacmctl run-job xcode-27 --script build.sh --copy . --artifact "build/*.ipa" --out artifacts --keychain-cert auto
+vmacmsrvctl runner add ios --repo my-org/my-app --template xcode-27 --max 2 --token-env GH_TOKEN
+vmacmctl launch-app macos Xcode
+```
+
+- **A template from a file.** `vmacmctl build` makes a template from a `vmacfile.yaml`: macOS from Apple's installer with no Setup Assistant to click through, an account, Xcode from its `.xip` archive, simulator runtimes, Homebrew packages, a CI runner, and scripts of your own. A build that stopped goes on where it was.
+- **Each job in its own VM.** `vmacmctl run-job` makes a linked clone of the template in under a second, runs a script in it, brings the artifacts to Windows and deletes the clone. Jobs run side by side and leave nothing behind.
+- **Runners.** `vmacmsrvctl runner add` watches a repository of GitHub Actions and gives each waiting job a VM of its own with GitHub's runner in it; VMs start when jobs arrive and go when the queue is empty. GitLab Runner does the same through `vmacmctl gitlab-executor`.
+- **Signing.** `--keychain-cert` puts a `.p12` certificate and provisioning profiles from the CI system's secrets into a keychain that lasts for one build.
+- **Test reports while the tests run.** `vmacmctl xcode-test --junit FILE --result-bundle FOLDER` writes JUnit XML and Xcode's result bundle to Windows during the run.
+- **Simulators that are ready.** `vmacmctl simulator-warm` starts a simulated device once in the template, and standby VMs wait, paused, with the device running: a UI test begins within seconds.
+- **A control plane.** `vmacmsrvctl api enable` turns on an HTTP API, on a named pipe and on a port with a token, through which other programs make VMs, run jobs and follow their logs.
+- **One app, no desktop.** `vmacmctl launch-app VM APP`, and a shortcut in the Start menu for each Mac app you add to **Open with**, open a single Mac app on the Windows desktop while the VM runs with no window. When the app's last window closes, nothing of the VM shows.
+
+A job's first minutes go to macOS's start and sign-in, on an emulated processor: about a minute from a clone to a signed-in user on a PC that does nothing else, and two to five minutes while other VMs work. Standby VMs take that out of the job. A VM's running state cannot be saved to a file and loaded later, because its graphics card keeps state in the PC's graphics adapter; standby VMs stay in memory for that reason.
 
 ## What works and what doesn't
 
@@ -256,6 +280,9 @@ The PowerShell module `vMacM` does the same with objects, and the tools work fro
 | Xcode 27, Swift, Homebrew | Yes | |
 | iOS and watchOS Simulator | Yes, slowly | The first start of a simulated iPhone takes about 8 minutes, later ones 3. A real iPhone is the better choice. |
 | Docker | Through Docker Desktop on Windows | From every program of macOS |
+| Build agent for CI | Yes | Each job in a VM of its own, runners for GitHub Actions and GitLab, signing for one build, an HTTP API ([Build agents and CI](#build-agents-and-ci)). The runners were tested against stand-ins of GitHub's and GitLab's services on this PC, not with the services themselves. |
+| Template from a vmacfile | Yes | Built from Apple's installer and as a clone of a template: an account, settings, Homebrew, both runner programs, files and scripts. The steps that unpack Xcode's `.xip` archive and add simulator runtimes were not run in tests: Apple gives those files to a signed-in developer account. |
+| A running VM saved to a file | No | A VM's graphics card keeps its state in the PC's graphics adapter. Standby VMs, started ahead and paused in memory, take the place of saved ones. |
 | VMs in macOS | No | See [above](#developers-the-command-line-docker-and-servers). |
 | Videos | Yes | Your graphics card decodes and encodes H.264 and HEVC. Recordings of the Simulator, exports and conversions that use macOS's encoders run many times as fast as on the emulated processor ([How fast it is](#how-fast-it-is)). |
 | Apple Account: App Store, iCloud, iMessage, FaceTime | No | Apple gives a virtual Mac the identity for this only on a real Mac. |
@@ -344,7 +371,7 @@ The developer tools also put vMac-M's plugin into Rider, IntelliJ IDEA, Android 
 
 ## PowerShell and WSL
 
-**PowerShell.** The module `vMacM` has 84 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7:
+**PowerShell.** The module `vMacM` has 104 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7:
 
 ```powershell
 Get-VMac | Where-Object State -eq running | Stop-VMac
@@ -415,6 +442,7 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 | `0016-flags` | QEMU worked out the four condition flags of the processor after every comparison, and tested them again for the branch that follows. It now keeps what was compared, and works the flags out only where something reads them: a comparison and its branch are one comparison and one branch of your PC. *Before* is with patches 0001 to 0015. | Unpack 24 archives at once | 14 s | 12 s |
 | `0017-halted-processors` | A processor of macOS with nothing to do sleeps, and Windows took up to half a millisecond to wake it. It now watches for new work for a moment before it sleeps, and wakes by itself for a timer that is due within 2 ms. It does so only where it has a processor core of its own. *Before* is with patches 0001 to 0016. | How late a sleep of a tenth of a millisecond ends | 0.48 ms | 0.03 ms |
 | `0018-corrections` | Fixes. In a shared folder, a program no longer loses the folder it works in a second after something in it changed ("No such file or directory"); links that Windows made read and delete as links; names with accents delete and rename in either spelling; and a link made in macOS can no longer lead Windows out of the shared folder. The smart card reader also speaks the T=1 protocol, which most security keys use, and has macOS wait while a card takes long over a command. Programs with memory pages of 4 KB reach the right memory. VMs that a service starts and VMs on the desktop no longer take the same processor cores. | | | |
+| `0019-viewer-size` | A program that shows a VM's screen through QEMU's own display server can ask for another size and scale, and macOS's display takes them: the viewer of `vmacmctl launch-app` gives a VM with no window the size and the scale of the PC's screen. That server carries a screen of up to 8192 by 4320 pixels, where it cut one off at 5120 by 2160. | | | |
 
 The compiler also optimizes QEMU as a whole, and with a profile recorded while macOS ran (`qemu.profdata`).
 
@@ -439,6 +467,7 @@ The changes are in `patches\reims`.
 | `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. With Xcode's Shader Validation turned on, shaders read zeros from every buffer, and nothing said why. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. Shader Validation needs shaders that Apple's compiler prepares, and the PC's graphics card compiles them here: an app that runs with it gets an error that says to turn it off. |
 | `0013-display-corrections` | A picture that macOS showed just as its display woke could stay black, or stay the one from before, until macOS drew again. While the display slept, the window drew a black picture at every refresh. A 75 Hz screen ran macOS's display at 37.5 pictures a second, and a window moved to a screen of another rate kept the rate of the first. | The picture shows at once, a sleeping display draws nothing, a 75 Hz screen runs at 75, and the display follows the screen its window is on. |
 | `0014-video-encoding` | macOS encoded H.264 and HEVC on its emulated processor: Reims offered it no encoder on Windows. | The graphics adapter encodes them through Direct3D 12 Video Encode: H.264 in the Constrained Baseline, Main and High profiles, and HEVC in Main and Main 10. Reims tries each with two small pictures as the VM starts and offers macOS what the driver codes; VA-API stands in for a profile Direct3D 12 leaves out. 1920x1080 H.264 runs at 165 pictures a second in place of 10. |
+| `0015-display-rest` | A VM with no window refreshed its display 60 times a second, and so did one whose windows Coherence had all hidden: macOS drew a picture for each refresh, for nobody. | The display runs at one refresh a second while nobody looks at it, and at its own rate again within moments of a window or a viewer. A VM can start with its window off the screen, and a program can give its display another size and scale while it runs. |
 
 ### Ambrosia, the firmware that starts macOS
 
@@ -519,6 +548,7 @@ By hand: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl service unin
 | `dist` | The finished programs: `programs.zip` (QEMU, Reims, Ambrosia) and `tools.zip` (vMac-M's programs for Windows, its extensions of Visual Studio and Visual Studio Code, its plugin for JetBrains IDEs, its PowerShell module and its tools for macOS) |
 | [`docs\GUIDE.md`](docs/GUIDE.md) | Each feature in detail |
 | [`docs\CLI.md`](docs/CLI.md) | The commands of `vmacmctl` and `vmacmsrvctl` |
+| [`docs\CI.md`](docs/CI.md) | Build agents and CI: jobs in one-time VMs, runners, signing, templates from a vmacfile, the control plane |
 | [`docs\VISUAL-STUDIO.md`](docs/VISUAL-STUDIO.md) | Swift and Objective-C projects in Visual Studio |
 | [`docs\VISUAL-STUDIO-CODE.md`](docs/VISUAL-STUDIO-CODE.md) | The same in Visual Studio Code |
 | [`docs\JETBRAINS.md`](docs/JETBRAINS.md) | The same in Rider, IntelliJ IDEA, Android Studio and the other JetBrains IDEs |

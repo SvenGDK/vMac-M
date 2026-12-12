@@ -24,7 +24,12 @@ namespace VMacM.Vmacmctl
                     Open, ValueKind.Vm)
                 .Opt("app", ValueKind.Text, "the Mac app: its name, such as TextEdit, or its bundle ID", valueName: "APP");
 
-            p.Add("open-with", "VM [--apps] [--refresh] [--add APP [--types \"EXT...\"]] [--remove APP] [--remove-all] [-j]",
+            p.Add("launch-app", "VM APP",
+                "Opens one Mac app on the Windows desktop, and nothing else of the VM: a VM that is off starts with no window, and one that runs " +
+                "with none, also in vMac-M's service, shows the app's windows alone. Once the app's last window is closed, the VM runs on with no window.",
+                LaunchApp, ValueKind.Vm, ValueKind.Text);
+
+            p.Add("open-with", "VM [--apps] [--refresh] [--add APP [--types \"EXT...\"] [--no-shortcut]] [--remove APP] [--remove-all] [-j]",
                     "Lists the Mac apps Windows offers under \"Open with\", or changes them. --apps lists the apps macOS has, with the kinds of " +
                     "files each opens.",
                     OpenWithCommand, ValueKind.Vm)
@@ -33,6 +38,7 @@ namespace VMacM.Vmacmctl
                 .Opt("add", ValueKind.Text, "have Windows offer a Mac app: its name or bundle ID", valueName: "APP", repeatable: true)
                 .Opt("types", ValueKind.Text, "with --add: the file name extensions to offer it for, such as \"txt md\"; none: those the app names",
                     valueName: "EXT...")
+                .Opt("no-shortcut", help: "with --add: no shortcut of the app in the Start menu")
                 .Opt("remove", ValueKind.Text, "offer a Mac app no longer", valueName: "APP", repeatable: true)
                 .Opt("remove-all", help: "offer none of the VM's apps any longer")
                 .Opt("json", help: "JSON", shortName: "j");
@@ -67,6 +73,33 @@ namespace VMacM.Vmacmctl
                 throw new VMacException("The vMac-M app does not run, and cannot start here: it opens the files and keeps them in step with macOS.");
             string what = files.Count == 0 ? "the app" : files.Count == 1 ? Path.GetFileName(files[0]) : files.Count + " files";
             Console.WriteLine(vm.IsRunning ? $"{vm.DisplayName} opens {what}." : $"{vm.DisplayName} starts, and opens {what} once someone is signed in.");
+            return 0;
+        }
+
+        // ------------------------------------------------------------------ launch-app
+
+        static int LaunchApp(Args a)
+        {
+            if (a.Positional.Count > 2)
+                throw new UsageException($"\"{a.Positional[2]}\" is a word too many. An app's name with spaces goes in quotes: \"Activity Monitor\".");
+            Vm vm = Vm.Get(a.Arg(0, "VM"));
+            string text = a.Arg(1, "the app's name or bundle ID");
+            // The app as vMac-M knows it; a name it has not read yet goes to macOS as it is, which knows its own apps.
+            string app;
+            try
+            {
+                app = AppOf(vm, text).Bundle;
+            }
+            catch (VMacException) when (OpenWith.KnownApps(vm).Count == 0)
+            {
+                app = text.Trim();
+            }
+            var request = new Dictionary<string, object> { ["command"] = "launch", ["vm"] = vm.Name, ["bundle"] = app, ["appOnly"] = true };
+            if (AppLink.Send(request, true) == null)
+                throw new VMacException("The vMac-M app does not run, and cannot start here: it shows the app's windows on the desktop. Run this at your desktop.");
+            Console.WriteLine(vm.IsRunning
+                ? $"{vm.DisplayName} opens {text}; its windows show on the Windows desktop."
+                : $"{vm.DisplayName} starts with its window off the screen and opens {text} once macOS has started and someone is signed in.");
             return 0;
         }
 
@@ -136,9 +169,10 @@ namespace VMacM.Vmacmctl
                     ? OpenWith.Clean(a.Get("types").Split(new[] { ' ', ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
                     : app.Extensions;
                 string icon = Path.Combine(Paths.Cache, "icons", vm.Name, app.Bundle + ".ico");
-                OpenWithEntry e = OpenWith.Add(vm, app.Bundle, app.Name, types, File.Exists(icon) ? icon : null);
+                OpenWithEntry e = OpenWith.Add(vm, app.Bundle, app.Name, types, File.Exists(icon) ? icon : null, !a.Has("no-shortcut"));
                 Console.WriteLine($"Windows offers {OpenWith.DisplayName(vm, e.Name)} under \"Open with\" for " +
-                                  (e.Extensions.Count == 0 ? "every file, under \"Choose another app\"." : string.Join(", ", e.Extensions.Select(x => "." + x)) + "."));
+                                  (e.Extensions.Count == 0 ? "every file, under \"Choose another app\"" : string.Join(", ", e.Extensions.Select(x => "." + x))) +
+                                  (e.Shortcut ? ", and in the Start menu." : "."));
                 changed = true;
             }
             if (changed)
@@ -155,7 +189,7 @@ namespace VMacM.Vmacmctl
                 Console.WriteLine(Json.Pretty(Json.Write(offered.Select(e => new Dictionary<string, object>
                 {
                     ["bundle"] = e.Bundle, ["name"] = e.Name, ["shownAs"] = OpenWith.DisplayName(vm, e.Name), ["extensions"] = e.Extensions,
-                    ["program"] = Path.Combine(OpenWith.Folder(vm), e.Exe),
+                    ["program"] = Path.Combine(OpenWith.Folder(vm), e.Exe), ["shortcut"] = e.Shortcut ? OpenWith.ShortcutFile(vm, e) : null,
                 }).ToList())));
                 return 0;
             }

@@ -204,7 +204,49 @@ namespace VMacM
                 sb.Append("[[vm]]\nname = ").Append(TomlDocument.Quote(Path.GetFileName(dir)))
                   .Append("\ndir = ").Append(TomlDocument.Quote(dir)).Append("\n\n");
             }
-            File.WriteAllText(Path.Combine(Paths.Config, "vms.toml"), sb.ToString(), new UTF8Encoding(false));
+            // Several programs write it at once where jobs start side by side: one at a time, and
+            // whole, so that a reims-ctl that starts a VM meanwhile never reads half a list.
+            string file = Path.Combine(Paths.Config, "vms.toml");
+            using (System.Threading.Mutex one = QgaClient.Turn("vMac-M.vmlist"))
+            {
+                bool owned;
+                try
+                {
+                    owned = one.WaitOne(TimeSpan.FromSeconds(20));
+                }
+                catch (System.Threading.AbandonedMutexException)
+                {
+                    owned = true;
+                }
+                try
+                {
+                    string text = sb.ToString();
+                    if (File.Exists(file) && File.ReadAllText(file) == text)
+                        return;
+                    string temp = file + "." + System.Diagnostics.Process.GetCurrentProcess().Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".tmp";
+                    File.WriteAllText(temp, text, new UTF8Encoding(false));
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try
+                        {
+                            if (File.Exists(file))
+                                File.Replace(temp, file, null);
+                            else
+                                File.Move(temp, file);
+                            break;
+                        }
+                        catch (IOException) when (attempt < 20)
+                        {
+                            System.Threading.Thread.Sleep(50); // a reims-ctl reads it just now
+                        }
+                    }
+                }
+                finally
+                {
+                    if (owned)
+                        one.ReleaseMutex();
+                }
+            }
         }
 
         /// <summary>

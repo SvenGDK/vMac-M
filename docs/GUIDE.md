@@ -1,6 +1,6 @@
 # vMac-M guide
 
-Each feature of vMac-M in detail. [README.md](../README.md) has the overview and the installation, and [CLI.md](CLI.md) the commands of `vmacmctl` and `vmacmsrvctl`, the PowerShell module and the commands in WSL. The editors have guides of their own: [Visual Studio](VISUAL-STUDIO.md), [Visual Studio Code](VISUAL-STUDIO-CODE.md) and the [JetBrains IDEs](JETBRAINS.md).
+Each feature of vMac-M in detail. [README.md](../README.md) has the overview and the installation, [CLI.md](CLI.md) the commands of `vmacmctl` and `vmacmsrvctl`, the PowerShell module and the commands in WSL, and [CI.md](CI.md) vMac-M as a build runner: jobs in one-time VMs, runners for GitHub Actions and GitLab, templates from a file, and the control plane. The editors have guides of their own: [Visual Studio](VISUAL-STUDIO.md), [Visual Studio Code](VISUAL-STUDIO-CODE.md) and the [JetBrains IDEs](JETBRAINS.md).
 
 - [The Control Center](#the-control-center)
 - [Views: window, Coherence, no window](#views-window-coherence-no-window)
@@ -179,7 +179,9 @@ The file opens in the Mac app. A VM that is off starts in Coherence first, and t
 - For any other file, vMac-M keeps a copy that macOS can reach, and carries what the Mac app saves back to the file of Windows within about two seconds. Where the file changed in Windows meanwhile too, it writes over neither: macOS's version goes beside the file, with "(from macOS)" in its name, and vMac-M says so. A folder opens only from a shared folder.
 - **Open a file in macOS** in the VM's menu, and `vmacmctl open VM FILE`, open a file in the app macOS has for it; `vmacmctl open VM --app Preview FILE` in the one you name.
 
-<p align="center"><img src="images/settings-open-with.png" width="520" alt="The lower part of the Coherence tab: macOS's files in programs of Windows, and the list of Mac apps in Windows' Open with, with Add, Change files and Remove"></p>
+<p align="center"><img src="images/settings-open-with.png" width="520" alt="The lower part of the Coherence tab: macOS's files in programs of Windows, and the list of Mac apps in Windows' Open with, each with its Start menu shortcut, with Add, Change files, Start menu shortcut and Remove"></p>
+
+**Start menu.** Each app you add also gets a shortcut in the Start menu, in the folder **vMac-M**, under the same name: **TextEdit (macOS)**. It opens the app alone: the app's windows on the Windows desktop and nothing else of the VM, also where the VM runs with no window ([CI.md](CI.md#one-mac-app-on-the-desktop)). Clear **A shortcut in the Start menu** as you add an app, or choose **Start menu shortcut** in the list, to have none.
 
 `vmacmctl open-with VM --add APP` adds an app from a terminal, `--apps` lists the apps of macOS, and `--remove` takes one out ([CLI.md](CLI.md#open-open-with)). Each app is a small program in `openwith` in the data folder, which hands the file to vMac-M; Windows offers no app of a VM that is archived, deleted or a template.
 
@@ -264,7 +266,7 @@ macOS uses the internet connection of the PC, whichever Windows has, and shows i
 
 - **SSH:** set a number in **Settings > Hardware > SSH from Windows**, such as 2222, and turn on **Remote Login** in macOS's System Settings > General > Sharing. `ssh -p 2222 you@localhost` then reaches macOS; `vmacmctl enter VM` opens the same shell. Each VM needs a number of its own: a clone gets none until you give it one.
 
-<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the graphics adapter and SSH from Windows"></p>
+<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the display at rest, the graphics adapter and SSH from Windows"></p>
 - **Folders shared over the network:** in Finder, Command+K and `smb://10.0.2.2` reach the folders that Windows shares; macOS asks for your user name and password of Windows. Shared folders of the VM's settings are quicker.
 
 ## New VMs
@@ -419,6 +421,7 @@ Eight encoders run at once on an adapter; a ninth gets the software encoder. NVI
 | Shared disks that nothing reads through any longer | Logs and crash reports |
 | What VMs in rollback mode wrote where they were cut off | Xcode's build data and simulator caches |
 | Earlier logs | Time Machine's local snapshots |
+| VMs of jobs that were cut off, and what the control plane's jobs left over 30 days ago | |
 
 Unchecked by default: unfinished downloads, downloaded macOS installers, graphics caches, and the Trash of each user in macOS.
 
@@ -458,7 +461,11 @@ Windows and macOS fill their caches again as they need them.
 
 `vmacmctl start VM --view headless` starts a VM with no window. `vmacmctl exec` runs commands in it; a single argument runs in the shell, `--user` runs as a user with their PATH and in their session of macOS, and the exit code comes back. Commands need no one signed in to macOS; vMac-M's agent (clipboard, Docker's context for a new account) starts only with a session, so set up automatic login for a build agent that needs it. In a script whose own input stays open, as on many CI systems, add `-n`. [CLI.md](CLI.md#examples) has a complete script for a build agent.
 
-vMac-M's Windows service starts the VMs set to **As Windows starts** before anyone signs in, and shuts them down before Windows shuts down. It runs them as the system account in Windows' session 0, with no sound. The graphics driver must offer Vulkan there, as current NVIDIA, AMD and Intel drivers do; where a VM doesn't start from the service, `data\logs\vmac-m.log` says why. `vmacmctl` sees and controls the service's VMs from your own account: `status`, `exec`, `stop`. The vMac-M app leaves the service's VMs to the service: no Coherence or clipboard for them.
+vMac-M's Windows service starts the VMs set to **As Windows starts** before anyone signs in, and shuts them down before Windows shuts down. It runs them as the system account in Windows' session 0, with no sound. The graphics driver must offer Vulkan there, as current NVIDIA, AMD and Intel drivers do; where a VM doesn't start from the service, `data\logs\vmac-m.log` says why. `vmacmctl` sees and controls the service's VMs from your own account: `status`, `exec`, `stop`. The vMac-M app leaves the service's VMs to the service, with no Coherence view or clipboard for them, but for one thing: `vmacmctl launch-app VM APP`, and the Start menu shortcut of a Mac app, show that app's windows on your desktop while the VM runs on with no window.
+
+A VM with no window rests its display: macOS draws one picture a second while nobody looks at its screen, and the processors and the graphics adapter are free for the work in macOS. **Settings > Hardware > Display at rest**, or `vmacmctl set VM --display-rest off`, keeps the display at its rate, for tests that drive a Mac app by its windows.
+
+The service also hosts the runners for GitHub Actions and the control plane. [CI.md](CI.md) has them, with jobs in one-time VMs, signing certificates for one build, and templates built from a file.
 
 ## VMs inside macOS
 
@@ -519,5 +526,7 @@ In the data folder: `data` in vMac-M's folder, or the folder that `data.txt` nam
 | `openwith` | The programs of the Mac apps Windows offers under **Open with**, a folder for each VM |
 | `keymap.json` | Your own rules for the shortcuts of Windows in macOS, once you made one |
 | `media` | yt-dlp and FFmpeg, once downloaded |
-| `logs` | `vmac-m.log`: what vMac-M's programs did |
+| `logs` | `vmac-m.log`: what vMac-M's programs did; `jobs`: what each job of the control plane printed |
+| `jobs` | The artifacts and results of the control plane's jobs that name no folder of their own |
+| `config` | `runners.json`: the runners, each with its token encrypted by Windows for this PC; `api.json`: the control plane's settings and token |
 | `installers`, `downloads`, `cache` | Downloads of macOS, and caches |

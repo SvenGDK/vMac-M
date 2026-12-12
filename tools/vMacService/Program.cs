@@ -49,12 +49,30 @@ namespace VMacM.ServiceHost
         readonly HashSet<string> mine = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         SessionManager sessions;
         Task starter;
+        ServiceHosts hosts;
 
         public void Start()
         {
             Log.Info($"service starts; data folder {Paths.Data}");
-            sessions = new SessionManager(false, vm => { lock (mine) return mine.Contains(vm.Name); });
+            // A VM the app shows an app of is the app's for that time (AppLease): macOS's agent takes one program at a time.
+            sessions = new SessionManager(false, vm => { lock (mine) return mine.Contains(vm.Name) && !AppLease.Held(vm); });
             starter = Task.Run(StartVms);
+            // What jobs that were cut off left, as the service last ended or Windows went down.
+            Task.Run(() =>
+            {
+                try
+                {
+                    Jobs.Sweep(text => Log.Info(text));
+                    Standby.Sweep(text => Log.Info(text));
+                }
+                catch (Exception e)
+                {
+                    Log.Error("service: sweeping job VMs", e);
+                }
+            });
+            // The runners and the control plane, as their settings say: both follow changes of the settings.
+            hosts = new ServiceHosts(true, true, text => Log.Info(text));
+            hosts.Start();
         }
 
         /// <summary>The VMs set to start with Windows, each after its delay from the service's start.</summary>
@@ -109,6 +127,15 @@ namespace VMacM.ServiceHost
         public void Stop(TimeSpan limit, Action<TimeSpan> waitHint)
         {
             stopping.Cancel();
+            // The runners' and the control plane's jobs stop first; their VMs are deleted.
+            try
+            {
+                hosts?.Dispose();
+            }
+            catch (Exception e)
+            {
+                Log.Error("service: stopping the runners and the control plane", e);
+            }
             starter?.Wait(TimeSpan.FromSeconds(30));
             List<Vm> vms;
             lock (mine)
