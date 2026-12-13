@@ -59,19 +59,8 @@ namespace VMacM.App
             return sb.ToString();
         }
 
-        /// <summary>The visible top-level windows of a process.</summary>
-        public static List<IntPtr> WindowsOf(int pid)
-        {
-            var list = new List<IntPtr>();
-            EnumWindows((h, l) =>
-            {
-                GetWindowThreadProcessId(h, out uint p);
-                if (p == pid && IsWindowVisible(h))
-                    list.Add(h);
-                return true;
-            }, IntPtr.Zero);
-            return list;
-        }
+        /// <summary>The visible top-level windows of a VM's process, one for each of its displays.</summary>
+        public static List<IntPtr> WindowsOf(int pid) => VmWindow.Of(pid);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern uint RegisterWindowMessage(string name);
@@ -84,6 +73,38 @@ namespace VMacM.App
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hwnd, uint which);
+        /// <summary>GetWindow: the window right in front of one.</summary>
+        public const uint GW_HWNDPREV = 3;
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DuplicateHandle(IntPtr from, IntPtr handle, IntPtr to, out IntPtr made, uint access, bool inherit, uint options);
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        public static extern bool CloseHandle(IntPtr handle);
+
+        /// <summary>A handle of this process for what @handle names in the process of the window @hwnd; zero where Windows gives none.</summary>
+        public static IntPtr HandleOf(IntPtr hwnd, IntPtr handle)
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            IntPtr process = OpenProcess(0x0040 /* PROCESS_DUP_HANDLE */, false, pid);
+            if (process == IntPtr.Zero)
+                return IntPtr.Zero;
+            bool made = DuplicateHandle(process, handle, GetCurrentProcess(), out IntPtr ours, 0, false, 2 /* DUPLICATE_SAME_ACCESS */);
+            CloseHandle(process);
+            return made ? ours : IntPtr.Zero;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);

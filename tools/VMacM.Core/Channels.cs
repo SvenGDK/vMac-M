@@ -857,6 +857,10 @@ namespace VMacM
         Open = 9, Log = 10, Ping = 11, Pong = 12, Permissions = 13, Close = 14, Frame = 15, QuitApp = 16,
         Minimize = 17, Notifications = 18, NotificationAction = 19, Drop = 20, Dropped = 21, Drag = 22, Export = 23, Exported = 24, Dropping = 25,
         OpenInWindows = 26, OpenedInWindows = 27, Note = 28,
+        // Which windows of macOS have a surface on Windows for a picture of their own, and the answer: whether macOS's side takes such pictures.
+        WindowPictures = 29,
+        // The frames of the windows that moved since the last list, while a person drags one.
+        WindowsMoved = 30,
     }
 
     /// <summary>The connection to vMac-M's agent in macOS, through the VM's serial port.</summary>

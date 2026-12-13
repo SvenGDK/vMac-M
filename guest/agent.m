@@ -35,7 +35,8 @@ enum {
     MSG_PONG = 12, MSG_PERMISSIONS = 13, MSG_CLOSE = 14, MSG_FRAME = 15, MSG_QUIT_APP = 16,
     MSG_MINIMIZE = 17, MSG_NOTIFICATIONS = 18, MSG_NOTIFICATION_ACTION = 19, MSG_DROP = 20,
     MSG_DROPPED = 21, MSG_DRAG = 22, MSG_EXPORT = 23, MSG_EXPORTED = 24, MSG_DROPPING = 25,
-    MSG_OPEN_IN_WINDOWS = 26, MSG_OPENED_IN_WINDOWS = 27, MSG_NOTE = 28,
+    MSG_OPEN_IN_WINDOWS = 26, MSG_OPENED_IN_WINDOWS = 27, MSG_NOTE = 28, MSG_WINDOW_PICTURES = 29,
+    MSG_WINDOWS_MOVED = 30,
 };
 
 /* ------------------------------------------------------------------------------ helpers */
@@ -443,6 +444,7 @@ static void SendHello(void)
     [m setObject:Str(AGENT_VERSION) forKey:@"version"];
     [m setObject:Str(getenv("USER") ? getenv("USER") : "") forKey:@"user"];
     [m setObject:Num(getuid()) forKey:@"uid"];
+    [m setObject:Num(getpid()) forKey:@"pid"];
     [m setObject:Str(g_home) forKey:@"home"];
     [m setObject:ScreenInfo() forKey:@"screen"];
     [m setObject:Bool(AXIsProcessTrusted()) forKey:@"accessibility"];
@@ -905,7 +907,8 @@ static id AXTitleOf(pid_t pid, CGWindowID wid, CGRect r)
             oldest = i;
         }
     }
-    if (slot >= 0 && now - g_titles[slot].at < 1000) {
+    /* Not while the mouse button is down: a window that is dragged is told of often, and this takes long. */
+    if (slot >= 0 && (now - g_titles[slot].at < 1000 || CGEventSourceButtonState(0, 0))) {
         return Str(g_titles[slot].title);
     }
     if (slot < 0) {
@@ -1037,7 +1040,8 @@ static bool ContentFrame(pid_t pid, CGRect window, CGRect *content)
  * - the part of a window that takes the mouse. A menu, a popover or an alert lies in a window with
  *   room for its shadow around it, where macOS's desktop shows through; the part that takes the
  *   mouse is the menu or alert itself. An app's own window takes it a little beyond its frame, where
- *   it is resized.
+ *   it is resized;
+ * - the window it belongs to, for a sheet or a popover.
  * The calls are looked up once, by name: a macOS without one of them leaves that part out.
  */
 static struct {
@@ -1050,6 +1054,10 @@ static struct {
     int (*shape)(int, uint32_t, int, CFTypeRef *);
     int (*bounds)(CFTypeRef, CGRect *);
     int (*cursor_seed)(void);
+    uint32_t (*number)(CFTypeRef);
+    CGRect (*frame)(CFTypeRef);
+    uint32_t (*parent)(CFTypeRef);
+    int (*frame_of)(int, uint32_t, CGRect *);
 } g_server;
 
 #define EVENT_SHAPE 9
@@ -1075,11 +1083,17 @@ static void LookUpServer(void)
     if (!g_server.cursor_seed) {
         g_server.cursor_seed = (int (*)(void))dlsym(RTLD_DEFAULT, "CGSCurrentCursorSeed");
     }
+    g_server.number = (uint32_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetWindowID");
+    g_server.frame = (CGRect (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetBounds");
+    g_server.parent = (uint32_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetParentID");
+    g_server.frame_of = (int (*)(int, uint32_t, CGRect *))dlsym(RTLD_DEFAULT, "SLSGetWindowBounds");
     Log("the window server tells corner radii: %s, the parts of windows that take the mouse: %s, "
-        "changes of the pointer's look: %s",
+        "changes of the pointer's look: %s, all windows' frames at once: %s",
         g_server.connection && g_server.query && g_server.windows && g_server.advance && g_server.radii ? "yes" : "no",
         g_server.connection && g_server.shape && g_server.bounds ? "yes" : "no",
-        g_server.cursor_seed ? "yes" : "no");
+        g_server.cursor_seed ? "yes" : "no",
+        g_server.connection && g_server.query && g_server.windows && g_server.advance && g_server.number &&
+            g_server.frame ? "yes" : "no");
 }
 
 /* What the window server said of a window, kept while the window keeps its size: asked again after a second. */
@@ -1091,6 +1105,7 @@ static struct {
     bool has_radii, has_part;
     float radii[4];
     CGRect part;       /* in the window's own coordinates */
+    uint32_t parent;   /* 0: none */
 } g_facts[SERVER_FACTS];
 
 static int FactsOf(CGWindowID wid, CGRect r)
@@ -1119,6 +1134,7 @@ static int FactsOf(CGWindowID wid, CGRect r)
     g_facts[slot].w = (float)r.size.width;
     g_facts[slot].h = (float)r.size.height;
     g_facts[slot].has_radii = g_facts[slot].has_part = false;
+    g_facts[slot].parent = 0;
     LookUpServer();
     if (g_server.connection && g_server.query && g_server.windows && g_server.advance && g_server.radii) {
         id ids = [Cls("NSArray") arrayWithObject:Num(wid)];
@@ -1126,6 +1142,7 @@ static int FactsOf(CGWindowID wid, CGRect r)
         CFTypeRef it = q ? g_server.windows(q) : NULL;
         if (it && g_server.advance(it)) {
             CFArrayRef radii = g_server.radii(it); /* ours to release */
+            g_facts[slot].parent = g_server.parent ? g_server.parent(it) : 0;
             if (radii && CFGetTypeID(radii) == CFArrayGetTypeID() && CFArrayGetCount(radii) == 4) {
                 for (i = 0; i < 4; i++) {
                     CFNumberRef n = CFArrayGetValueAtIndex(radii, i);
@@ -1226,6 +1243,135 @@ static double OverlayRadius(long long layer)
     return layer == 101 ? 11 : layer == 8 ? 26 : 0;
 }
 
+/*
+ * A window that a person drags, or whose edge they drag, moves at each step of the mouse, and the list below is read
+ * ten times a second at most. So while the mouse button is down, and for a moment after a frame or the list last
+ * changed, the frames of the windows in the last list are asked for at each round of the loop: at one question for all
+ * of them, or, where the window server has no such question, for the few of the app in front. Those that changed go to
+ * vMac-M at once, and the list follows.
+ */
+#define SHOWN 64
+#define SHOWN_IN_FRONT 6
+static struct { CGWindowID wid; pid_t pid; CGRect whole, shown; } g_shown[SHOWN];
+static int g_nshown;
+static id g_shown_ids;                  /* their numbers, as the window server takes them */
+static uint64_t g_last_move;
+
+static bool Moving(uint64_t now)
+{
+    return g_coherence && g_nshown &&
+           (CGEventSourceButtonState(0, 0) || now - g_last_move < 300 || now - g_last_windows_change < 300);
+}
+
+/* Window @i of the last list lies at @r now: noted in @moved where that is new. */
+static void Moved(int i, CGRect r, id moved)
+{
+    CGRect *whole = &g_shown[i].whole, *shown = &g_shown[i].shown;
+    bool sized = r.size.width != whole->size.width || r.size.height != whole->size.height;
+
+    if ((!sized && r.origin.x == whole->origin.x && r.origin.y == whole->origin.y) || r.size.width < 1 ||
+        r.size.height < 1) {
+        return;
+    }
+    /* What a menu's window shows lies as far from its edges as before. */
+    shown->origin.x += r.origin.x - whole->origin.x;
+    shown->origin.y += r.origin.y - whole->origin.y;
+    shown->size.width += r.size.width - whole->size.width;
+    shown->size.height += r.size.height - whole->size.height;
+    *whole = r;
+    id e = Dict();
+    [e setObject:Num((long long)g_shown[i].wid) forKey:@"id"];
+    [e setObject:Dbl(shown->origin.x) forKey:@"x"];
+    [e setObject:Dbl(shown->origin.y) forKey:@"y"];
+    [e setObject:Dbl(shown->size.width) forKey:@"w"];
+    [e setObject:Dbl(shown->size.height) forKey:@"h"];
+    [e setObject:Dbl(whole->origin.x) forKey:@"wx"];
+    [e setObject:Dbl(whole->origin.y) forKey:@"wy"];
+    [e setObject:Dbl(whole->size.width) forKey:@"ww"];
+    [e setObject:Dbl(whole->size.height) forKey:@"wh"];
+    [moved addObject:e];
+}
+
+static void CheckMoves(void)
+{
+    uint64_t now = NowMs();
+    int i;
+
+    if (!Moving(now)) {
+        return;
+    }
+    LookUpServer();
+    if (!g_server.connection) {
+        return;
+    }
+    @autoreleasepool {
+        id moved = Array();
+        if (g_server.query && g_server.windows && g_server.advance && g_server.number && g_server.frame) {
+            CFTypeRef q = g_server.query(g_server.connection(), (__bridge CFArrayRef)g_shown_ids, 0);
+            CFTypeRef it = q ? g_server.windows(q) : NULL;
+            while (it && g_server.advance(it)) {
+                CGWindowID wid = g_server.number(it);
+                for (i = 0; i < g_nshown; i++) {
+                    if (g_shown[i].wid == wid) {
+                        Moved(i, g_server.frame(it), moved);
+                    }
+                }
+            }
+            if (it) {
+                CFRelease(it);
+            }
+            if (q) {
+                CFRelease(q);
+            }
+        } else if (g_server.frame_of) {
+            int asked = 0;
+            for (i = 0; i < g_nshown && asked < SHOWN_IN_FRONT; i++) {
+                CGRect r;
+                if (g_shown[i].pid != g_front_pid) {
+                    continue;
+                }
+                asked++;
+                if (g_server.frame_of(g_server.connection(), g_shown[i].wid, &r) == 0) {
+                    Moved(i, r, moved);
+                }
+            }
+        }
+        if ([moved count]) {
+            id m = Dict();
+            g_last_move = now;
+            [m setObject:moved forKey:@"windows"];
+            SendJson(MSG_WINDOWS_MOVED, m);
+        }
+    }
+}
+
+/*
+ * The Dock and Notification Center each have a clear window as large as the screen, which covers other windows only
+ * where it draws: the Dock itself, the banners. The window server has that part as one of the window's shapes, empty
+ * while the Dock hides (macOS 27.2.1), so vMac-M knows which windows lie open in macOS. Asked each time: the window
+ * stays the same as the part comes and goes. False where the window server does not say.
+ */
+#define DRAWN_SHAPE 3
+
+static bool DrawnPart(CGWindowID wid, CGRect r, CGRect *drawn)
+{
+    CFTypeRef region = NULL;
+    bool said;
+
+    LookUpServer();
+    if (!g_server.connection || !g_server.shape || !g_server.bounds) {
+        return false;
+    }
+    said = g_server.shape(g_server.connection(), wid, DRAWN_SHAPE, &region) == 0 && region &&
+           g_server.bounds(region, drawn) == 0;
+    if (region) {
+        CFRelease(region);
+    }
+    drawn->origin.x += r.origin.x;
+    drawn->origin.y += r.origin.y;
+    return said;
+}
+
 /* Tells vMac-M where macOS's windows are, front to back, where that changed. */
 /* The list of windows is read ten times a second while something happens: for two seconds after
  * it changed, and after the person last used the mouse or the keyboard, which vMac-M passes on.
@@ -1246,8 +1392,11 @@ static void CheckWindows(bool force)
                                                      kCGWindowListExcludeDesktopElements,
                                                      kCGNullWindowID);
         id windows = Array();
+        id ids = Array();
         bool trusted = AXIsProcessTrusted();
+        CGRect screen = CGDisplayBounds(CGMainDisplayID());
         CFIndex i, n = list ? CFArrayGetCount(list) : 0;
+        g_nshown = 0;
         for (i = 0; i < n; i++) {
             CFDictionaryRef w = CFArrayGetValueAtIndex(list, i);
             CFDictionaryRef bounds = CFDictionaryGetValue(w, CFSTR("kCGWindowBounds"));
@@ -1291,6 +1440,9 @@ static void CheckWindows(bool force)
             /* The corners as the window server rounds them: top left, top right, bottom right, bottom left. */
             if (layer >= 0 && layer < 1000 && layer != 24 && layer != 25) {
                 int facts = FactsOf(wid, whole);
+                if (g_facts[facts].parent) {
+                    [e setObject:Num(g_facts[facts].parent) forKey:@"parent"];
+                }
                 if (g_facts[facts].has_radii && (g_facts[facts].radii[0] > 0 || g_facts[facts].radii[1] > 0 ||
                                                  g_facts[facts].radii[2] > 0 || g_facts[facts].radii[3] > 0)) {
                     id radii = Array();
@@ -1318,10 +1470,34 @@ static void CheckWindows(bool force)
             [e setObject:Dbl(r.origin.y) forKey:@"y"];
             [e setObject:Dbl(r.size.width) forKey:@"w"];
             [e setObject:Dbl(r.size.height) forKey:@"h"];
+            if (trimmed) {
+                /* the whole window, whose own picture has the shadow too */
+                [e setObject:Dbl(whole.origin.x) forKey:@"wx"];
+                [e setObject:Dbl(whole.origin.y) forKey:@"wy"];
+                [e setObject:Dbl(whole.size.width) forKey:@"ww"];
+                [e setObject:Dbl(whole.size.height) forKey:@"wh"];
+            }
+            if (layer > 0 && layer < 500 && layer != 24 && layer != 25 && !trimmed &&
+                r.size.width * r.size.height >= 0.9 * screen.size.width * screen.size.height &&
+                DrawnPart(wid, r, &inner)) {
+                [e setObject:Dbl(inner.origin.x) forKey:@"dx"];
+                [e setObject:Dbl(inner.origin.y) forKey:@"dy"];
+                [e setObject:Dbl(inner.size.width) forKey:@"dw"];
+                [e setObject:Dbl(inner.size.height) forKey:@"dh"];
+            }
             [e setObject:Num((long long)DictNumber(w, CFSTR("kCGWindowLayer"))) forKey:@"layer"];
             [e setObject:Dbl(DictNumber(w, CFSTR("kCGWindowAlpha"))) forKey:@"alpha"];
             [windows addObject:e];
+            if (layer >= 0 && layer < 1000 && layer != 24 && layer != 25 && g_nshown < SHOWN) {
+                g_shown[g_nshown].wid = wid;
+                g_shown[g_nshown].pid = pid;
+                g_shown[g_nshown].whole = whole;
+                g_shown[g_nshown].shown = r;
+                g_nshown++;
+                [ids addObject:Num((long long)wid)];
+            }
         }
+        g_shown_ids = ids;
         if (list) {
             CFRelease(list);
         }
@@ -1583,6 +1759,196 @@ static void OpenUrl(Message *m)
     }
 }
 
+/* ------------------------------------------------------------------- pictures of single windows */
+
+/*
+ * vMac-M Windows (windows.c), an app of its own that the person lets record the screen, takes the
+ * pictures. The agent tells it which windows Windows shows, each with the name of its surface there,
+ * and tells vMac-M what it answers. launchd starts it at the first message, and anew where it ended.
+ * macOS looks at the permission as a program begins: while it is missing, the agent lets the program
+ * go and asks again, every ten seconds for ten minutes after vMac-M asked macOS for it, else every
+ * minute.
+ */
+static xpc_ref g_pictures;              /* the connection; NULL while Windows shows no window by its own picture */
+static id g_picture_list;               /* vMac-M's list: each window's id and surface */
+static dispatch_queue_ref g_pictures_queue;
+static pthread_mutex_t g_pictures_lock;
+/* What it says of windows, by their surfaces' names: it got no picture of them; they are opaque all over; or not. */
+static const char *const g_picture_kinds[3] = { "failed", "solid", "clear" };
+/* What came on the connection, until the loop takes it: under the lock. */
+static struct {
+    bool came, able, allowed;
+    uint64_t names[3][64];
+    size_t n[3];
+    xpc_ref ended;                      /* the connection that ended last */
+} g_pictures_said;
+static uint64_t g_pictures_again;       /* when to ask anew; 0: not */
+static uint64_t g_pictures_watch_until;
+
+static uint64_t HexNumber(const char *s)
+{
+    uint64_t v = 0;
+    for (; *s; s++) {
+        int d = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : -1;
+        if (d < 0) {
+            return 0;
+        }
+        v = v << 4 | (uint64_t)d;
+    }
+    return v;
+}
+
+static void PicturesEnd(void)
+{
+    if (g_pictures) {
+        xpc_connection_cancel(g_pictures);
+        xpc_release(g_pictures);
+        g_pictures = NULL;
+    }
+}
+
+/* What vMac-M Windows said on the connection @from, on its queue: kept for the loop. */
+static void PicturesSaid(xpc_ref from, xpc_ref event)
+{
+    bool said = xpc_get_type(event) == &_xpc_type_dictionary;
+    size_t i, k;
+
+    pthread_mutex_lock(&g_pictures_lock);
+    if (said) {
+        g_pictures_said.came = true;
+        g_pictures_said.able = xpc_dictionary_get_bool(event, "able");
+        g_pictures_said.allowed = xpc_dictionary_get_bool(event, "allowed");
+        for (k = 0; k < 3; k++) {
+            xpc_ref list = xpc_dictionary_get_value(event, g_picture_kinds[k]);
+            size_t n = list ? xpc_array_get_count(list) : 0;
+            for (i = 0; i < n && g_pictures_said.n[k] < 64; i++) {
+                g_pictures_said.names[k][g_pictures_said.n[k]++] = xpc_array_get_uint64(list, i);
+            }
+        }
+    } else {
+        g_pictures_said.ended = from; /* it ended, or the agent let it go */
+    }
+    pthread_mutex_unlock(&g_pictures_lock);
+}
+
+/* Tells vMac-M Windows the windows, over a connection made where there is none; with @ask, it has
+ * macOS ask the person. */
+static void PicturesSend(bool ask)
+{
+    xpc_ref m, list;
+    NSUInteger i, n = [g_picture_list count];
+
+    if (!g_pictures) {
+        if (!g_pictures_queue) {
+            g_pictures_queue = dispatch_queue_create("com.vmac-m.agent.pictures", NULL);
+        }
+        /* An earlier connection's end is not this one's, which may take its address. */
+        pthread_mutex_lock(&g_pictures_lock);
+        g_pictures_said.ended = NULL;
+        pthread_mutex_unlock(&g_pictures_lock);
+        g_pictures = xpc_connection_create_mach_service("com.vmac-m.windows", g_pictures_queue, 0);
+        if (!g_pictures) {
+            return;
+        }
+        xpc_ref made = g_pictures;
+        xpc_connection_set_event_handler(made, ^(xpc_ref event) { PicturesSaid(made, event); });
+        xpc_connection_resume(g_pictures);
+    }
+    m = xpc_dictionary_create(NULL, NULL, 0);
+    list = xpc_array_create(NULL, 0);
+    for (i = 0; i < n; i++) {
+        id w = [g_picture_list objectAtIndex:i];
+        uint64_t name = HexNumber(CStr([w objectForKey:@"surface"]));
+        /* Windows draws the window from the screen's picture now: no other is taken of it. */
+        uint64_t rests = [[w objectForKey:@"rests"] boolValue] ? 1ull << 32 : 0;
+        if (name) {
+            xpc_array_set_uint64(list, XPC_ARRAY_APPEND,
+                                 (uint32_t)[[w objectForKey:@"id"] longLongValue] | rests);
+            xpc_array_set_uint64(list, XPC_ARRAY_APPEND, name);
+        }
+    }
+    xpc_dictionary_set_value(m, "windows", list);
+    xpc_dictionary_set_bool(m, "tell", true);
+    xpc_dictionary_set_bool(m, "ask", ask);
+    xpc_connection_send_message(g_pictures, m);
+    xpc_release(list);
+    xpc_release(m);
+}
+
+/* vMac-M's word on the windows it has surfaces for; with "on" false, it shows none by its own
+ * picture any more. */
+static void WindowPictures(Message *m)
+{
+    id list = [m->json objectForKey:@"windows"];
+
+    g_pictures_again = 0;
+    if (![[m->json objectForKey:@"on"] boolValue]) {
+        g_picture_list = nil;
+        PicturesEnd();
+        return;
+    }
+    g_picture_list = [list isKindOfClass:Cls("NSArray")] ? list : nil;
+    PicturesSend(false);
+}
+
+/* Passes on what vMac-M Windows said, and starts it anew where it ended or lacks the permission. */
+static void CheckPictures(void)
+{
+    uint64_t now = NowMs();
+    bool came, lost;
+    id said = nil;
+
+    if (!g_pictures && !g_pictures_again) {
+        return;
+    }
+    pthread_mutex_lock(&g_pictures_lock);
+    came = g_pictures_said.came;
+    lost = g_pictures && g_pictures_said.ended == g_pictures;
+    if (came) {
+        size_t i, k;
+        char name[17];
+        said = Dict();
+        [said setObject:Bool(g_pictures_said.able) forKey:@"able"];
+        [said setObject:Bool(g_pictures_said.allowed) forKey:@"allowed"];
+        for (k = 0; k < 3; k++) {
+            id names = Array();
+            for (i = 0; i < g_pictures_said.n[k]; i++) {
+                snprintf(name, sizeof(name), "%016llx", (unsigned long long)g_pictures_said.names[k][i]);
+                [names addObject:Str(name)];
+            }
+            g_pictures_said.n[k] = 0;
+            if ([names count]) {
+                [said setObject:names forKey:Str(g_picture_kinds[k])];
+            }
+        }
+        if (g_pictures_said.able && !g_pictures_said.allowed) {
+            g_pictures_again = now + (now < g_pictures_watch_until ? 10000 : 60000);
+        }
+    }
+    g_pictures_said.came = false;
+    g_pictures_said.ended = NULL;
+    pthread_mutex_unlock(&g_pictures_lock);
+    if (said) {
+        SendJson(MSG_WINDOW_PICTURES, said);
+    }
+    if (lost) {
+        /* It ended by itself: with the next message launchd starts it, in a moment. */
+        PicturesEnd();
+        g_pictures_again = now + 2000;
+    }
+    if (g_pictures_again && now >= g_pictures_again) {
+        if (g_pictures) {
+            /* The program ends once the agent let it go; the one launchd starts next has the
+               permission, if it is there by then. */
+            PicturesEnd();
+            g_pictures_again = now + 3000;
+            return;
+        }
+        g_pictures_again = 0;
+        PicturesSend(false);
+    }
+}
+
 #define TRANSFER_ROOT "/Library/Application Support/vMac-M/Transfer"
 static pid_t g_volumes_pid;             /* /bin/ls, at whose read of a shared folder macOS asks the person */
 
@@ -1601,6 +1967,10 @@ static void Permissions(Message *m)
                 AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
                 /* The person allows it in System Settings now: see CheckTrust(). */
                 g_trust_watch_until = NowMs() + 10 * 60 * 1000;
+            } else if (!strcmp(what, "windowPictures")) {
+                /* macOS asks the person for vMac-M Windows, once, and lists it in System Settings. */
+                PicturesSend(true);
+                g_pictures_watch_until = NowMs() + 10 * 60 * 1000;
             } else if (!strcmp(what, "sharedFolders") && g_volumes_pid <= 0) {
                 /* macOS asks once a program reads a folder Windows shares: one beside the agent
                    does, so the agent waits for no answer (see the drops from Windows). */
@@ -3683,6 +4053,9 @@ static void ForgetApp(void)
     g_share_clipboard = false;
     g_notifications = false;
     g_dragdrop = false;
+    g_picture_list = nil;
+    g_pictures_again = 0;
+    PicturesEnd();
     EndImport();
     EndExport();
 }
@@ -3756,6 +4129,7 @@ static void Handle(Message *m)
     case MSG_EXPORT: Export(m); break;
     case MSG_OPEN: OpenUrl(m); break;
     case MSG_PERMISSIONS: Permissions(m); break;
+    case MSG_WINDOW_PICTURES: WindowPictures(m); break;
     case MSG_PING:
         g_last_ping = NowMs();
         SendJson(MSG_PONG, nil);
@@ -3796,6 +4170,7 @@ int main(int argc, char **argv)
     Log("vMac-M agent %s, uid %u", AGENT_VERSION, getuid());
     pthread_mutex_init(&g_queue_lock, NULL);
     pthread_mutex_init(&g_copy_lock, NULL);
+    pthread_mutex_init(&g_pictures_lock, NULL);
     g_pid = getpid();
     g_apps = Dict();
     g_trusted_at_start = AXIsProcessTrusted();
@@ -3844,6 +4219,8 @@ int main(int argc, char **argv)
                 }
                 CheckClipboard();
                 CheckWindows(false);
+                CheckMoves();
+                CheckPictures();
                 CheckCursor();
                 CheckNotifications();
                 CheckImport();
@@ -3854,7 +4231,7 @@ int main(int argc, char **argv)
             }
             CheckOpen();
         }
-        Idle(g_coherence ? 0.02 : 0.05);
+        Idle(Moving(NowMs()) ? 0.008 : g_coherence ? 0.02 : 0.05);
     }
     return 0;
 }

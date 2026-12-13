@@ -22,6 +22,16 @@ namespace VMacM.App
         public int Pid;
         public string App = "", Title = "", Bundle = "";
         public double X, Y, W, H, Alpha;
+        /// <summary>The whole window as macOS has it: a menu's keeps room for its shadow around what it holds, and X to H are what it holds.</summary>
+        public double WholeX, WholeY, WholeW, WholeH;
+        /// <summary>The window it belongs to, as a sheet or a popover does; 0: none.</summary>
+        public long Parent;
+        /// <summary>
+        /// Not a window but what one draws that is clear else and as large as the screen: the Dock, Notification
+        /// Center's banners. It stays in macOS, and covers macOS's windows there.
+        /// </summary>
+        public bool IsPart;
+        double[] drawn;
         public int Layer;
         /// <summary>
         /// The radii of its corners as macOS rounds them, in points: top left, top right, bottom right,
@@ -40,7 +50,49 @@ namespace VMacM.App
         /// </summary>
         public bool IsSystemUi => SystemBundles.Contains(Bundle ?? "") || App == "WindowManager";
 
-        public static MacWindow From(Dictionary<string, object> d) => new MacWindow
+        /// <summary>Its window has room for its shadow around what it holds: a menu's, an alert's.</summary>
+        public bool HoldsShadow => WholeW > W + 1 || WholeH > H + 1;
+
+        /// <summary>What a clear window as large as the screen draws (IsPart); null where it draws nothing, or is no such window.</summary>
+        public MacWindow DrawnPart()
+        {
+            if (drawn == null || drawn[2] < 1 || drawn[3] < 1)
+                return null;
+            return new MacWindow
+            {
+                Id = Id, Pid = Pid, App = App, Bundle = Bundle, Layer = Layer, Alpha = Alpha, IsPart = true, X = drawn[0], Y = drawn[1], W = drawn[2], H = drawn[3],
+                WholeX = drawn[0], WholeY = drawn[1], WholeW = drawn[2], WholeH = drawn[3],
+            };
+        }
+
+        /// <summary>Takes over the frame of a message about windows that moved.</summary>
+        public void MovedTo(Dictionary<string, object> d)
+        {
+            X = d.Num("x");
+            Y = d.Num("y");
+            W = d.Num("w");
+            H = d.Num("h");
+            WholeX = d.Num("wx", X);
+            WholeY = d.Num("wy", Y);
+            WholeW = d.Num("ww", W);
+            WholeH = d.Num("wh", H);
+        }
+
+        public static MacWindow From(Dictionary<string, object> d)
+        {
+            MacWindow w = Read(d);
+            bool whole = d.Num("ww") > 0 && d.Num("wh") > 0;
+            w.WholeX = whole ? d.Num("wx") : w.X;
+            w.WholeY = whole ? d.Num("wy") : w.Y;
+            w.WholeW = whole ? d.Num("ww") : w.W;
+            w.WholeH = whole ? d.Num("wh") : w.H;
+            w.Parent = d.Long("parent");
+            if (d.ContainsKey("dw"))
+                w.drawn = new[] { d.Num("dx"), d.Num("dy"), d.Num("dw"), d.Num("dh") };
+            return w;
+        }
+
+        static MacWindow Read(Dictionary<string, object> d) => new MacWindow
         {
             Id = d.Long("id"),
             Pid = (int)d.Long("pid"),
@@ -81,7 +133,9 @@ namespace VMacM.App
     /// Coherence for one VM: macOS's windows, each in a window of its own on the Windows desktop
     /// and taskbar. The VM's own window stays, hidden from the screen (DWM's cloak), and sized to
     /// the screen it was on; each macOS window shows the part of it where that window is, as a
-    /// live DWM thumbnail. Mouse and keyboard go to macOS through the VM's input monitor.
+    /// live DWM thumbnail, until macOS sends a picture of that window alone, with its shadow
+    /// (Composition.cs; the VM's setting WindowSurfaces). Mouse and keyboard go to macOS through
+    /// the VM's input monitor.
     /// </summary>
     sealed partial class CoherenceController : IDisposable
     {
@@ -116,7 +170,7 @@ namespace VMacM.App
         DateTime nothingSince = DateTime.MaxValue;
         bool resting;
         Win32.RECT savedRect;
-        bool savedZoomed;
+        bool savedZoomed, savedFull;
         QmpClient qmp;
         InputQueue input;
         readonly Dictionary<long, CoherenceWindow> forms = new Dictionary<long, CoherenceWindow>();
@@ -127,9 +181,9 @@ namespace VMacM.App
         IntPtr cursor;
 
         // macOS's screen in points, where it lies on Windows, and the VM window's client size
-        double screenW = 1, screenH = 1, menuBarHeight = 24;
+        double screenW = 1, screenH = 1, menuBarHeight = 24, menuBarCovers;
         Rectangle area;
-        double scale = 1, originX, originY;
+        double scale = 1, originX, originY, macPixels = 1;
         int clientW = 1, clientH = 1;
         // Fires a moment after macOS's screen changed size: macOS's pointer is moved a step then.
         readonly System.Windows.Forms.Timer settled = new System.Windows.Forms.Timer { Interval = 700 };
@@ -154,6 +208,15 @@ namespace VMacM.App
             {
                 CheckRest();
                 CheckAppOnly();
+                if (Active && startAgain && Win32.IsWindow(source))
+                    StartSurfaces();
+            };
+            followTimer.Tick += (s, e) =>
+            {
+                if (DateTime.UtcNow >= openAgain)
+                    UpdateSurfaces();
+                else
+                    UpdateFollows();
             };
         }
 
@@ -199,17 +262,19 @@ namespace VMacM.App
             var info = new Win32.MONITORINFO { Size = Marshal.SizeOf(typeof(Win32.MONITORINFO)) };
             Win32.GetMonitorInfo(monitor, ref info);
             area = Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
-            // The window's place before Coherence: from the file an earlier start of the app left,
-            // where Coherence ran when it ended; else as it is now.
-            if (viewer == null && !ReadState(Vm, out savedRect, out savedZoomed))
-            {
-                savedZoomed = Win32.IsZoomed(source);
-                Win32.GetWindowRect(source, out savedRect);
-                WriteState(Vm, savedRect, savedZoomed);
-            }
-
             Cloak(true);
             Win32.TaskbarButton(source, false);
+            // The window's place before Coherence: from the file an earlier start of the app left,
+            // where Coherence ran when it ended; else as it is now. From full screen it comes back first.
+            if (viewer == null && !ReadState(Vm, out savedRect, out savedZoomed, out savedFull))
+            {
+                savedFull = VmWindow.IsFullScreen(source);
+                if (savedFull && !VmWindow.SetFullScreen(source, false))
+                    Log.Warn($"{Vm.Name}: the VM's window stays full screen in Coherence");
+                savedZoomed = Win32.IsZoomed(source);
+                Win32.GetWindowRect(source, out savedRect);
+                WriteState(Vm, savedRect, savedZoomed, savedFull);
+            }
             if (Win32.IsIconic(source) || savedZoomed)
                 Win32.ShowWindow(source, Win32.SW_RESTORE);
             if (viewer != null)
@@ -234,6 +299,7 @@ namespace VMacM.App
             menuBar = new MenuBarStrip(this);
             Active = true;
             Session.Coherence = true;
+            StartSurfaces();
             nothingSince = DateTime.MaxValue;
             resting = false;
             restTimer.Start();
@@ -270,6 +336,7 @@ namespace VMacM.App
             launched.Clear();
             restTimer.Stop();
             Rest(false);
+            StopSurfaces();
             try
             {
                 if (!Session.Ended)
@@ -281,6 +348,8 @@ namespace VMacM.App
             foreach (CoherenceWindow f in forms.Values.ToList())
                 f.CloseNow();
             forms.Clear();
+            surfaces?.Dispose();
+            surfaces = null;
             menuBar?.CloseNow();
             menuBar = null;
             settled.Stop();
@@ -303,6 +372,8 @@ namespace VMacM.App
                     Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
                 if (savedZoomed)
                     Win32.ShowWindow(source, 3); // SW_MAXIMIZE
+                if (savedFull)
+                    VmWindow.SetFullScreen(source, true);
                 Win32.TaskbarButton(source, true);
                 Cloak(false);
                 Win32.SetForegroundWindow(source);
@@ -331,15 +402,16 @@ namespace VMacM.App
 
         static string StateFile(Vm vm) => Path.Combine(vm.Dir, "coherence.json");
 
-        static void WriteState(Vm vm, Win32.RECT r, bool zoomed) => Json.Save(StateFile(vm), new Dictionary<string, object>
+        static void WriteState(Vm vm, Win32.RECT r, bool zoomed, bool fullScreen) => Json.Save(StateFile(vm), new Dictionary<string, object>
         {
-            ["left"] = r.Left, ["top"] = r.Top, ["right"] = r.Right, ["bottom"] = r.Bottom, ["zoomed"] = zoomed,
+            ["left"] = r.Left, ["top"] = r.Top, ["right"] = r.Right, ["bottom"] = r.Bottom, ["zoomed"] = zoomed, ["fullScreen"] = fullScreen,
         });
 
-        static bool ReadState(Vm vm, out Win32.RECT r, out bool zoomed)
+        static bool ReadState(Vm vm, out Win32.RECT r, out bool zoomed, out bool fullScreen)
         {
             r = default;
             zoomed = false;
+            fullScreen = false;
             try
             {
                 if (!File.Exists(StateFile(vm)))
@@ -347,6 +419,7 @@ namespace VMacM.App
                 var d = Json.Parse(File.ReadAllText(StateFile(vm)));
                 r = new Win32.RECT((int)d.Long("left"), (int)d.Long("top"), (int)d.Long("right"), (int)d.Long("bottom"));
                 zoomed = d.Bool("zoomed");
+                fullScreen = d.Bool("fullScreen");
                 return r.Width > 0 && r.Height > 0;
             }
             catch (Exception e) when (e is IOException || e is ArgumentException || e is InvalidOperationException)
@@ -376,7 +449,7 @@ namespace VMacM.App
         /// </summary>
         public static void Restore(Vm vm)
         {
-            if (!ReadState(vm, out var r, out bool zoomed))
+            if (!ReadState(vm, out var r, out bool zoomed, out bool fullScreen))
             {
                 // A VM that started with its window off the screen, for one app, and never came to Coherence: the window shows as it is.
                 if (vm.Pid is int running)
@@ -401,6 +474,8 @@ namespace VMacM.App
                     Win32.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
                     if (zoomed)
                         Win32.ShowWindow(h, 3);
+                    if (fullScreen)
+                        VmWindow.SetFullScreen(h, true);
                     Win32.TaskbarButton(h, true);
                     Win32.SendMessageTimeout(h, CloakMessage, IntPtr.Zero, IntPtr.Zero, 0x0002, 2000, out _);
                 }
@@ -476,6 +551,7 @@ namespace VMacM.App
             Leave(resume);
             settled.Dispose();
             restTimer.Dispose();
+            followTimer.Dispose();
             foreach (Icon i in icons.Values)
                 i.Dispose();
             icons.Clear();
@@ -515,6 +591,7 @@ namespace VMacM.App
                 }
                 screenW = screen.Num("w");
                 screenH = screen.Num("h");
+                macPixels = screen.Num("pw") > 0 ? screen.Num("pw") / screenW : 1;
             }
             Win32.GetClientRect(source, out var client);
             clientW = Math.Max(1, client.Width);
@@ -526,14 +603,20 @@ namespace VMacM.App
 
             var list = (json.List("windows") ?? new List<object>()).OfType<Dictionary<string, object>>().Select(MacWindow.From).ToList();
             FrontPid = (int)json.Long("front");
-            var bar = list.Where(w => (w.Layer == 24 || w.Layer == 25) && w.Y < 1 && w.H < 60).Select(w => w.H).DefaultIfEmpty(24).Max();
-            menuBarHeight = bar;
+            var bars = list.Where(w => (w.Layer == 24 || w.Layer == 25) && w.Y < 1 && w.H < 60).Select(w => w.H).ToList();
+            menuBarHeight = bars.DefaultIfEmpty(24).Max();
+            // Over a window in full screen macOS shows no menu bar, and there is no window of it then.
+            menuBarCovers = bars.DefaultIfEmpty(0).Max();
 
             var shown = new List<MacWindow>();
+            // What of macOS covers what, whether Windows shows it or not.
+            stack = new List<MacWindow>();
             foreach (MacWindow w in list)
             {
                 if (w.Alpha <= 0.01 || w.W < 3 || w.H < 3)
                     continue;
+                if (w.DrawnPart() is MacWindow part)
+                    stack.Add(part);
                 if (w.Bundle == "com.apple.dock" || w.App == "Dock" || w.App == "Window Server")
                     continue;
                 // Below the windows lies macOS's desktop: its widgets, which Notification Center draws
@@ -547,8 +630,8 @@ namespace VMacM.App
                     continue;
                 if (w.Y + w.H <= menuBarHeight + 1 && w.Layer >= 20)
                     continue; // the menu bar and its items: the strip shows them
-                // The picture of a drag: a clear window as large as the one the drag began in, at macOS's
-                // level for drags (500). macOS's windows show the picture as it passes over them. As a
+                // The picture of a drag: a clear window as large as the screen, or as the window the drag began in,
+                // at macOS's level for drags (500). macOS's windows show the picture as it passes over them. As a
                 // window of Windows it would cover Windows' windows with macOS's screen, and lie under
                 // the pointer where the drag leaves for Windows (DragDrop.cs).
                 if (w.Layer == 500)
@@ -556,7 +639,9 @@ namespace VMacM.App
                 if (w.X >= screenW || w.Y >= screenH || w.X + w.W <= 0 || w.Y + w.H <= 0)
                     continue;
                 shown.Add(w);
+                stack.Add(w);
             }
+            dragging = list.Any(w => w.Layer == 500 && w.Alpha > 0.01);
             if (AppOnly)
             {
                 // The app that was asked for shows alone: what other apps had open before stays in macOS.
@@ -608,7 +693,8 @@ namespace VMacM.App
                     f = new CoherenceWindow(this, w);
                     forms[w.Id] = f;
                     f.Place(w);
-                    f.ShowFirst(ours && w.Layer == 0 && w.Id == FrontWindow);
+                    if (!TakesPictures || !f.ShowWithPicture(surfaces))
+                        f.ShowFirst(ours && w.Layer == 0 && w.Id == FrontWindow);
                 }
                 else
                     f.Place(w);
@@ -620,11 +706,29 @@ namespace VMacM.App
                 else if (icons.TryGetValue(w.Pid, out Icon icon))
                     f.SetIcon(icon, iconFiles.TryGetValue(w.Pid, out string file) ? file : null);
             }
+            UpdateSurfaces();
             // macOS brought another window to the front: Windows does too, while vMac-M's are in front.
             bool asked = DateTime.UtcNow < bringUpUntil;
             if ((ours || asked) && FrontWindow != 0 && FrontWindow != previousFront && forms.TryGetValue(FrontWindow, out CoherenceWindow top) && !top.ContainsFocus)
                 top.BringForward();
             UpdateMenuBar();
+        }
+
+        /// <summary>The frames of macOS's windows that moved since the last list, as the agent sends them while a person drags one.</summary>
+        public void OnMoved(Dictionary<string, object> json)
+        {
+            if (!Active || !Win32.IsWindow(source))
+                return;
+            foreach (var moved in (json.List("windows") ?? new List<object>()).OfType<Dictionary<string, object>>())
+            {
+                long id = moved.Long("id");
+                MacWindow w = forms.TryGetValue(id, out CoherenceWindow f) ? f.Mac : stack.FirstOrDefault(s => s.Id == id && !s.IsPart);
+                if (w == null || moved.Num("w") <= 0 || moved.Num("h") <= 0)
+                    continue;
+                w.MovedTo(moved);
+                f?.Place(w);
+            }
+            UpdateFollows();
         }
 
         // Until when the window macOS brings to the front comes to the front in Windows too, whatever Windows has in front.
@@ -671,6 +775,7 @@ namespace VMacM.App
             }
             else if (menuBar.Visible)
                 menuBar.Hide();
+            UpdateFollows();
         }
 
         public void OnIcon(Dictionary<string, object> json, byte[] png)
@@ -764,6 +869,233 @@ namespace VMacM.App
             return forms.Values.Any(f => f.Visible && f.Bounds.Contains(p.X, p.Y));
         }
 
+        // ---------------------------------------------- windows with pictures of their own
+
+        /// <summary>The VM's surfaces for single windows; null where its driver has none, or the VM's setting says no.</summary>
+        WindowSurfaces surfaces;
+        /// <summary>macOS's side takes pictures of single windows: it can, and the person allowed it there.</summary>
+        bool pictures;
+        /// <summary>The windows the agent was last told of, each with its surface's name; null: it has to be told anew.</summary>
+        string picturesOf;
+        /// <summary>Windows macOS gives no picture of: they stay parts of the VM's picture.</summary>
+        readonly HashSet<long> pictureless = new HashSet<long>();
+        /// <summary>When to ask for the surfaces anew that the VM's window did not answer for in time; and whether it answered nothing at all yet.</summary>
+        DateTime openAgain = DateTime.MaxValue;
+        bool startAgain;
+        /// <summary>The windows of the agent's last list, front to back, and what the Dock and Notification Center draw among them: what covers what in macOS.</summary>
+        List<MacWindow> stack = new List<MacWindow>();
+        /// <summary>Something is dragged in macOS: its picture passes over its windows.</summary>
+        bool dragging;
+        /// <summary>Looks ten times a second which windows lie open, and which wait for their first picture.</summary>
+        readonly System.Windows.Forms.Timer followTimer = new System.Windows.Forms.Timer { Interval = 100 };
+        /// <summary>The VM's hidden window draws macOS's whole screen; and since when nothing has shown a part of it.</summary>
+        bool wholeDrawn = true;
+        DateTime wholeUnused = DateTime.MaxValue;
+
+        /// <summary>Whether windows show pictures of their own now: there are surfaces for them, and macOS's side takes such pictures.</summary>
+        bool TakesPictures => surfaces != null && pictures;
+
+        void StartSurfaces()
+        {
+            pictures = false;
+            picturesOf = null;
+            pictureless.Clear();
+            // The VM's window draws it all as Coherence begins, and as a new program asks for its surfaces.
+            wholeDrawn = true;
+            wholeUnused = DateTime.MaxValue;
+            // A VM with no window of its own shows through this app's viewer, which has the whole picture alone.
+            bool busy = false;
+            if (surfaces == null && viewer == null && Vm.Settings.WindowSurfaces)
+                surfaces = WindowSurfaces.Of(source, out busy);
+            startAgain = busy;
+            if (surfaces != null)
+                SendPictures();
+        }
+
+        /// <summary>Every window shows its part of the VM's picture again, and macOS's side takes no more pictures.</summary>
+        void StopSurfaces()
+        {
+            CloseSurfaces();
+            if (surfaces != null && !Session.Ended)
+                Session.Send(AgentMessage.WindowPictures, new Dictionary<string, object> { ["on"] = false, ["windows"] = new object[0] });
+            pictures = false;
+            picturesOf = null;
+        }
+
+        void CloseSurfaces()
+        {
+            followTimer.Stop();
+            NeedWhole();
+            foreach (CoherenceWindow f in forms.Values.ToList())
+                f.CloseSurface();
+            menuBar?.CloseSurface();
+        }
+
+        /// <summary>A part of macOS's whole screen shows here from now on: the VM's hidden window draws it again.</summary>
+        public void NeedWhole()
+        {
+            wholeUnused = DateTime.MaxValue;
+            if (wholeDrawn || surfaces == null)
+                return;
+            wholeDrawn = true;
+            surfaces.See(true);
+        }
+
+        /// <summary>
+        /// Has each window that lies open in macOS drawn from the picture of macOS's whole screen, and each other one
+        /// from its own pictures, which macOS's side takes of those alone (OpenWindows.cs says why). Where nothing
+        /// shows a part of that whole picture itself, the VM's hidden window stops drawing it.
+        /// </summary>
+        public void UpdateFollows()
+        {
+            if (!Active || !TakesPictures)
+                return;
+            DateTime now = DateTime.UtcNow;
+            var screen = new PixelEdges(0, menuBarCovers, screenW, screenH);
+            var order = stack.Select(w => new StackedWindow
+            {
+                Id = w.Id, Frame = new PixelEdges(w.WholeX, w.WholeY, w.WholeX + w.WholeW, w.WholeY + w.WholeH), Shadowed = !w.HoldsShadow && !w.IsPart,
+                Overlay = w.Layer != 0 && !w.IsPart, Parent = w.Parent,
+            }).ToList();
+            var holes = new List<PixelEdges>();
+            bool changed = false, whole = false;
+            foreach (CoherenceWindow f in forms.Values.ToList())
+            {
+                int at = order.FindIndex(w => w.Id == f.Mac.Id);
+                bool open = at >= 0 && OpenWindows.LiesOpen(order, at, screen, holes);
+                if (dragging)
+                    holes.Clear();
+                changed |= f.UpdateFollow(now, f.Mac.Id == FrontWindow, open, holes, dragging);
+                if (f.LacksScreen)
+                {
+                    // macOS's screen comes to the driver in no picture of its own, as macOS started without Reims' display.
+                    pictureless.Add(f.Mac.Id);
+                    f.CloseSurface();
+                    changed = true;
+                }
+                f.CheckFirst(now);
+                whole |= f.ShowsWhole;
+            }
+            if (changed)
+                SendPictures();
+            if (menuBar != null && menuBar.Visible)
+                whole |= !menuBar.ShowSurface(surfaces);
+            if (whole)
+                NeedWhole();
+            else if (wholeDrawn)
+            {
+                // Not for the moments between two windows: a picture not drawn meanwhile is an old one.
+                if (wholeUnused == DateTime.MaxValue)
+                    wholeUnused = now;
+                else if (now - wholeUnused > TimeSpan.FromSeconds(1))
+                {
+                    wholeDrawn = false;
+                    surfaces.See(false);
+                }
+            }
+        }
+
+        /// <summary>Takes up the VM's setting anew, as it changed while the VM is in Coherence.</summary>
+        public void ReloadSurfaces()
+        {
+            if (!Active || Vm.Settings.WindowSurfaces == (surfaces != null))
+                return;
+            if (surfaces == null)
+            {
+                StartSurfaces();
+                return;
+            }
+            StopSurfaces();
+            surfaces.Dispose();
+            surfaces = null;
+        }
+
+        /// <summary>The agent started anew in macOS: what it was told before is void.</summary>
+        public void OnAgent()
+        {
+            if (!Active || surfaces == null)
+                return;
+            CloseSurfaces();
+            StartSurfaces();
+        }
+
+        /// <summary>macOS's side tells whether it takes pictures of windows, and which windows it got none of.</summary>
+        public void OnWindowPictures(Dictionary<string, object> json)
+        {
+            if (!Active || surfaces == null)
+                return;
+            bool now = json.Bool("able") && json.Bool("allowed");
+            if (now != pictures)
+            {
+                pictures = now;
+                Log.Info($"{Vm.Name}: {(now ? "macOS's windows have pictures of their own" : !json.Bool("able") ? "macOS's side takes no pictures of single windows" : "macOS does not let vMac-M Windows record the screen: its windows are cut out of the VM's picture")}");
+                if (now)
+                    followTimer.Start();
+                else
+                    CloseSurfaces();
+            }
+            if (json.Bool("able") && !json.Bool("allowed"))
+                host.TellPictures(Vm);
+            foreach (CoherenceWindow f in Named(json, "failed"))
+            {
+                pictureless.Add(f.Mac.Id);
+                f.CloseSurface();
+            }
+            foreach (CoherenceWindow f in Named(json, "solid"))
+                f.Solid = true;
+            foreach (CoherenceWindow f in Named(json, "clear"))
+                f.Solid = false;
+            UpdateSurfaces();
+        }
+
+        /// <summary>The windows whose surfaces' names the agent lists under @what.</summary>
+        List<CoherenceWindow> Named(Dictionary<string, object> json, string what)
+        {
+            var names = new HashSet<string>((json.List(what) ?? new List<object>()).OfType<string>());
+            return names.Count == 0 ? new List<CoherenceWindow>()
+                : forms.Values.Where(f => f.SurfaceName != 0 && names.Contains(SurfaceText(f.SurfaceName))).ToList();
+        }
+
+        /// <summary>A surface's name as the agent's messages carry it: a number of 64 bits, which JSON's numbers can't hold.</summary>
+        static string SurfaceText(ulong name) => name.ToString("x16", CultureInfo.InvariantCulture);
+
+        /// <summary>Gives each window that shows a surface of its own, and tells macOS's side which windows have one.</summary>
+        void UpdateSurfaces()
+        {
+            openAgain = DateTime.MaxValue;
+            if (surfaces == null || !pictures)
+                return;
+            pictureless.IntersectWith(forms.Keys);
+            foreach (CoherenceWindow f in forms.Values.Where(f => !pictureless.Contains(f.Mac.Id)))
+            {
+                if (f.OpenSurface(surfaces))
+                    continue;
+                if (!surfaces.Answered)
+                {
+                    // The VM's window is busy: again in a moment.
+                    openAgain = DateTime.UtcNow.AddSeconds(1);
+                    break;
+                }
+                pictureless.Add(f.Mac.Id);
+            }
+            SendPictures();
+            UpdateFollows();
+        }
+
+        void SendPictures()
+        {
+            // One that rests is drawn without macOS's side, or not at all: no pictures are taken of it meanwhile.
+            var list = forms.Values.Where(f => f.SurfaceName != 0).OrderBy(f => f.Mac.Id).Select(f => new Dictionary<string, object>
+            {
+                ["id"] = f.Mac.Id, ["surface"] = SurfaceText(f.SurfaceName), ["rests"] = f.PicturesRest,
+            }).ToArray();
+            string now = string.Join(",", list.Select(w => w["id"] + ":" + w["surface"] + ":" + w["rests"]));
+            if (now == picturesOf)
+                return;
+            picturesOf = now;
+            Session.Send(AgentMessage.WindowPictures, new Dictionary<string, object> { ["on"] = true, ["windows"] = list });
+        }
+
         // ------------------------------------------------------------- mapping
 
         public Rectangle ToScreen(double x, double y, double w, double h)
@@ -779,6 +1111,10 @@ namespace VMacM.App
 
         public double MenuBarHeight => menuBarHeight;
         public double ScreenWidth => screenW;
+        /// <summary>Where macOS's screen starts on Windows', and the pixels macOS has for one of its points.</summary>
+        public double OriginX => originX;
+        public double OriginY => originY;
+        public double MacPixels => macPixels;
         /// <summary>Pixels of Windows' screen for a point of macOS's.</summary>
         public double Scale => scale;
         public IntPtr Source => source;
@@ -848,7 +1184,12 @@ namespace VMacM.App
             "\"" + AppLink.AppExe + "\" launch " + Vm.Name + " " + w.Bundle;
     }
 
-    /// <summary>A macOS window on the Windows desktop: a live picture of it, which passes on the mouse.</summary>
+    /// <summary>
+    /// A macOS window on the Windows desktop: a live picture of it, which passes on the mouse. The
+    /// picture is macOS's own of the window, from a surface (Composition.cs), where macOS's side sends
+    /// one; until the first came, and wherever there is none, it is the part of the VM's picture where
+    /// the window is.
+    /// </summary>
     sealed class CoherenceWindow : Form
     {
         readonly CoherenceController owner;
@@ -871,6 +1212,19 @@ namespace VMacM.App
         Size shapedSize;
         double[] shapedRadii;
         List<Win32.RECT> bands;
+        // The window's own picture, and whether the window shows it: then it has no thumbnails.
+        SurfacePicture own;
+        bool ownShown;
+        // Until when a new window waits for that picture before it shows at all.
+        DateTime firstUntil = DateTime.MaxValue;
+        bool waits;
+        // Whether the driver draws the window from macOS's whole screen: the rule, what the driver was told last, and when to
+        // ask it again where it did not; and whether the mouse holds the window's title bar or an edge.
+        readonly FollowRule rule;
+        bool follows, held;
+        string followsAt;
+        DateTime askAgain;
+        int refusals;
 
         public CoherenceWindow(CoherenceController owner, MacWindow mac)
         {
@@ -878,6 +1232,7 @@ namespace VMacM.App
             Mac = mac;
             overlay = mac.Layer != 0;
             bare = overlay || mac.IsSystemUi;
+            rule = new FollowRule(overlay);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = !bare;
@@ -957,15 +1312,234 @@ namespace VMacM.App
         {
             base.OnHandleCreated(e);
             bands = null;
-            // Windows rounds the window a little and gives it its shadow: DWMWCP_ROUNDSMALL for menus,
-            // DWMWCP_ROUND for windows. macOS's own corners are rounder, and cut within these.
-            int round = bare ? 3 : 2;
-            Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
+            RoundCorners(true);
             UpdatePicture();
+        }
+
+        /// <summary>
+        /// Windows rounds the window a little and gives it its shadow: DWMWCP_ROUNDSMALL for menus,
+        /// DWMWCP_ROUND for windows. macOS's own corners are rounder, and cut within these. A picture of
+        /// macOS's has its corners and its shadow: Windows adds none (DWMWCP_DONOTROUND).
+        /// </summary>
+        void RoundCorners(bool windows)
+        {
+            int round = !windows ? 1 : bare ? 3 : 2;
+            Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
+        }
+
+        // --------------------------------------------------------- its own picture
+
+        /// <summary>The name of the window's surface, which macOS's side presents its pictures under; 0 where it has none.</summary>
+        public ulong SurfaceName => own?.Name ?? 0;
+
+        /// <summary>Gives the window a surface for a picture of its own, which shows as its first picture came. False where there is none to have.</summary>
+        public bool OpenSurface(WindowSurfaces surfaces)
+        {
+            if (own != null)
+                return true;
+            if (!IsHandleCreated || closingNow)
+                return false;
+            own = SurfacePicture.For(this, overlay, surfaces, PictureCame);
+            PlaceOwn();
+            return own != null;
+        }
+
+        /// <summary>The window shows its part of the VM's picture again.</summary>
+        public void CloseSurface()
+        {
+            if (own == null)
+                return;
+            SurfacePicture gone = own;
+            own = null;
+            follows = false;
+            followsAt = null;
+            if (!closingNow)
+            {
+                if (ownShown)
+                    ShowPart();
+                ShowAnyway();
+            }
+            ownShown = false;
+            gone.Dispose();
+        }
+
+        /// <summary>The window shows a part of the VM's whole picture.</summary>
+        public bool ShowsWhole => !ownShown && !waits && Visible && WindowState != FormWindowState.Minimized;
+
+        /// <summary>A window of glass that the driver can't draw from macOS's whole screen: its own picture is grey, so it is cut out of the VM's picture.</summary>
+        public bool LacksScreen => own != null && rule.Glass && rule.Follows && refusals >= Refused && WindowState != FormWindowState.Minimized;
+
+        /// <summary>The driver's refusals in a row that count: it may just have taken a picture of another size, of which it tells next.</summary>
+        const int Refused = 3;
+
+        /// <summary>macOS's side takes no pictures of the window now: the driver draws it from macOS's whole screen, or nobody sees it.</summary>
+        public bool PicturesRest => ownShown && (follows && rule.Rests || WindowState == FormWindowState.Minimized);
+
+        /// <summary>Whether the window is opaque all over, as macOS's side says.</summary>
+        public bool Solid { set => rule.Solid = value; }
+
+        /// <summary>
+        /// A new window shows with its own picture, which macOS's side sends within a few frames, rather than as a part of
+        /// the VM's picture first: CheckFirst ends the wait. False where it has no surface.
+        /// </summary>
+        public bool ShowWithPicture(WindowSurfaces surfaces)
+        {
+            waits = true;
+            DropPicture();
+            if (!OpenSurface(surfaces))
+            {
+                waits = false;
+                return false;
+            }
+            firstUntil = DateTime.UtcNow.AddMilliseconds(250);
+            // Where it lies in macOS decides whether its first picture takes the screen's pixels (UpdateFollow).
+            owner.UpdateFollows();
+            return true;
+        }
+
+        /// <summary>A window whose picture does not come shows as a part of the VM's picture.</summary>
+        public void CheckFirst(DateTime now)
+        {
+            if (waits && now >= firstUntil)
+                ShowAnyway();
+        }
+
+        void ShowAnyway()
+        {
+            if (!waits)
+                return;
+            waits = false;
+            if (!ownShown)
+                owner.NeedWhole();
+            ShowFirst(owner.OwnsForeground() && Mac.Layer == 0 && Mac.Id == owner.FrontWindow);
+        }
+
+        /// <summary>
+        /// Has the driver draw the window from macOS's whole screen while it lies @open there, but for @holes, and from its
+        /// own pictures else (FollowRule). True where that changed what macOS's side has to send.
+        /// </summary>
+        public bool UpdateFollow(DateTime now, bool front, bool open, List<PixelEdges> holes, bool dragging)
+        {
+            rule.Attached = Mac.Parent != 0;
+            rule.Update(now, new PixelEdges(Mac.WholeX, Mac.WholeY, Mac.WholeX + Mac.WholeW, Mac.WholeY + Mac.WholeH), front, open, held, ownShown, dragging);
+            if (own != null && rule.Follows && WindowState != FormWindowState.Minimized)
+            {
+                Rectangle place = InPixels(new PixelEdges(Mac.WholeX, Mac.WholeY, Mac.WholeX + Mac.WholeW, Mac.WholeY + Mac.WholeH));
+                List<Rectangle> left = holes.Select(InPixels).ToList();
+                Shape shape = rule.Glass ? Shape.Glass : Shape.Window;
+                string at = shape.ToString() + place + string.Concat(left);
+                // Only a picture of the window's size tells its shape there: until it comes, the driver goes on as before.
+                bool fits = !own.Ready || own.Pictured == place.Size;
+                if (fits && (at != followsAt || (!follows && now >= askAgain)))
+                {
+                    followsAt = at;
+                    follows = own.Follow(place, left, shape);
+                    refusals = follows ? 0 : refusals + 1;
+                    askAgain = follows ? DateTime.MinValue : now.AddSeconds(refusals < Refused ? 0.1 : 1);
+                }
+            }
+            else if (follows || followsAt != null)
+            {
+                // Its own last picture shows at once where macOS's side went on with them; else it keeps what it
+                // shows until the next one comes.
+                follows = false;
+                followsAt = null;
+                own?.Unfollow(!restsTold && now - runs >= FollowRule.Still);
+            }
+            bool was = restsTold;
+            restsTold = PicturesRest;
+            if (was && !restsTold)
+                runs = now;
+            return was != restsTold;
+        }
+
+        // Whether macOS's side was told to take no pictures of the window, and since when it takes them.
+        bool restsTold;
+        DateTime runs = DateTime.UtcNow;
+
+        Rectangle InPixels(PixelEdges e)
+        {
+            double p = owner.MacPixels;
+            int left = (int)Math.Round(e.Left * p), top = (int)Math.Round(e.Top * p);
+            return new Rectangle(left, top, (int)Math.Round(e.Right * p) - left, (int)Math.Round(e.Bottom * p) - top);
+        }
+
+        /// <summary>The mouse took hold of the title bar or of an edge, with which a person moves and sizes a window, or let go.</summary>
+        void Held(ref Message m)
+        {
+            const int WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_LBUTTONDBLCLK = 0x203, WM_CAPTURECHANGED = 0x215;
+            bool before = held;
+            if (m.Msg == WM_LBUTTONDOWN || m.Msg == WM_LBUTTONDBLCLK)
+            {
+                long at = (long)m.LParam;
+                double x = (short)(at & 0xFFFF) / owner.Scale, y = (short)((at >> 16) & 0xFFFF) / owner.Scale;
+                held = y < TitleBar || x < EdgeRoom || x > Mac.W - EdgeRoom || y > Mac.H - EdgeRoom;
+            }
+            else if (m.Msg == WM_LBUTTONUP || m.Msg == WM_CAPTURECHANGED)
+                held = false;
+            if (held && !before)
+                owner.UpdateFollows();
+        }
+
+        // In macOS's points: a title bar with a toolbar in it, and how far from an edge macOS takes hold of it.
+        const double TitleBar = 52, EdgeRoom = 8;
+
+        /// <summary>The first whole picture came, or one of another size, or macOS has none of the window any more.</summary>
+        void PictureCame()
+        {
+            if (own == null || closingNow || !IsHandleCreated)
+                return;
+            if (!own.Ready)
+            {
+                follows = false;
+                followsAt = null;
+                owner.NeedWhole();
+                ShowPart();
+                own.Hide();
+                return;
+            }
+            if (ownShown)
+            {
+                // Of another size: the driver can draw the window from macOS's screen at that size now.
+                owner.UpdateFollows();
+                return;
+            }
+            ownShown = true;
+            // The window's shape would cut the picture's corners, which fade out over a pixel.
+            Win32.SetWindowRgn(Handle, IntPtr.Zero, true);
+            int line = Win32.DWMWA_COLOR_NONE;
+            Win32.DwmSetWindowAttribute(Handle, Win32.DWMWA_BORDER_COLOR, ref line, 4);
+            RoundCorners(false);
+            PlaceOwn();
+            // Over the part of the VM's picture, which goes once Windows shows the window's own.
+            own.Show();
+            DropPicture();
+            ShowAnyway();
+        }
+
+        void ShowPart()
+        {
+            ownShown = false;
+            bands = null;
+            RoundCorners(true);
+            UpdatePicture();
+        }
+
+        void PlaceOwn()
+        {
+            if (own == null || WindowState == FormWindowState.Minimized)
+                return;
+            // Where Windows moved the window itself (Snap), the picture goes with it, until macOS's window has followed.
+            Rectangle there = owner.ToScreen(Mac.X, Mac.Y, Mac.W, Mac.H), here = Bounds;
+            own.Place(Mac.WholeX, Mac.WholeY, Mac.WholeW, Mac.WholeH, owner.OriginX + here.Left - there.Left, owner.OriginY + here.Top - there.Top,
+                owner.Scale, owner.MacPixels, here);
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
+            own?.Dispose();
+            own = null;
+            ownShown = follows = false;
             DropPicture();
             base.OnHandleDestroyed(e);
         }
@@ -990,7 +1564,7 @@ namespace VMacM.App
         /// </summary>
         void UpdatePicture()
         {
-            if (!IsHandleCreated)
+            if (!IsHandleCreated || ownShown || waits)
                 return;
             Win32.GetClientRect(Handle, out var client);
             var size = new Size(client.Width, client.Height);
@@ -1116,6 +1690,7 @@ namespace VMacM.App
             if (overlay)
                 Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, 0, 0, 0, 0, Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
             UpdatePicture();
+            PlaceOwn();
         }
 
         public void SetIcon(Icon icon, string iconFile)
@@ -1154,6 +1729,7 @@ namespace VMacM.App
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            CloseSurface();
             DropPicture();
             base.OnFormClosed(e);
         }
@@ -1183,14 +1759,20 @@ namespace VMacM.App
 
         protected override void WndProc(ref Message m)
         {
+            if (!bare)
+                Held(ref m);
             if (Pointer.Handle(ref m, this, owner, bare ? 0 : Mac.Id) || KeyMessages.Handle(ref m, owner))
                 return;
             base.WndProc(ref m);
             const int WM_WINDOWPOSCHANGED = 0x47;
-            if (m.Msg == WM_WINDOWPOSCHANGED && !placing && !bare && !closingNow && IsHandleCreated)
+            if (m.Msg == WM_WINDOWPOSCHANGED && !placing && !closingNow && IsHandleCreated)
             {
-                moved.Stop();
-                moved.Start();
+                PlaceOwn();
+                if (!bare)
+                {
+                    moved.Stop();
+                    moved.Start();
+                }
             }
         }
 
@@ -1235,6 +1817,9 @@ namespace VMacM.App
 
         readonly CoherenceController owner;
         IntPtr thumbnail;
+        // The strip's surface, which the driver draws from macOS's whole screen, where windows have surfaces; and what it shows.
+        SurfacePicture surface;
+        Rectangle surfaceOf;
         bool closingNow;
         bool docked;
         Rectangle dockedAt;
@@ -1273,8 +1858,76 @@ namespace VMacM.App
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if (Win32.DwmRegisterThumbnail(Handle, owner.Source, out thumbnail) != 0)
+            TakeThumbnail();
+        }
+
+        void TakeThumbnail()
+        {
+            if (thumbnail == IntPtr.Zero && Win32.DwmRegisterThumbnail(Handle, owner.Source, out thumbnail) != 0)
                 thumbnail = IntPtr.Zero;
+        }
+
+        void DropThumbnail()
+        {
+            if (thumbnail != IntPtr.Zero)
+                Win32.DwmUnregisterThumbnail(thumbnail);
+            thumbnail = IntPtr.Zero;
+        }
+
+        /// <summary>Has the strip show macOS's menu bar from a surface of its own. True once it does, and shows no part of the VM's whole picture any more.</summary>
+        public bool ShowSurface(WindowSurfaces surfaces)
+        {
+            if (!IsHandleCreated || closingNow)
+                return false;
+            if (surface == null)
+            {
+                surface = SurfacePicture.For(this, true, surfaces, SurfaceCame, shadowed: false);
+                surfaceOf = Rectangle.Empty;
+                if (surface == null)
+                    return false;
+            }
+            double p = owner.MacPixels;
+            var of = new Rectangle(0, 0, (int)Math.Round(owner.ScreenWidth * p), (int)Math.Round(owner.MenuBarHeight * p));
+            if (of != surfaceOf)
+                surfaceOf = surface.Follow(of, new Rectangle[0], Shape.Plain) ? of : Rectangle.Empty;
+            PlaceSurface();
+            return surfaceOf == of && surface.Ready;
+        }
+
+        void SurfaceCame()
+        {
+            if (surface == null || closingNow)
+                return;
+            if (surface.Ready)
+            {
+                PlaceSurface();
+                surface.Show();
+                DropThumbnail();
+                return;
+            }
+            surfaceOf = Rectangle.Empty;
+            owner.NeedWhole();
+            TakeThumbnail();
+            Place();
+            surface.Hide();
+        }
+
+        void PlaceSurface() =>
+            surface?.Place(0, 0, owner.ScreenWidth, owner.MenuBarHeight, owner.OriginX, owner.OriginY, owner.Scale, owner.MacPixels, Bounds);
+
+        /// <summary>The strip shows its part of the VM's whole picture again.</summary>
+        public void CloseSurface()
+        {
+            if (surface == null)
+                return;
+            SurfacePicture gone = surface;
+            surface = null;
+            if (!closingNow && IsHandleCreated)
+            {
+                TakeThumbnail();
+                Place();
+            }
+            gone.Dispose();
         }
 
         public void ShowStrip()
@@ -1328,6 +1981,7 @@ namespace VMacM.App
             Reserve(r);
             if (Bounds != r)
                 Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Win32.SWP_NOACTIVATE);
+            PlaceSurface();
             if (thumbnail == IntPtr.Zero)
                 return;
             var p = new Win32.DWM_THUMBNAIL_PROPERTIES
@@ -1362,9 +2016,8 @@ namespace VMacM.App
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             SetDocked(false);
-            if (thumbnail != IntPtr.Zero)
-                Win32.DwmUnregisterThumbnail(thumbnail);
-            thumbnail = IntPtr.Zero;
+            CloseSurface();
+            DropThumbnail();
             base.OnFormClosed(e);
         }
 

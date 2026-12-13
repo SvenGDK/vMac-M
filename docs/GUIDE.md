@@ -42,7 +42,7 @@ Each feature of vMac-M in detail. [README.md](../README.md) has the overview and
 
 The Control Center shows each VM as a tile with its icon, its state and its hardware, grouped by the groups you give them, then the templates and the archived VMs. Double-click a VM to start it or to bring it to the front. Right-click it, or open the **VM** menu, for everything you can do with it. The search box finds VMs by name, group and description.
 
-<p align="center"><img src="images/vm-menu.png" width="640" alt="The Control Center's VM menu: show, Coherence, shut down, restart, pause, reset, turn off, open a file in macOS, save a picture of the screen, permissions, tools, settings, snapshots, USB devices, clone, back up, archive, folder, delete"></p>
+<p align="center"><img src="images/vm-menu.png" width="640" alt="The Control Center's VM menu: show, full screen, Coherence, shut down, restart, pause, reset, turn off, open a file in macOS, save a picture of the screen, permissions, tools, settings, snapshots, USB devices, clone, back up, archive, folder, delete"></p>
 
 | Menu | |
 |---|---|
@@ -72,15 +72,27 @@ At each start, macOS waits at its login window until you sign in. vMac-M's agent
 
 **Pictures a second.** macOS draws a picture for each refresh of its display while anything on it moves, and its emulated processor needs about 10 ms for one. So macOS's display runs at 60 pictures a second by default, also on a 144 or 240 Hz screen, where it used to keep one processor busy all the time and still reach only 75. **Settings > Hardware > Pictures a second** offers 120, and as many as the PC's screen shows; `vmacmctl set VM --display-refresh` takes any number from 24 to 480. On a screen whose rate is no multiple of the number, the display takes the nearest whole part of the screen's rate: 72 on a 144 Hz screen, 55 on 165 Hz. The setting counts from the VM's next start.
 
+**Full screen.** **Ctrl+Alt+Enter** makes macOS's window cover the screen it is on, and brings it back. The same is in the window's menu (right-click its title bar) and in the VM's menu of the Control Center; `vmacmctl window VM --full-screen on` does it from a command. **Settings > General > Full screen** opens the window so at each start. With nothing of Windows over it, the window's pictures go to the screen without Windows' desktop in between, which shortens the way from a key or a click to what you see.
+
+**G-SYNC, FreeSync and Adaptive-Sync.** Where the screen can wait for a picture, macOS in full screen uses it: the screen shows each picture as macOS finishes it, in place of at its next fixed refresh, so 75 pictures a second run as evenly on a 240 Hz screen as 60 or 120. From the first time on, System Settings > Displays in macOS offers a variable rate beside the fixed ones: with it, full-screen games and video apps choose a rate of their own. For G-SYNC, turn it on for windowed and full-screen mode in NVIDIA's app or control panel. While macOS shows in a window, the screen keeps its own rate on most PCs, as Windows' desktop draws all windows at one. **Settings > Hardware > Variable refresh**, or `vmacmctl set VM --variable-refresh off`, turns it off; a range such as `48-144` names the rates of a screen that Windows does not tell them of.
+
+**Colors and HDR.** macOS draws in Display P3 on most Macs, which holds more colors than sRGB. On a screen whose colors Windows manages (**Use HDR** or **Automatically manage color for apps** in Windows' Settings > System > Display), macOS's display is a Display P3 one and its colors reach the screen whole. With **Use HDR** on, macOS's display is an HDR one too: photos, videos and apps draw brighter than white, and white is as bright as Windows' own (**SDR content brightness** in Windows' settings). macOS draws for a screen five times as bright as white. Where yours gives less, vMac-M fits the brightest parts to it, so that nothing is cut off. HDR can be switched on and off while macOS runs. Elsewhere the display stays sRGB, as the screen shows every picture as sRGB. **Settings > Hardware > Colors**, or `vmacmctl set VM --display-colors p3`, gives a wide color screen that Windows does not manage the same colors. In Coherence, each window of macOS shows in the colors of the screen it is on. Pictures you take of macOS's screen are sRGB in any case.
+
+<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the display at rest, variable refresh and colors; the graphics adapter and SSH from Windows follow below"></p>
+
+**Shaders.** Each Metal shader of macOS and its apps is translated and compiled for your graphics adapter the first time it draws. vMac-M keeps the results in `cache\graphics` of its data folder and has those of earlier starts ready in the background as a VM starts, so that windows and animations do not wait for them a second time. A new graphics driver compiles them anew.
+
+**While you look elsewhere.** A window of macOS that nobody can see (minimized, covered by other windows, or the PC locked) rests at one picture a second after ten seconds, so the graphics adapter idles with it; a minimized one also gives back its buffers. Both are there again the moment it shows.
+
 ## Coherence
 
-In Coherence the VM's window stays, hidden from the screen and as large as the screen it was on, and macOS draws on in it. vMac-M shows each window of macOS in a window of Windows of the same size and place, with a live picture of that part of macOS's screen, and passes the mouse and the keyboard on to macOS.
+In Coherence the VM's window stays, hidden from the screen and as large as the screen it was on, and macOS draws on in it. vMac-M shows each window of macOS in a window of Windows of the same size and place, with a live picture of it, and passes the mouse and the keyboard on to macOS.
 
 <p align="center"><img src="images/coherence.jpg" width="900" alt="Finder and Terminal of macOS on the Windows desktop, with their taskbar buttons and macOS's menu bar"></p>
 
 - Each macOS window has its own button on the taskbar, with its app's icon. The buttons of one app group together, as Windows groups its own apps.
 - **Pin to taskbar** on such a button pins the macOS app. The pinned button opens the app, and starts the VM in Coherence first where it is off.
-- Each window has the rounded corners macOS gives it, in macOS's own shape, and Windows' shadow.
+- Each window has the rounded corners macOS gives it, in macOS's own shape, and macOS's shadow.
 - macOS's menu bar shows at the top of the screen while one of its windows is in front. **Settings > Show macOS's menu bar in Coherence** in the Control Center turns it off.
 - **Settings > Always show Finder's menu bar in Coherence** keeps the bar on screen all the time, also while no window of macOS is open or in front: Finder's menus, the Apple menu, Spotlight and the Control Center of macOS stay in reach without a Terminal. The bar then takes its row at the top of the screen as the taskbar takes its own at the bottom: Windows' maximized windows end below it. A program of Windows that fills the whole screen, such as a game or a video, covers it.
 - Menus, pop-ups and notifications of macOS show above the other windows, where macOS puts them.
@@ -91,11 +103,19 @@ In Coherence the VM's window stays, hidden from the screen and as large as the s
 
 **The keyboard and the mouse.** While a macOS window is in front, every key goes to macOS, as the shortcut the VM's keymap makes of it ([Shortcuts of Windows in macOS](#shortcuts-of-windows-in-macos)). The Windows key is Command. **Alt+Tab** switches between the windows of Windows and macOS alike, **Ctrl+Esc** opens the Start menu, and the volume and media keys stay with Windows. What Windows types without keys, from its emoji panel or an input method, doesn't reach macOS: use macOS's own there, **Control+Command+Space** for emoji and the input sources of System Settings > Keyboard. The wheel and the touchpad scroll as in Windows: Windows turns them as you set it, and vMac-M turns macOS's **Natural scrolling** off once for each account, so that macOS doesn't turn them round again. System Settings > Mouse turns it on where you prefer it.
 
+**Each window whole.** Each macOS window shows from a picture of its own: whole, whatever covers it in macOS, with macOS's round corners, its shadow on the Windows desktop, and what is translucent in it, such as a Terminal window with a clear background. Windows' own windows lie between macOS's windows as between any others. macOS's window server draws the pictures, and they go from macOS's graphics memory to Windows' desktop without leaving the graphics card: a pixel of macOS is a pixel of Windows, unless Windows scales the picture.
+
+macOS draws a window a second time for a picture of its own. So a window that lies open in macOS, with nothing of macOS's over it, takes its pixels from the picture of macOS's whole screen, which has them already: the window you work in is as fast as macOS's own screen. Only the windows behind it have macOS draw them once more, and only when something in them changes. Menus and popovers of macOS 27 are of glass, which mixes with what lies behind it, so they take their pixels from the whole screen too; a popover that another app's window covers in macOS is plain grey meanwhile.
+
+macOS asks for the permission to record the screen for it, for **vMac-M Windows**, a small app of vMac-M's tools with no window and nothing in the Dock: see **Permissions** below. Until you allow it, and with **Show each macOS window from a picture of its own** turned off in the VM's **Settings > Coherence** (or `vmacmctl set VM --window-surfaces off`), vMac-M cuts each window out of the picture of macOS's whole screen: another macOS window that covers a part of it shows in it, and its shadow is Windows'.
+
 **Permissions.** macOS lets vMac-M raise, move and close its windows, and read their titles, only with the permission **Accessibility**. Without it, Coherence shows the windows without titles, and a click on a window that another covers in macOS brings its app to the front first. To allow it: in the Control Center, right-click the running VM and choose **Ask macOS for permissions**. The VM switches to its window and macOS asks: choose **Open System Settings**, switch **vMac-M Agent** on under Device Control and Data Access (Accessibility before macOS 27), confirm with your macOS password, then choose **Coherence** again. vMac-M's agent notices the permission within seconds and starts again with it.
 
 <p align="center"><img src="images/macos-accessibility.png" width="560" alt="macOS's System Settings, Device Control and Data Access: vMac-M Agent switched on"></p>
 
-The permission stays through updates of vMac-M's tools: each VM signs its agent with a certificate of its own, made at the first installation, and macOS knows the agent by it. An entry **vmac-agent** in that list comes from an earlier build of the tools: remove it with **-**.
+For each window whole, macOS asks for a second permission, **Screen & System Audio Recording**. **Ask macOS for permissions** asks for it too: choose **Open System Settings**, and switch **vMac-M Windows** on under Screen & System Audio Recording (Screen Recording before macOS 15). vMac-M Windows takes no sound. macOS looks at this permission as a program starts; vMac-M's agent starts vMac-M Windows again every few seconds for a while after you were asked, so Coherence takes the permission up within moments. At its first pictures macOS asks once more whether vMac-M Windows may "bypass the system private window picker": choose **Allow**. macOS repeats this question every 30 days, for every program that takes pictures of windows. vMac-M Windows hands the pictures to the VM's graphics driver and to nothing else: no picture leaves your PC, and none is written to a disk.
+
+The permissions stay through updates of vMac-M's tools: each VM signs its agent and vMac-M Windows with a certificate of its own, made at the first installation, and macOS knows them by it. An entry **vmac-agent** in the list of Accessibility comes from an earlier build of the tools: remove it with **-**.
 
 **What Coherence takes from macOS.** Coherence shows the main display of macOS. The Dock stays hidden: the taskbar takes its place. When macOS restarts or signs out, the VM switches to its window, and back to Coherence once you signed in.
 
@@ -266,7 +286,7 @@ macOS uses the internet connection of the PC, whichever Windows has, and shows i
 
 - **SSH:** set a number in **Settings > Hardware > SSH from Windows**, such as 2222, and turn on **Remote Login** in macOS's System Settings > General > Sharing. `ssh -p 2222 you@localhost` then reaches macOS; `vmacmctl enter VM` opens the same shell. Each VM needs a number of its own: a clone gets none until you give it one.
 
-<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the display at rest, the graphics adapter and SSH from Windows"></p>
+<p align="center"><img src="images/settings-hardware-2.png" width="520" alt="The lower part of the Hardware tab: the display at rest, variable refresh, colors, the graphics adapter, and SSH from Windows"></p>
 - **Folders shared over the network:** in Finder, Command+K and `smb://10.0.2.2` reach the folders that Windows shares; macOS asks for your user name and password of Windows. Shared folders of the VM's settings are quicker.
 
 ## New VMs
@@ -335,7 +355,7 @@ The backup folder is `vMac-M Backups` in your user folder. **Settings > Backup f
 
 Each VM waits its delay first, counted from the start of vMac-M or the service. Different delays start VMs one after another, so that Windows starts quickly.
 
-<p align="center"><img src="images/settings-general.png" width="520" alt="The General tab of a VM's settings: name, group, icon, how it starts, and starting with Windows"></p>
+<p align="center"><img src="images/settings-general.png" width="520" alt="The General tab of a VM's settings: name, group, icon, how it starts, full screen, and starting with Windows"></p>
 
 ## Icons and groups
 
@@ -400,16 +420,19 @@ The PC's graphics adapter draws macOS's screen, and decodes and encodes its vide
 
 | | |
 |---|---|
-| Decoding | H.264 and HEVC; AV1 where the adapter decodes it |
-| Encoding | H.264 in the Constrained Baseline, Main and High profiles; HEVC in Main and Main 10 (10 bits). Tested up to 3840x2160. |
+| Decoding | H.264, HEVC and AV1, in 8 and 10 bits, as the adapter decodes them. AV1 with film grain too. |
+| Encoding | H.264 in the Constrained Baseline, Main and High profiles; HEVC in Main and Main 10 (10 bits); AV1 in Main, with 8 and 10 bits, where the adapter encodes it (GeForce RTX 40, Radeon RX 7000, Intel Arc and later). Tested up to 3840x2160. |
+| The pictures' way | A picture goes from the decoder into macOS's textures, and from macOS's textures into the encoder, within the adapter's memory. The processor does not touch it, and it does not cross the bus. |
 | What uses it | Every app that asks VideoToolbox for an encoder. Tested with macOS's `avconvert`, the recordings of Xcode's Simulator (`vmacmctl xcode-simulator record`) and a test program that decodes each picture again and compares it. |
 | Adapters | NVIDIA and Intel, tested with a GeForce RTX 4080 SUPER and an Intel UHD Graphics 770. An AMD adapter goes the same way and is not tested. |
 
-As a VM starts, vMac-M's graphics card tries each encoder profile with two small pictures and offers macOS those the driver codes; the VM's log says which (`logs` in the VM's folder, the line with "encoders"). An app that asks for a profile the adapter lacks gets macOS's software encoder, as before.
+As a VM starts, vMac-M's graphics card tries each encoder profile with two small pictures and offers macOS those the driver codes; the VM's log says which (`logs` in the VM's folder, the line with "encoders"). An app that asks for a profile the adapter lacks gets macOS's software encoder, as before. macOS has no AV1 encoder of its own, so without one on the adapter, AV1 encoding is not there at all. Apps write AV1 into QuickTime movies (`.mov`): macOS refuses it in MP4 files.
+
+In macOS on the RTX 4080 SUPER, a test program played AV1 at 181 pictures a second in 3840x2160 and 345 in 1920x1080, each picture taken into a Metal texture and drawn, and encoded 106 and 206.
 
 Eight encoders run at once on an adapter; a ninth gets the software encoder. NVIDIA's driver allows 12 encoder sessions on a PC, counting those of other programs such as a screen recorder.
 
-**Which adapter.** On a PC with a graphics card and a processor with graphics of its own, a VM takes the graphics card. **Settings > Hardware > Graphics adapter**, or `vmacmctl set VM --gpu NAME`, gives it the other one, from the VM's next start; `vmacmsrvctl info` lists the adapters. The adapter the PC's screen is plugged into shows the picture with the least effort.
+**Which adapter.** On a PC with a graphics card and a processor with graphics of its own, a VM takes the graphics card. **Settings > Hardware > Graphics adapter**, or `vmacmctl set VM --gpu NAME`, gives it the other one, from the VM's next start; `vmacmsrvctl info` lists the adapters. **Automatic: the one of the window's screen** (`--gpu monitor`) takes the adapter that drives the screen the VM's window opens on, so no picture crosses from one adapter to the other: that suits a laptop with two. The window opens on the screen it was last on. A running VM keeps its adapter: macOS's graphics memory lives on it.
 
 ## Disk cleanup
 
@@ -502,6 +525,7 @@ vMac-M puts its tools into macOS at the installation, and anew where vMac-M brin
 | Tool | |
 |---|---|
 | vMac-M Agent | Runs in the session of the person signed in. Shares the clipboard, tells vMac-M where macOS's windows are for Coherence, passes on macOS's notifications, drops what you drag in from Windows and copies out what you drag to it, sets up the Docker context, and turns Natural scrolling off once for each account. Its log is `~/Library/Logs/vMac-M/agent.log`; the copies of dropped files are in `~/Library/Caches/vMac-M/Drops`. |
+| vMac-M Windows | Takes the pictures of macOS's windows, one by one, while the VM is in Coherence, and hands them to the VM's graphics driver. An app, as macOS lets apps alone record the screen; macOS starts it as the agent asks for it, and it ends with Coherence. |
 | vMac-M Shared Folders | Mounts the shared folders, and starts the agent where macOS puts its start off. Its log is `/Library/Logs/vMac-M-shares.log`. |
 | vMac-M Docker | Passes the connections of the socket `/var/run/vmac-m-docker.sock` on to vMac-M's Docker bridge on Windows. macOS starts it for each connection. Its log is `/Library/Logs/vMac-M-docker.log`. |
 | vmac-xcode | With the developer tools: builds, runs and debugs for Visual Studio, Visual Studio Code, the JetBrains IDEs and `vmacmctl xcode-...`. Its log is `/var/log/vmac-xcode.log`. |

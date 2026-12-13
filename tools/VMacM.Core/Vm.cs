@@ -122,6 +122,12 @@ namespace VMacM
         /// </summary>
         public bool DragAndDrop { get; set; } = true;
         /// <summary>
+        /// Whether Coherence shows each of macOS's windows from a picture of its own, whole and with macOS's shadow,
+        /// which macOS's window server draws and the graphics card holds (Composition.cs). macOS asks for Screen Recording
+        /// for it, once; without it, and with this off, each window is cut out of the picture of macOS's whole screen.
+        /// </summary>
+        public bool WindowSurfaces { get; set; } = true;
+        /// <summary>
         /// Whether macOS may open its files in programs of Windows: "Open in Windows" in Finder's
         /// Open With, and vmac-open (WindowsOpen.cs). Off until the person allows it; vMac-M's app
         /// asks at the first file.
@@ -129,6 +135,8 @@ namespace VMacM
         public bool OpenInWindows { get; set; }
         /// <summary>window, coherence or headless</summary>
         public string StartupView { get; set; } = "window";
+        /// <summary>The VM's window covers its screen as it opens (VmWindow.cs).</summary>
+        public bool FullScreen { get; set; }
         /// <summary>
         /// The most pictures a second macOS's display shows, in hertz; 0: as many as the PC's screen.
         /// macOS draws one for each refresh while anything on its screen moves, and its emulated
@@ -142,6 +150,18 @@ namespace VMacM
         /// shows none of macOS's windows. Off for a VM whose jobs test Mac apps by their windows, which draw at that rate then.
         /// </summary>
         public bool DisplayRest { get; set; } = true;
+        /// <summary>
+        /// Which adapter draws macOS where the VM names none (Picture.cs): "monitor", the one that drives the screen its
+        /// window opens on, or "power-saving", the processor's own before a graphics card. Null: a graphics card first.
+        /// </summary>
+        public string GpuRule { get; set; }
+        /// <summary>The colors of macOS's display: "auto" (those of the PC's screen), "srgb" or "p3".</summary>
+        public string DisplayColors { get; set; } = "auto";
+        /// <summary>
+        /// Whether a G-SYNC, FreeSync or Adaptive-Sync screen may refresh as macOS's pictures come: "auto", "off", or the
+        /// screen's range of rates, such as "48-144", where Windows knows none of it.
+        /// </summary>
+        public string VariableRefresh { get; set; } = "auto";
         public bool RollbackMode { get; set; }
         /// <summary>off, logon (when you sign in to Windows) or service (as Windows starts)</summary>
         public string Autostart { get; set; } = "off";

@@ -175,8 +175,9 @@ function Build-Tools {
     }
     Build-VSCodeExtension $pack
     Build-JetBrainsPlugin $pack $version
-    Copy-Item "$Folder\guest\vmac-agent", "$Folder\guest\vmac-xcode", "$Folder\guest\vmac-docker", "$root\guest\mount-shares.sh",
-        "$root\guest\com.vmac-m.agent.plist", "$root\guest\com.vmac-m.shares.plist", "$root\guest\com.vmac-m.docker.plist",
+    Copy-Item "$Folder\guest\vmac-agent", "$Folder\guest\vmac-windows", "$Folder\guest\vmac-xcode", "$Folder\guest\vmac-docker", "$root\guest\mount-shares.sh",
+        "$root\guest\com.vmac-m.agent.plist", "$root\guest\com.vmac-m.windows.plist", "$root\guest\windows-Info.plist",
+        "$root\guest\com.vmac-m.shares.plist", "$root\guest\com.vmac-m.docker.plist",
         "$root\guest\vmac-open", "$root\guest\open-in-windows.applescript", "$root\macos\settings.sh" "$pack\guest"
     # The tools' version changes with any of their files: vMac-M then puts them into macOS again.
     $all = New-Object IO.MemoryStream

@@ -167,6 +167,7 @@ namespace VMacM.App
                 c.UpdateMenuBar();
                 // The keymap a person chose, and the rules of their own.
                 c.ReloadKeymap();
+                c.ReloadSurfaces();
             }
             foreach (VmSession s in Sessions.All)
                 AskIcons(s);
@@ -499,13 +500,26 @@ namespace VMacM.App
             // Accessibility: macOS offers Screen Recording only to apps, and the agent reads the titles through Accessibility.
             // The folders Windows shares, which macOS counts as network volumes: drag and drop reads and writes files there.
             bool folders = vm.Settings.DragAndDrop && Transfer.Has(vm);
-            s.Send(AgentMessage.Permissions, new Dictionary<string, object>
-            {
-                ["request"] = folders ? new[] { "accessibility", "sharedFolders" } : new[] { "accessibility" },
-            });
+            // The screen's recording for vMac-M Windows, an app of its own, which takes the pictures of macOS's windows one by one.
+            bool pictures = vm.Settings.WindowSurfaces;
+            var request = new List<string> { "accessibility" };
+            if (folders)
+                request.Add("sharedFolders");
+            if (pictures)
+                request.Add("windowPictures");
+            s.Send(AgentMessage.Permissions, new Dictionary<string, object> { ["request"] = request });
             Notify($"macOS asks in {vm.DisplayName}'s window: choose Open System Settings and switch vMac-M Agent on" +
+                   (pictures ? ", and vMac-M Windows under Screen & System Audio Recording, for each window whole and with its shadow" : "") +
                    (folders ? ", and choose Allow where it asks about files on a network volume, which drag and drop uses" : "") +
                    ". Then switch to Coherence again.");
+        }
+
+        /// <summary>macOS does not let vMac-M take pictures of single windows: the person hears once for a VM's run how to allow it.</summary>
+        public void TellPictures(Vm vm)
+        {
+            if (permissionsTold.Add(vm.Name + ":pictures"))
+                Notify($"In {vm.DisplayName}, allow vMac-M Windows in System Settings > Privacy & Security > Screen & System Audio Recording, and Coherence shows each " +
+                       "macOS window whole, with its shadow. The Control Center asks macOS for it: VM > Ask macOS for permissions.");
         }
 
         /// <summary>Opens a macOS app, as its pinned taskbar button asks: the VM starts in Coherence first where it is off.</summary>
@@ -834,6 +848,7 @@ namespace VMacM.App
                 hook = null;
             }
             permissionsTold.Remove(s.Vm.Name);
+            permissionsTold.Remove(s.Vm.Name + ":pictures");
             notifications.Forget(s.Vm);
             pendingOpen.Remove(s.Vm.Name);
             appOnly.Remove(s.Vm.Name);
@@ -901,6 +916,21 @@ namespace VMacM.App
                     {
                         if (coherence.TryGetValue(s.Vm.Name, out var c) && ReferenceEquals(c.Session, s))
                             c.OnWindows(json);
+                    });
+                    break;
+                case AgentMessage.Hello:
+                case AgentMessage.WindowPictures:
+                case AgentMessage.WindowsMoved:
+                    Post(() =>
+                    {
+                        if (!coherence.TryGetValue(s.Vm.Name, out var c) || !ReferenceEquals(c.Session, s))
+                            return;
+                        if (type == AgentMessage.Hello)
+                            c.OnAgent();
+                        else if (type == AgentMessage.WindowsMoved)
+                            c.OnMoved(json);
+                        else
+                            c.OnWindowPictures(json);
                     });
                     break;
                 case AgentMessage.Icon:

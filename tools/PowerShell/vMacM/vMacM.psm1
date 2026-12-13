@@ -682,7 +682,10 @@ function ConvertTo-VMacVM {
         Resolution         = Get-Text $Json 'resolution'
         DisplayRefresh     = [int](Get-Field $Json 'displayRefresh' 0)
         DisplayRest        = [bool](Get-Field $Json 'displayRest' $false)
+        FullScreen         = [bool](Get-Field $Json 'fullScreen' $false)
         GraphicsAdapter    = Get-Text $Json 'graphicsAdapter'
+        DisplayColors      = Get-Text $Json 'displayColors'
+        VariableRefresh    = Get-Text $Json 'variableRefresh'
         Disk               = Get-Text $Json 'disk'
         DiskFormat         = Get-Text $Json 'diskFormat'
         DiskBytes          = $bytes
@@ -690,6 +693,7 @@ function ConvertTo-VMacVM {
         AutostartDelay     = [int](Get-Field $Json 'autostartDelay' 0)
         SharedClipboard    = [bool](Get-Field $Json 'sharedClipboard' $false)
         DragAndDrop        = [bool](Get-Field $Json 'dragAndDrop' $false)
+        WindowSurfaces     = [bool](Get-Field $Json 'windowSurfaces' $false)
         OpenInWindows      = [bool](Get-Field $Json 'openInWindows' $false)
         Notifications      = Get-Text $Json 'notifications'
         Keymap             = Get-Text $Json 'keymap'
@@ -1571,8 +1575,9 @@ function Get-VMac {
     -Archived the archived VMs.
 
     A table shows the columns that say the most, and Format-List every value. The values are
-    the tools' own: GraphicsAdapter is auto, or the ID or name of the adapter set for the VM;
-    Notifications is coherence, always or off; Keymap is windows or mac.
+    the tools' own: GraphicsAdapter is auto, monitor, power-saving, or the ID or name of the
+    adapter set for the VM; DisplayColors is auto, srgb or p3; VariableRefresh is auto, off or a
+    range of rates; Notifications is coherence, always or off; Keymap is windows or mac.
 
     The objects go down the pipeline into the other cmdlets of the module, which take a VM by
     its Name.
@@ -1989,14 +1994,18 @@ function Resume-VMac {
 function Show-VMac {
     <#
     .SYNOPSIS
-    Shows a running VM in its window, or in Coherence.
+    Shows a running VM in its window, in full screen or in Coherence.
     .DESCRIPTION
     Brings a running VM's window back, or with -Coherence shows macOS's windows on the Windows
     desktop, each on its own. Both need the vMac-M app, which starts where it doesn't run.
+    -FullScreen makes the window cover the whole screen.
     .PARAMETER Name
     The VM: the name of its folder, or the name Windows shows of it.
     .PARAMETER Coherence
     Shows macOS's windows on the Windows desktop instead of the VM's window.
+    .PARAMETER FullScreen
+    The window covers the screen it is on: $true, or the switch alone. $false brings it back to
+    its size and place, as Ctrl+Alt+Enter in the window does.
     .PARAMETER PassThru
     Returns the VM.
     .EXAMPLE
@@ -2007,26 +2016,35 @@ function Show-VMac {
     Show-VMac macos -Coherence
 
     Shows the windows of macOS on the Windows desktop.
+    .EXAMPLE
+    Show-VMac macos -FullScreen
+
+    Shows macOS in a window that covers the whole screen.
     .OUTPUTS
     Nothing, or with -PassThru a vMacM.VM.
     .LINK
     Start-VMac
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Window')]
     [OutputType('vMacM.VM')]
     param(
         [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
         [Alias('VMName', 'VM')]
         [string[]]$Name,
 
+        [Parameter(ParameterSetName = 'Coherence')]
         [switch]$Coherence,
+
+        [Parameter(ParameterSetName = 'Window')]
+        [switch]$FullScreen,
 
         [switch]$PassThru
     )
     process {
         foreach ($vm in $Name) {
-            $command = if ($Coherence) { 'coherence' } else { 'window' }
-            $null = Invoke-VMacTool -Cmdlet $PSCmdlet -Arguments @($command, $vm) -Activity "Showing $vm" -Target $vm
+            $arguments = if ($Coherence) { @('coherence', $vm) } else { @('window', $vm) }
+            if ($PSBoundParameters.ContainsKey('FullScreen')) { $arguments += '--full-screen', (ConvertTo-VMacOnOff $FullScreen) }
+            $null = Invoke-VMacTool -Cmdlet $PSCmdlet -Arguments $arguments -Activity "Showing $vm" -Target $vm
             if ($PassThru) { Get-VMacObject -Cmdlet $PSCmdlet -Name $vm }
         }
     }
@@ -2267,13 +2285,24 @@ function Set-VMac {
     Mac app by its windows need it in a VM with no window.
     .PARAMETER Gpu
     The graphics adapter of this PC that draws macOS's screen and decodes and encodes its video:
-    auto, or its number or name, as Get-VMacHost shows them in GraphicsAdapters. auto takes the
-    only one, or a graphics card before the processor's own. Get-VMac shows the adapter set for
-    a VM in GraphicsAdapter.
+    auto, monitor, power-saving, or its number or name, as Get-VMacHost shows them in
+    GraphicsAdapters. auto takes the only one, or a graphics card before the processor's own;
+    monitor takes the one that drives the screen the VM's window opens on; power-saving takes the
+    processor's own before a graphics card. Get-VMac shows what a VM is set to in GraphicsAdapter.
+    .PARAMETER DisplayColors
+    The colors of macOS's display: Auto (Display P3's on a screen whose colors Windows manages, as
+    with HDR on, else sRGB's), SRGB or P3.
+    .PARAMETER VariableRefresh
+    Whether a G-SYNC, FreeSync or Adaptive-Sync screen that the VM's window covers refreshes as
+    macOS's pictures come: auto, off, or the screen's range of rates in hertz, such as 48-144,
+    where Windows does not tell it.
     .PARAMETER SshPort
     SSH from Windows: localhost and this number lead to macOS's SSH; 0 for none.
     .PARAMETER StartupView
     How it starts: Window, Coherence or Headless.
+    .PARAMETER FullScreen
+    Its window covers the whole screen as it opens: $true or $false. Ctrl+Alt+Enter in the window
+    changes it at any time.
     .PARAMETER Autostart
     Starts it with Windows: UserLogon as you sign in, StartHost as Windows starts (needs
     vMac-M's service), or Off.
@@ -2283,6 +2312,10 @@ function Set-VMac {
     Copy and paste between Windows and macOS: $true or $false.
     .PARAMETER DragAndDrop
     Drag files and text between Windows and macOS's windows in Coherence: $true or $false.
+    .PARAMETER WindowSurfaces
+    Coherence shows each macOS window from a picture of its own, whole and with macOS's shadow:
+    $true or $false. macOS asks once whether vMac-M Windows may record the screen. With $false,
+    and until macOS allows it, each window is cut out of the picture of macOS's whole screen.
     .PARAMETER OpenInWindows
     macOS opens its files in programs of Windows, with "Open in Windows" in Finder's Open With
     and with vmac-open in Terminal: $true or $false. With $false, vMac-M asks in Windows at the
@@ -2365,10 +2398,18 @@ function Set-VMac {
         [Alias('GraphicsAdapter')]
         [string]$Gpu,
 
+        [ValidateSet('Auto', 'SRGB', 'P3')]
+        [string]$DisplayColors,
+
+        [ValidatePattern('^\s*(auto|off|\d{1,4}\s*-\s*\d{1,4})\s*$')]
+        [string]$VariableRefresh,
+
         [int]$SshPort,
 
         [ValidateSet('Window', 'Coherence', 'Headless')]
         [string]$StartupView,
+
+        [bool]$FullScreen,
 
         [ValidateSet('Off', 'UserLogon', 'StartHost', 'user-logon', 'start-host')]
         [string]$Autostart,
@@ -2378,6 +2419,8 @@ function Set-VMac {
         [bool]$SharedClipboard,
 
         [bool]$DragAndDrop,
+
+        [bool]$WindowSurfaces,
 
         [bool]$OpenInWindows,
 
@@ -2410,14 +2453,15 @@ function Set-VMac {
         # The options in the order of the tool's help: the order makes no difference to the tool.
         $texts = [ordered]@{
             DisplayName = '--name'; Description = '--description'; Group = '--group'; DisplayRefresh = '--display-refresh'; Gpu = '--gpu'
-            QemuArgs = '--qemu-args'
+            VariableRefresh = '--variable-refresh'; QemuArgs = '--qemu-args'
         }
         $numbers = [ordered]@{
             Cpus = '--cpus'; MemoryMB = '--memsize'; Displays = '--displays'; SshPort = '--ssh-port'; AutostartDelay = '--autostart-delay'
         }
         $switches = [ordered]@{
-            DisplayRest = '--display-rest'
-            SharedClipboard = '--shared-clipboard'; DragAndDrop = '--drag-and-drop'; OpenInWindows = '--open-in-windows'; Docker = '--docker'
+            DisplayRest = '--display-rest'; FullScreen = '--full-screen'
+            SharedClipboard = '--shared-clipboard'; DragAndDrop = '--drag-and-drop'; WindowSurfaces = '--window-surfaces'
+            OpenInWindows = '--open-in-windows'; Docker = '--docker'
             RollbackMode = '--rollback-mode'; FileHistory = '--file-history'; Template = '--template'; SmartCardExclusive = '--smart-card-exclusive'
         }
         foreach ($parameter in $texts.Keys) {
@@ -2430,6 +2474,7 @@ function Set-VMac {
             if ($PSBoundParameters.ContainsKey($parameter)) { Add-VMacOption $options $switches[$parameter] (ConvertTo-VMacOnOff $PSBoundParameters[$parameter]); $changed.Add($parameter) }
         }
         if ($PSBoundParameters.ContainsKey('Resolution')) { Add-VMacOption $options '--resolution' ($Resolution -join ','); $changed.Add('Resolution') }
+        if ($PSBoundParameters.ContainsKey('DisplayColors')) { Add-VMacOption $options '--display-colors' $DisplayColors.ToLowerInvariant(); $changed.Add('DisplayColors') }
         if ($PSBoundParameters.ContainsKey('StartupView')) { Add-VMacOption $options '--startup-view' $StartupView.ToLowerInvariant(); $changed.Add('StartupView') }
         if ($PSBoundParameters.ContainsKey('Notifications')) { Add-VMacOption $options '--notifications' $Notifications.ToLowerInvariant(); $changed.Add('Notifications') }
         if ($PSBoundParameters.ContainsKey('Keymap')) { Add-VMacOption $options '--keymap' $Keymap.ToLowerInvariant(); $changed.Add('Keymap') }
@@ -9384,6 +9429,8 @@ Register-ArgumentCompleter -ParameterName Gpu -CommandName 'Set-VMac' -ScriptBlo
     param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
     $typed = Get-VMacTypedWord $wordToComplete
     if ('auto' -like "$typed*") { New-VMacCompletion 'auto' 'The only graphics adapter, or a graphics card before the processor''s own' }
+    if ('monitor' -like "$typed*") { New-VMacCompletion 'monitor' 'The graphics adapter that drives the screen the VM''s window opens on' }
+    if ('power-saving' -like "$typed*") { New-VMacCompletion 'power-saving' 'The processor''s own graphics adapter before a graphics card' }
     $adapters = Get-FieldList (Get-VMacCompletionJson vmacmsrvctl @('info', '-j')) 'graphicsAdapters'
     foreach ($adapter in $adapters) {
         $name = Get-Text $adapter 'name'
@@ -9393,6 +9440,13 @@ Register-ArgumentCompleter -ParameterName Gpu -CommandName 'Set-VMac' -ScriptBlo
         $value = if ($unique -and $name) { $name } else { $number }
         if ($value -like "$typed*" -or $number -like "$typed*") { New-VMacCompletion $value "Adapter $number`: $name ($(Get-Text $adapter 'id'))" }
     }
+}
+
+Register-ArgumentCompleter -ParameterName VariableRefresh -CommandName 'Set-VMac' -ScriptBlock {
+    param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+    $typed = Get-VMacTypedWord $wordToComplete
+    if ('auto' -like "$typed*") { New-VMacCompletion 'auto' 'A screen of variable refresh that the VM''s window covers refreshes as macOS''s pictures come' }
+    if ('off' -like "$typed*") { New-VMacCompletion 'off' 'The screen keeps its rate' }
 }
 
 function Get-VMacAppCompletion {

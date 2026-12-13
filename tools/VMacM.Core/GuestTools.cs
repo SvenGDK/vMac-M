@@ -11,19 +11,23 @@ namespace VMacM
 {
     /// <summary>
     /// vMac-M's tools in macOS: its agent (clipboard, Coherence, Docker's context), which a LaunchAgent
-    /// starts in each session at the screen, a LaunchDaemon that mounts the shared folders, Docker's
-    /// relay, which launchd starts for each connection to its socket, and, where the developer tools
-    /// are on, the build and debug service for Visual Studio and vmacmctl's xcode commands
-    /// (vmac-xcode). vMac-M puts them into macOS through macOS's own guest agent, as root.
+    /// starts in each session at the screen, the app vMac-M Windows, which takes the pictures of
+    /// macOS's windows for Coherence as the agent asks for them, a LaunchDaemon that mounts the shared
+    /// folders, Docker's relay, which launchd starts for each connection to its socket, and, where the
+    /// developer tools are on, the build and debug service for Visual Studio and vmacmctl's xcode
+    /// commands (vmac-xcode). vMac-M puts them into macOS through macOS's own guest agent, as root.
     /// </summary>
     public static class GuestTools
     {
         const string Dir = "/Library/Application Support/vMac-M";
         const string AgentPlist = "/Library/LaunchAgents/com.vmac-m.agent.plist";
         const string SharesPlist = "/Library/LaunchDaemons/com.vmac-m.shares.plist";
+        const string WindowsPlist = "/Library/LaunchAgents/com.vmac-m.windows.plist";
         const string XcodeService = Dir + "/vmac-xcode";
         /// <summary>The agent's file, the name macOS's permissions and Login Items show.</summary>
         const string AgentName = "vMac-M Agent";
+        /// <summary>The app that takes the pictures of macOS's windows, as macOS lists it under Screen Recording, and its program.</summary>
+        const string WindowsName = "vMac-M Windows";
         /// <summary>The shared folders' script, as Login Items shows it.</summary>
         const string SharesName = "vMac-M Shared Folders";
         /// <summary>Docker's relay, as Login Items shows it; its LaunchDaemon listens on the socket and starts it for each connection.</summary>
@@ -93,12 +97,14 @@ namespace VMacM
         }
 
         /// <summary>
-        /// Signs the new agent with the VM's own certificate. macOS keeps the agent's permissions
-        /// (Accessibility) for its signature's requirement, and for a program the linker signed
-        /// that is the program's hash: every new build changed it, and macOS dropped the
-        /// permissions at each update. The tools make the certificate at their first installation
-        /// and keep it in a keychain of root's alone, in macOS; every build it signs satisfies the
-        /// requirement macOS keeps. Where signing fails, the agent keeps the linker's signature.
+        /// Signs the new agent with the VM's own certificate, and the app vMac-M Windows. macOS keeps
+        /// their permissions (Accessibility for the agent, Screen Recording for the app) for their
+        /// signatures' requirement, and for a program the linker signed that is the program's hash:
+        /// every new build changed it, and macOS dropped the permissions at each update. The tools make
+        /// the certificate at their first installation and keep it in a keychain of root's alone, in
+        /// macOS; every build it signs satisfies the requirement macOS keeps. Where signing fails, they
+        /// keep the linker's signature. The app has the hardened runtime: no other program gets a
+        /// library of its own into it, and with it the permission to record the screen.
         /// </summary>
         const string SignAgent = @"(
   set +e
@@ -120,6 +126,8 @@ namespace VMacM
   security unlock-keychain -p ""$(cat ""$s/password"")"" ""$s/agent.keychain"" 2>/dev/null
   codesign -f -s 'vMac-M Agent' --keychain ""$s/agent.keychain"" -i com.vmac-m.agent ""$d/vMac-M Agent.new"" 2>/dev/null ||
     echo ""the agent keeps the linker's signature: macOS asks for its permissions again after updates"" >&2
+  codesign -f -o runtime -s 'vMac-M Agent' --keychain ""$s/agent.keychain"" -i com.vmac-m.windows ""$d/windows.new/vMac-M Windows.app"" 2>/dev/null ||
+    echo ""vMac-M Windows keeps the linker's signature: macOS asks for its permission again after updates"" >&2
   security lock-keychain ""$s/agent.keychain"" 2>/dev/null
   true
 )
@@ -146,6 +154,21 @@ namespace VMacM
 }
 ";
 
+        /// <summary>An .icns file, macOS's icon of an app, of a picture of 1024 by 1024 pixels: it holds the PNG as it is ("ic10").</summary>
+        static byte[] IconOf(byte[] png)
+        {
+            var made = new MemoryStream();
+            void Part(string name, int length)
+            {
+                made.Write(Encoding.ASCII.GetBytes(name), 0, 4);
+                made.Write(new[] { (byte)(length >> 24), (byte)(length >> 16), (byte)(length >> 8), (byte)length }, 0, 4);
+            }
+            Part("icns", png.Length + 16);
+            Part("ic10", png.Length + 8);
+            made.Write(png, 0, png.Length);
+            return made.ToArray();
+        }
+
         /// <summary>Puts the tools into macOS, or their newer version, and starts them.</summary>
         public static void Install(QgaClient qga, Action<string> status = null)
         {
@@ -165,6 +188,15 @@ namespace VMacM
             qga.WriteFile(Dir + "/" + SharesName, Read("mount-shares.sh"), "0755");
             qga.WriteFile(Dir + "/" + DockerName + ".new", Read("vmac-docker"), "0755");
             qga.WriteFile(Dir + "/agent.plist.new", Read("com.vmac-m.agent.plist"), "0644");
+            qga.WriteFile(Dir + "/windows.plist.new", Read("com.vmac-m.windows.plist"), "0644");
+            string app = $"{Dir}/windows.new/{WindowsName}.app/Contents";
+            qga.MustShell($"rm -rf {QgaClient.ShellQuote(Dir + "/windows.new")}; mkdir -p {QgaClient.ShellQuote(app + "/MacOS")} {QgaClient.ShellQuote(app + "/Resources")}", $"Making the app {WindowsName}");
+            qga.WriteFile(app + "/Info.plist", Read("windows-Info.plist"), "0644");
+            qga.WriteFile($"{app}/MacOS/{WindowsName}", Read("vmac-windows"), "0755");
+            // vMac-M's picture, which macOS shows beside the app's name; the app is as good without it.
+            string picture = Path.Combine(Paths.Bin, "vmac-m.png");
+            if (File.Exists(picture))
+                qga.WriteFile(app + "/Resources/vMac-M.icns", IconOf(File.ReadAllBytes(picture)), "0644");
             qga.WriteFile(Dir + "/shares.plist.new", Read("com.vmac-m.shares.plist"), "0644");
             qga.WriteFile(Dir + "/docker.plist.new", Read("com.vmac-m.docker.plist"), "0644");
             // Files of macOS in programs of Windows: the command, and the script of the app that runs it (WindowsOpen.cs).
@@ -178,6 +210,7 @@ namespace VMacM
             script.Append(SignAgent);
             // A running agent keeps the file it started from: the new one takes its name.
             script.Append($"mv -f \"$d/{AgentName}.new\" \"$d/{AgentName}\"\n");
+            script.Append($"rm -rf \"$d/{WindowsName}.app\"; mv \"$d/windows.new/{WindowsName}.app\" \"$d/\"; rm -rf \"$d/windows.new\"\n");
             // The build service of the tools before these ends, with its builds and debug sessions; vMac-M starts the new one.
             script.Append("pkill -f 'vMac-M/vmac-xcode [s]erve' || true\n");
             if (developer)
@@ -188,6 +221,7 @@ namespace VMacM
             // Connections that run keep the relay they started with.
             script.Append($"mv -f \"$d/{DockerName}.new\" \"$d/{DockerName}\"\n");
             script.Append($"mv -f \"$d/agent.plist.new\" {AgentPlist}\n");
+            script.Append($"mv -f \"$d/windows.plist.new\" {WindowsPlist}\n");
             script.Append($"mv -f \"$d/shares.plist.new\" {SharesPlist}\n");
             script.Append($"mv -f \"$d/docker.plist.new\" {DockerPlist}\n");
             // The files of tools before these, under their old names. macOS kept the old agent's
@@ -196,9 +230,9 @@ namespace VMacM
             // The folder with what is in it, but for the transfer folder, which Windows shares into it: the files
             // in there are the person's, who writes to them (a copy a Mac app has open, a copy for a program of Windows).
             script.Append("find \"$d\" -xdev ! -path \"$d/Transfer\" -exec chown -h root:wheel {} +\n");
-            script.Append($"chown root:wheel {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            script.Append($"chown root:wheel {AgentPlist} {WindowsPlist} {SharesPlist} {DockerPlist}\n");
             script.Append(OpenInWindows);
-            script.Append($"chmod 644 {AgentPlist} {SharesPlist} {DockerPlist}\n");
+            script.Append($"chmod 644 {AgentPlist} {WindowsPlist} {SharesPlist} {DockerPlist}\n");
             script.Append(Load);
             script.Append($"load system com.vmac-m.shares {SharesPlist}\n");
             script.Append($"load system com.vmac-m.docker {DockerPlist}\n");
@@ -207,6 +241,8 @@ namespace VMacM
             // takes no agents: the agent starts there once a person signs in.
             script.Append("u=$(stat -f %u /dev/console)\n");
             script.Append("if [ \"$u\" -ge 501 ] 2>/dev/null; then\n");
+            // The app first: the agent's first message starts it.
+            script.Append($"  load gui/$u com.vmac-m.windows {WindowsPlist}\n");
             script.Append($"  load gui/$u com.vmac-m.agent {AgentPlist}\n");
             script.Append("fi\n");
             script.Append($"echo {QgaClient.ShellQuote(version)} > \"$d/version\"\n");

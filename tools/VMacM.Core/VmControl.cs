@@ -304,6 +304,13 @@ namespace VMacM
             args.AddRange(new[] { "--env", "REIMS_VGPU_WINDOW_CLOAKED=" + (o.Hidden && !o.Headless && !o.AsService ? "1" : "") });
             // A display nobody looks at rests at a refresh a second, unless the VM's settings keep it at its rate.
             // For measurements, VMACM_DISPLAY_REST_HZ names another rate for a resting display than one refresh a second (0.1 to 30).
+            // macOS's shaders, as translated and as the graphics driver compiled them, for every VM and whoever starts it: the app, or
+            // the service in an account of its own.
+            args.AddRange(new[] { "--env", "REIMS_VGPU_CACHE_DIR=" + Path.Combine(Paths.Cache, "graphics") });
+            // The window of a VM that starts in Coherence stays a framed one: the app hides it, and gives it the screen's size.
+            args.AddRange(new[] { "--env", "REIMS_VGPU_WINDOW_BORDERLESS=" + (vm.Settings.FullScreen && !o.Hidden ? "1" : "") });
+            foreach (string variable in Picture.Variables(vm.Settings, vm.Dir))
+                args.AddRange(new[] { "--env", variable });
             args.AddRange(new[] { "--env", "REIMS_VGPU_REST_REFRESH=" + (vm.Settings.DisplayRest ? Environment.GetEnvironmentVariable("VMACM_DISPLAY_REST_HZ") ?? "" : "0") });
             Reims.Must(args.ToArray());
             status?.Invoke($"Starting {vm.DisplayName}");

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- vMac-M by SvenGDK. Copyright (C) 2026 SvenGDK. SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- launchd starts vMac-M Windows at vMac-M's agent's first message to com.vmac-m.windows; it ends once the agent is done with it. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.vmac-m.windows</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/vMac-M/vMac-M Windows.app/Contents/MacOS/vMac-M Windows</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>com.vmac-m.windows</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.vmac-m.windows</key>
+		<true/>
+	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+</dict>
+</plist>

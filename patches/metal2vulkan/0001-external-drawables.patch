@@ -1,0 +1,3824 @@
+A render target another API presents, and the pixels a draw reaches.
+
+- Device::new_external_drawable_texture makes a drawable of an image another API shows, as Windows'
+  DXGI does, with the texels it holds, and present_external_drawable gives it back behind a fence of
+  that API's.
+- A command buffer answers which pixels of its targets its draws can have reached, from their
+  scissors, viewports and the places their vertices were sent to, so a window presents those alone.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 00d1e02f1b19c56a773853b3924a2e21cf31f11b..c7083d33ae9a8e5ab2c717ebbf85e35f1986e585 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -6189,7 +6189,9 @@ pass's end orders its writes before every later command.
+ 
+ The consumer presents on the runtime's own device, in its process: it owns the surface, the
+ swapchain, the acquires, the presents, their pacing and the window's recovery, and the runtime
+-renders into the swapchain's images. Nothing is exported, imported or copied.
++renders into the swapchain's images. Nothing is exported, imported or copied. Where another API's
++presentation engine shows the frames, the consumer imports that API's buffers instead (see
++"Drawables another API shows").
+ 
+ - `Device::new_drawable_texture` (unsafe) is the texture a `CAMetalDrawable` answers, over one of
+   the swapchain's images, which the runtime never destroys. The consumer gives the swapchain's
+@@ -6229,6 +6231,51 @@ renders into the swapchain's images. Nothing is exported, imported or copied.
+   image's semaphore, `commit`, `wait_until_scheduled`, and, where the status is not `Error`,
+   `vkQueuePresentKHR` waiting on the semaphore inside `with_present_queue`.
+ 
++### Drawables another API shows
++
++A presentation engine of another API's can show the runtime's frames too: a Direct3D 12 swapchain
++presents to a window with the pixels that changed named, or to a composition surface, which no Vulkan
++extension offers. Its buffers are images of the consumer's here, imported by their shared handles
++(`VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT`).
++
++- `Device::new_external_drawable_texture` (unsafe) is `new_drawable_texture` over such an image. The
++  consumer gives the create info it made the image with in place of a swapchain's, and the same
++  refusals hold for its extent, layers, format and usage.
++- The other API owns the image between the presents, in the general layout, as Vulkan 1.4 implies for
++  such memory (section 12.5.2). `Texture::drawable_acquired` is called once that API is done with the
++  buffer: the move home takes the image from `VK_QUEUE_FAMILY_EXTERNAL` in the general layout, the
++  first time too, so a pass that loads reads what the buffer held.
++- `CommandBuffer::present_external_drawable` (unsafe) is `present_drawable` for it: once every command
++  has run, the image is in the general layout and the other API's, and a timeline semaphore of the
++  consumer's is signalled to the value it names (a Direct3D 12 fence, imported). The other API waits
++  for that value on its GPU queue, and then presents. That the semaphore is below the value, with no
++  signal past it pending, is the call's safety contract.
++- A present of the other kind is `Refusal::NotDrawable`: `present_drawable` of an external drawable,
++  and `present_external_drawable` of a swapchain's.
++- The image and its memory are the consumer's to destroy, under the rules of "Destroying a
++  swapchain".
++
++### Where the draws of a pass land
++
++A consumer that presents only what changed needs to know which pixels a pass wrote. A scissor rectangle
++bounds them, where the app sets one; `RenderCommandEncoder::watch_reach` asks the runtime to bound the
++draws themselves. While it is on, each draw's corners are worked out on the CPU as it is encoded, from
++its vertex function's own position, its attributes, its buffers and its indices (`src/reach.rs`).
++`take_reach` answers, and forgets, the rectangles the draws since the last call reached, each cut to its
++draw's viewport and scissor and a pixel larger on every side than its corners; or that one of them
++reached nobody knows what, and then the scissor is all there is.
++
++- A draw is known where its vertex function's position takes nothing but buffers, attributes and
++  arithmetic, with branches and without loops or textures, the CPU can read the memory it is computed
++  from, it draws triangles with its counts in the call, and it has at most 2,048 corners. Points, lines,
++  patches and indirect draws are not.
++- Memory is read as it is while the draw is encoded. A consumer whose own GPU commands write a draw's
++  vertices, indices or matrices does not ask for that draw.
++- A consumer that watches any draw of an encoder calls `watch_reach` before the encoder's first
++  command, with `false` where that draw is not to be watched yet: the bytes of `setVertexBytes` are
++  kept from then on.
++- Nothing is computed for an encoder nobody watches, and what a pass draws is the same either way.
++
+ ### Destroying a swapchain
+ 
+ `vkDestroySwapchainKHR` needs every use of the swapchain's images complete. The runtime uses an
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 0e2d3d81e71a5502abfe81e5be10668d6824fcab..05b8294017158fc92af3f4095542685fa09c731c 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -278,9 +278,10 @@ pub(crate) struct Building {
+     /// What the encoders counted since the last one ended, added to the device's counters as each
+     /// ends ([`CommandBuffer::close_encoder`]).
+     tally: Tally,
+-    /// The drawables it presents, each with the consumer's semaphore its end signals
+-    /// ([`CommandBuffer::present_drawable`]).
+-    presents: Vec<(Texture, vk::Semaphore)>,
++    /// The drawables it presents, each with the consumer's semaphore its end signals and the value
++    /// a timeline semaphore takes ([`CommandBuffer::present_drawable`],
++    /// [`CommandBuffer::present_external_drawable`]).
++    presents: Vec<(Texture, Ready)>,
+     /// What its commands did to the heap placements with links they touched (`crate::alias`),
+     /// from the first such touch.
+     marks: Option<Box<Marks>>,
+@@ -381,7 +382,7 @@ fn nothing_for_the_gpu(segments: &[Segment]) -> bool {
+         segment.command.is_none()
+             && segment.waits.is_empty()
+             && segment.signals.is_empty()
+-            && segment.binary.is_empty()
++            && segment.ready.is_empty()
+     })
+ }
+ 
+@@ -397,10 +398,18 @@ impl Gpu {
+     /// ([`CommandBuffer::present_drawable`]), and is scheduled once its submission has passed
+     /// `vkQueueSubmit2`.
+     pub(crate) fn presents(&self) -> bool {
+-        (self.segments.last()).is_some_and(|segment| !segment.binary.is_empty())
++        (self.segments.last()).is_some_and(|segment| !segment.ready.is_empty())
+     }
+ }
+ 
++/// A semaphore of the consumer's that the end of a command buffer presenting a drawable signals.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(crate) struct Ready {
++    pub(crate) semaphore: vk::Semaphore,
++    /// The value a timeline semaphore takes; 0, unread, for a binary one.
++    pub(crate) value: u64,
++}
++
+ /// One submission's part of a command buffer: its waits, its commands and its signals.
+ #[derive(Default)]
+ pub(crate) struct Segment {
+@@ -408,9 +417,9 @@ pub(crate) struct Segment {
+     pub(crate) command: Option<vk::CommandBuffer>,
+     /// At most one per event, the highest value.
+     pub(crate) signals: Vec<(Arc<EventInner>, u64)>,
+-    /// The consumer's binary semaphores it signals after its commands: of the last segment of a
+-    /// command buffer that presents drawables ([`CommandBuffer::present_drawable`]).
+-    pub(crate) binary: Vec<vk::Semaphore>,
++    /// The consumer's semaphores it signals after its commands: of the last segment of a command
++    /// buffer that presents drawables ([`CommandBuffer::present_drawable`]).
++    pub(crate) ready: Vec<Ready>,
+     /// What its commands did to textures over a buffer in an image of their own; once it ends,
+     /// what the submit thread needs of that (`crate::over`).
+     pub(crate) overs: Overs,
+@@ -649,6 +658,50 @@ impl CommandBuffer {
+         drawable: &Texture,
+         ready: vk::Semaphore,
+     ) -> Result<(), Error> {
++        self.present(
++            drawable,
++            Ready {
++                semaphore: ready,
++                value: 0,
++            },
++            false,
++        )
++    }
++
++    /// No Metal counterpart of its own: [`present_drawable`](Self::present_drawable) of a
++    /// drawable whose image another API's presentation engine shows
++    /// ([`Device::new_external_drawable_texture`](crate::Device::new_external_drawable_texture)).
++    /// Once every command of the command buffer has run, the image is in the general layout and
++    /// the other API's, and `ready`, a timeline semaphore of the consumer's the other API waits on
++    /// (a Direct3D 12 fence, imported), is signalled to `value`. The submission goes to the driver
++    /// at once and schedules the command buffer, as a present's does.
++    ///
++    /// Err: as [`present_drawable`](Self::present_drawable); [`Refusal::NotDrawable`] for a
++    /// swapchain's drawable too.
++    ///
++    /// # Safety
++    ///
++    /// `ready` is a timeline semaphore of this device whose value, and that of every signal
++    /// pending on it, is below `value` when the command buffer's submission is made; it lives
++    /// until the command buffer completes.
++    pub unsafe fn present_external_drawable(
++        &self,
++        drawable: &Texture,
++        ready: vk::Semaphore,
++        value: u64,
++    ) -> Result<(), Error> {
++        self.present(
++            drawable,
++            Ready {
++                semaphore: ready,
++                value,
++            },
++            true,
++        )
++    }
++
++    /// Presents `drawable`, another API's where `external` says so, its end signalling `ready`.
++    fn present(&self, drawable: &Texture, ready: Ready, external: bool) -> Result<(), Error> {
+         self.building(|building| {
+             if !drawable.is_of(building.device.core()) {
+                 return Err(Error::Refused(Refusal::OtherDevice));
+@@ -656,11 +709,11 @@ impl CommandBuffer {
+             if building
+                 .presents
+                 .iter()
+-                .any(|&(_, signalled)| signalled == ready)
++                .any(|&(_, signalled)| signalled.semaphore == ready.semaphore)
+             {
+                 return Err(Error::Refused(Refusal::DrawableSemaphoreRepeated));
+             }
+-            drawable.present_turn()?;
++            drawable.present_turn(external)?;
+             building.keep_texture(drawable);
+             building.presents.push((drawable.clone(), ready));
+             Ok(())
+@@ -1118,8 +1171,8 @@ impl Building {
+         let moves: Vec<vk::ImageMemoryBarrier2<'static>> = (self.presents.iter())
+             .map(|(drawable, _)| drawable.present_barrier())
+             .collect();
+-        let ready: Vec<vk::Semaphore> = self.presents.iter().map(|&(_, ready)| ready).collect();
+-        self.last().binary = ready;
++        let ready: Vec<Ready> = self.presents.iter().map(|&(_, ready)| ready).collect();
++        self.last().ready = ready;
+         let end = self.stamps;
+         self.close(&moves, end)
+     }
+diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
+index 2a582fab40e305fe3901ab7ffc70f307698499a4..765d0dbf880054f059a93e4cb0983d70d012978a 100644
+--- a/crates/metal2vulkan-runtime/src/error.rs
++++ b/crates/metal2vulkan-runtime/src/error.rs
+@@ -1000,25 +1000,30 @@ pub enum Refusal {
+         /// The usage the swapchain's images lack.
+         missing: u32,
+     },
+-    /// [`Texture::drawable_acquired`](crate::Texture::drawable_acquired) or
+-    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) of a texture
+-    /// that is not over a swapchain's image, or a view of one.
+-    ///
+-    /// Basis: ours (only a swapchain's image is acquired and presented).
++    /// [`Texture::drawable_acquired`](crate::Texture::drawable_acquired),
++    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) or
++    /// [`CommandBuffer::present_external_drawable`](crate::CommandBuffer::present_external_drawable)
++    /// of a texture that is not a drawable's, or a view of one; a present of the kind the drawable
++    /// is not (a swapchain's, or one another API shows).
++    ///
++    /// Basis: ours (only a drawable's image is acquired and presented, by the engine it is made
++    /// for).
+     NotDrawable,
+     /// [`Texture::drawable_acquired`](crate::Texture::drawable_acquired) of a drawable acquired
+     /// and not presented since.
+     ///
+     /// Basis: ours (a swapchain's image is acquired again only once it was presented).
+     DrawableAcquired,
+-    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) of a drawable
+-    /// not acquired since its last present, or one a command buffer not yet committed already
+-    /// presents.
++    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) or
++    /// [`CommandBuffer::present_external_drawable`](crate::CommandBuffer::present_external_drawable)
++    /// of a drawable not acquired since its last present, or one a command buffer not yet committed
++    /// already presents.
+     ///
+     /// Basis: ours (a swapchain's image is presented once for each acquire).
+     DrawableNotAcquired,
+-    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) with a
+-    /// semaphore the command buffer already signals for another drawable.
++    /// [`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable) or
++    /// [`CommandBuffer::present_external_drawable`](crate::CommandBuffer::present_external_drawable)
++    /// with a semaphore the command buffer already signals for another drawable.
+     ///
+     /// Basis: ours (Vulkan signals a binary semaphore only while it is unsignalled, and each
+     /// present waits on a semaphore of its own).
+@@ -3112,7 +3117,7 @@ impl fmt::Display for Refusal {
+                 f,
+                 "the swapchain's images lack usage {missing:#x} the drawable's texture takes"
+             ),
+-            Refusal::NotDrawable => f.write_str("the texture is not over a swapchain's image"),
++            Refusal::NotDrawable => f.write_str("the texture is not a drawable's of this kind"),
+             Refusal::DrawableAcquired => {
+                 f.write_str("the drawable is acquired and not presented since")
+             }
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index fb4e341c2efc96ad7c1583a61c987d43b475a711..4d06b9a85def2586751af7c01f8796a0f0b2b287 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -54,6 +54,7 @@ mod pixel_format_info;
+ mod places;
+ mod positions;
+ mod queue;
++mod reach;
+ mod readback;
+ mod reaper;
+ mod record;
+diff --git a/crates/metal2vulkan-runtime/src/reach.rs b/crates/metal2vulkan-runtime/src/reach.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9deb68224a3b8876faeb1a6c9ea510b6280ae92
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/reach.rs
+@@ -0,0 +1,2580 @@
++//! Where a draw lands, worked out on the processor before the GPU runs it
++//! ([`RenderCommandEncoder::watch_reach`](crate::RenderCommandEncoder::watch_reach)): the pixels
++//! that the corners of its triangles span.
++//!
++//! **Why.** Who shows a compositor's frames wants to know which pixels a pass changed. A compositor
++//! scissors a draw that would reach past what it redraws, and draws a shape that lies whole inside
++//! that with no scissor: of such a draw its corners alone say which pixels it reaches.
++//!
++//! **How.** What a vertex function's position depends on is a small part of its module, 5 to 245
++//! instructions in the 107 vertex functions macOS 27.2's window server and apps drew with
++//! (2026-12-12). [`Program::of`] takes that part out of the module as steps on single numbers, both
++//! sides of each branch with it: 100 of the 107 have them, the others' positions take a texture or a
++//! loop. A draw runs them for each of its corners from what it binds: its push bytes, its vertex
++//! attributes as Vulkan's fixed function fetches them, and the bytes behind its addresses, read
++//! through its buffers' mappings. The steps that are the same for every corner run once a draw.
++//!
++//! **What it answers for.** The corners are the GPU's but for a number's last bits, and each
++//! rectangle is a pixel larger on every side. Where anything is unknown the draw's reach is
++//! unknown, never too small: a position that takes a texture, a loop or an instruction the steps
++//! hold none for ([`Program::of`]); an address outside the buffers the draw binds; memory the
++//! processor has no mapping of; points, lines, patches and commands; counts the GPU reads; a corner
++//! at or behind the viewer; and a draw of more than [`CORNERS`] corners. Memory a GPU command
++//! writes is read as it is while the draw is encoded, so a consumer whose own GPU commands write a
++//! draw's vertices, indices or matrices does not ask.
++
++use crate::buffer::{BufferInner, BufferObject};
++use ash::vk;
++use std::collections::{HashMap, HashSet};
++use std::rc::Rc;
++use std::sync::Arc;
++
++/// The corners of a draw that are worked out, each instance's counted: past them its reach is
++/// unknown. A corner takes the steps of one function, tens of nanoseconds.
++pub(crate) const CORNERS: u64 = 2048;
++
++/// The rectangles kept between two takes: past them the last one grows over the next.
++const RECTANGLES: usize = 64;
++
++/// The steps of a program, and how deep one value of it may lie behind another.
++const STEPS: usize = 4096;
++const DEPTH: u32 = 400;
++
++/// An operation on one number.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++enum One {
++    /// Floats.
++    Negate,
++    Abs,
++    Floor,
++    Ceil,
++    Trunc,
++    Sqrt,
++    /// A 16-bit float's bits as a 32-bit float's.
++    Half,
++    /// A float as an integer of so many bits.
++    ToUnsigned(u8),
++    ToSigned(u8),
++    /// An unsigned integer, and a signed one of so many bits, as a float.
++    FromUnsigned,
++    FromSigned(u8),
++    /// The low so many bits.
++    Cut(u8),
++    /// An integer of the first width, its sign kept, as one of the second.
++    Extend(u8, u8),
++    /// Every bit of an integer of so many bits turned over.
++    Not(u8),
++    /// A 64-bit number's two halves.
++    Low,
++    High,
++}
++
++/// An operation on two numbers.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++enum Two {
++    /// Floats.
++    Add,
++    Subtract,
++    Multiply,
++    Divide,
++    Least,
++    Greatest,
++    /// Floats' comparisons, false where one is not a number.
++    Equal,
++    Less,
++    LessOrEqual,
++    /// Integers of so many bits.
++    IntAdd(u8),
++    IntSubtract(u8),
++    IntMultiply(u8),
++    UnsignedDivide,
++    UnsignedRemainder,
++    ShiftLeft(u8),
++    ShiftRight(u8),
++    ShiftRightSigned(u8),
++    And,
++    Or,
++    Xor,
++    /// The carry of a sum of 32 bits, and the borrow of a difference.
++    Carry,
++    Borrow,
++    IntEqual,
++    UnsignedLess,
++    UnsignedLessOrEqual,
++    SignedLess(u8),
++    SignedLessOrEqual(u8),
++    /// Two 32-bit halves, the low one first, as one number.
++    Join,
++}
++
++/// One step of a program. An operand is an earlier step, by its place. A value is 64 bits: a
++/// float's of 32, an integer's with zeros above its width, a truth value's 0 or 1. It is none
++/// where its step reads what is not known, as one side of a branch may that the corner does not
++/// take.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++enum Step {
++    Constant(u64),
++    /// What nothing stored or computed, which the GPU reads as anything: no number.
++    Undefined,
++    /// The vertex's index and the instance's, each with the draw's base in it.
++    Vertex,
++    Instance,
++    /// A component of the vertex attribute at a location.
++    Attribute { location: u32, component: u32 },
++    /// Bytes of the push range.
++    Push { at: u32, size: u8 },
++    /// The bytes at an address past a step's.
++    Memory { address: u32, past: u64, size: u8 },
++    One(One, u32),
++    Two(Two, u32, u32),
++    /// The second where the first is not 0, else the third.
++    Select(u32, u32, u32),
++}
++
++/// What a number of a module is.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Number {
++    Bool,
++    Int(u8),
++    Float(u8),
++}
++
++impl Number {
++    /// Its bytes in memory, where it has a form there.
++    fn bytes(self) -> Option<u8> {
++        match self {
++            Number::Bool => None,
++            Number::Int(bits) | Number::Float(bits) => Some(bits / 8),
++        }
++    }
++}
++
++/// How a matrix lies in memory: the bytes from a column to the next, or from a row to the next.
++#[derive(Clone, Copy, Debug)]
++struct Laid {
++    stride: u32,
++    rows_first: bool,
++}
++
++/// Where a pointer of a module points.
++#[derive(Clone, Copy, Debug)]
++enum Place {
++    /// Into an input variable, past so many of its numbers.
++    Input(u32, u32),
++    /// Into a variable of the function's own, past so many of its numbers, and, where an index is
++    /// no constant, into one of several parts alike there.
++    Own(u32, u32, Option<Parts>),
++    Push(u64),
++    /// Past an address that a step holds.
++    Memory(u32, u64),
++}
++
++/// Parts of a variable of `count` numbers each, `many` of them, of which the value `index` names
++/// one.
++#[derive(Clone, Copy, Debug)]
++struct Parts {
++    index: u32,
++    count: u32,
++    many: u32,
++}
++
++/// The most such parts an index may pick from.
++const PICKED: u32 = 64;
++
++/// A pointer: where it points, to what, and how a matrix there lies.
++#[derive(Clone, Copy, Debug)]
++struct Pointer {
++    place: Place,
++    to: u32,
++    laid: Option<Laid>,
++}
++
++/// SPIR-V's opcodes the steps are taken out of, by their names there.
++mod op {
++    pub(super) const UNDEF: u16 = 1;
++    pub(super) const EXT_INST_IMPORT: u16 = 11;
++    pub(super) const EXT_INST: u16 = 12;
++    pub(super) const TYPE_BOOL: u16 = 20;
++    pub(super) const TYPE_INT: u16 = 21;
++    pub(super) const TYPE_FLOAT: u16 = 22;
++    pub(super) const TYPE_VECTOR: u16 = 23;
++    pub(super) const TYPE_MATRIX: u16 = 24;
++    pub(super) const TYPE_ARRAY: u16 = 28;
++    pub(super) const TYPE_STRUCT: u16 = 30;
++    pub(super) const TYPE_POINTER: u16 = 32;
++    pub(super) const CONSTANT_TRUE: u16 = 41;
++    pub(super) const CONSTANT_FALSE: u16 = 42;
++    pub(super) const CONSTANT: u16 = 43;
++    pub(super) const CONSTANT_COMPOSITE: u16 = 44;
++    pub(super) const CONSTANT_NULL: u16 = 46;
++    pub(super) const SPEC_CONSTANT_TRUE: u16 = 48;
++    pub(super) const SPEC_CONSTANT_FALSE: u16 = 49;
++    pub(super) const SPEC_CONSTANT: u16 = 50;
++    pub(super) const FUNCTION: u16 = 54;
++    pub(super) const FUNCTION_CALL: u16 = 57;
++    pub(super) const VARIABLE: u16 = 59;
++    pub(super) const LOAD: u16 = 61;
++    pub(super) const STORE: u16 = 62;
++    pub(super) const COPY_MEMORY: u16 = 63;
++    pub(super) const ACCESS_CHAIN: u16 = 65;
++    pub(super) const IN_BOUNDS_ACCESS_CHAIN: u16 = 66;
++    pub(super) const PTR_ACCESS_CHAIN: u16 = 67;
++    pub(super) const DECORATE: u16 = 71;
++    pub(super) const MEMBER_DECORATE: u16 = 72;
++    pub(super) const VECTOR_EXTRACT_DYNAMIC: u16 = 77;
++    pub(super) const VECTOR_SHUFFLE: u16 = 79;
++    pub(super) const IMAGE_WRITE: u16 = 99;
++    pub(super) const COMPOSITE_CONSTRUCT: u16 = 80;
++    pub(super) const COMPOSITE_EXTRACT: u16 = 81;
++    pub(super) const COMPOSITE_INSERT: u16 = 82;
++    pub(super) const COPY_OBJECT: u16 = 83;
++    pub(super) const CONVERT_F_TO_U: u16 = 109;
++    pub(super) const CONVERT_F_TO_S: u16 = 110;
++    pub(super) const CONVERT_S_TO_F: u16 = 111;
++    pub(super) const CONVERT_U_TO_F: u16 = 112;
++    pub(super) const U_CONVERT: u16 = 113;
++    pub(super) const S_CONVERT: u16 = 114;
++    pub(super) const F_CONVERT: u16 = 115;
++    pub(super) const CONVERT_PTR_TO_U: u16 = 117;
++    pub(super) const CONVERT_U_TO_PTR: u16 = 120;
++    pub(super) const BITCAST: u16 = 124;
++    pub(super) const F_NEGATE: u16 = 127;
++    pub(super) const I_ADD: u16 = 128;
++    pub(super) const F_ADD: u16 = 129;
++    pub(super) const I_SUB: u16 = 130;
++    pub(super) const F_SUB: u16 = 131;
++    pub(super) const I_MUL: u16 = 132;
++    pub(super) const F_MUL: u16 = 133;
++    pub(super) const U_DIV: u16 = 134;
++    pub(super) const F_DIV: u16 = 136;
++    pub(super) const U_MOD: u16 = 137;
++    pub(super) const VECTOR_TIMES_SCALAR: u16 = 142;
++    pub(super) const MATRIX_TIMES_SCALAR: u16 = 143;
++    pub(super) const VECTOR_TIMES_MATRIX: u16 = 144;
++    pub(super) const MATRIX_TIMES_VECTOR: u16 = 145;
++    pub(super) const MATRIX_TIMES_MATRIX: u16 = 146;
++    pub(super) const DOT: u16 = 148;
++    pub(super) const I_ADD_CARRY: u16 = 149;
++    pub(super) const I_SUB_BORROW: u16 = 150;
++    pub(super) const LOGICAL_EQUAL: u16 = 164;
++    pub(super) const LOGICAL_NOT_EQUAL: u16 = 165;
++    pub(super) const LOGICAL_OR: u16 = 166;
++    pub(super) const LOGICAL_AND: u16 = 167;
++    pub(super) const LOGICAL_NOT: u16 = 168;
++    pub(super) const SELECT: u16 = 169;
++    pub(super) const I_EQUAL: u16 = 170;
++    pub(super) const I_NOT_EQUAL: u16 = 171;
++    pub(super) const U_GREATER_THAN: u16 = 172;
++    pub(super) const S_GREATER_THAN: u16 = 173;
++    pub(super) const U_GREATER_THAN_EQUAL: u16 = 174;
++    pub(super) const S_GREATER_THAN_EQUAL: u16 = 175;
++    pub(super) const U_LESS_THAN: u16 = 176;
++    pub(super) const S_LESS_THAN: u16 = 177;
++    pub(super) const U_LESS_THAN_EQUAL: u16 = 178;
++    pub(super) const S_LESS_THAN_EQUAL: u16 = 179;
++    pub(super) const F_ORD_EQUAL: u16 = 180;
++    pub(super) const F_UNORD_NOT_EQUAL: u16 = 183;
++    pub(super) const F_ORD_LESS_THAN: u16 = 184;
++    pub(super) const F_ORD_GREATER_THAN: u16 = 186;
++    pub(super) const F_ORD_LESS_THAN_EQUAL: u16 = 188;
++    pub(super) const F_ORD_GREATER_THAN_EQUAL: u16 = 190;
++    pub(super) const SHIFT_RIGHT_LOGICAL: u16 = 194;
++    pub(super) const SHIFT_RIGHT_ARITHMETIC: u16 = 195;
++    pub(super) const SHIFT_LEFT_LOGICAL: u16 = 196;
++    pub(super) const BITWISE_OR: u16 = 197;
++    pub(super) const BITWISE_XOR: u16 = 198;
++    pub(super) const BITWISE_AND: u16 = 199;
++    pub(super) const NOT: u16 = 200;
++    pub(super) const LOOP_MERGE: u16 = 246;
++    pub(super) const SELECTION_MERGE: u16 = 247;
++    pub(super) const LABEL: u16 = 248;
++    pub(super) const BRANCH: u16 = 249;
++    pub(super) const BRANCH_CONDITIONAL: u16 = 250;
++    pub(super) const SWITCH: u16 = 251;
++    pub(super) const RETURN: u16 = 253;
++    pub(super) const UNREACHABLE: u16 = 255;
++    pub(super) const TERMINATE: u16 = 4416;
++}
++
++/// SPIR-V's storage classes a pointer of the steps may be of.
++const INPUT: u32 = 1;
++const PRIVATE: u32 = 6;
++const FUNCTION: u32 = 7;
++const PUSH_CONSTANT: u32 = 9;
++const PHYSICAL_STORAGE_BUFFER: u32 = 5349;
++
++/// SPIR-V's decorations the steps read.
++const ROW_MAJOR: u32 = 4;
++const ARRAY_STRIDE: u32 = 6;
++const MATRIX_STRIDE: u32 = 7;
++const BUILT_IN: u32 = 11;
++const LOCATION: u32 = 30;
++const COMPONENT: u32 = 31;
++const OFFSET: u32 = 35;
++
++/// The first four letters of the name of GLSL's instructions, `GLSL.std.450`.
++const GLSL: u32 = u32::from_le_bytes(*b"GLSL");
++
++/// SPIR-V's built-in variables they read and write.
++const POSITION: u32 = 0;
++const VERTEX_INDEX: u32 = 42;
++const INSTANCE_INDEX: u32 = 43;
++
++/// A type of a module, and how many numbers a value of it holds.
++#[derive(Clone, Copy)]
++struct Type<'a> {
++    code: u16,
++    /// Its operands, its own id the first.
++    operands: &'a [u32],
++    count: u32,
++}
++
++/// When one side of a branch is taken.
++#[derive(Clone, Copy, Debug)]
++enum Condition {
++    /// The value is true.
++    Is(u32),
++    /// The value is this integer.
++    Equals(u32, u32),
++}
++
++/// What a variable of the function holds at a point of it.
++#[derive(Debug)]
++enum Held {
++    /// Nothing stored yet, which reads as anything.
++    Unset,
++    /// What no step works out.
++    Unknown,
++    /// A value, whole.
++    Value(u32),
++    /// A value in `count` of its numbers from `from` on, and the rest as before.
++    Part {
++        from: u32,
++        count: u32,
++        value: u32,
++        before: Rc<Held>,
++    },
++    /// The first where the condition holds, else the second.
++    Either(Condition, Rc<Held>, Rc<Held>),
++}
++
++/// What each variable holds.
++type State = HashMap<u32, Rc<Held>>;
++
++/// How a walk of the blocks of one side of a branch ended.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Walked {
++    /// At the block where both sides meet.
++    Met,
++    /// At the function's return.
++    Returned,
++    /// Where no vertex comes.
++    Nowhere,
++}
++
++/// The most instructions a walk of a function passes, those of a block on two ways twice.
++const WALKED: u32 = 1 << 16;
++
++/// How deep a function's branches may nest, and its pointers lie behind another.
++const NESTED: u32 = 64;
++
++/// A module's instructions as the steps are taken out of them.
++struct Module<'a> {
++    types: HashMap<u32, Type<'a>>,
++    /// Each result's instruction, its operands from its type on.
++    results: HashMap<u32, (u16, &'a [u32])>,
++    /// Each variable's and array type's decorations, by the decoration.
++    decorations: HashMap<(u32, u32), u32>,
++    /// Each struct member's, by the struct, the member and the decoration.
++    members: HashMap<(u32, u32, u32), u32>,
++    /// The GLSL instructions' set.
++    glsl: Option<u32>,
++    /// The function's instructions, and where each block's lie, by its label.
++    body: Vec<(u16, &'a [u32])>,
++    blocks: HashMap<u32, std::ops::Range<usize>>,
++    /// What the variable each load reads holds then, by the load.
++    read: HashMap<u32, Rc<Held>>,
++    /// The instructions walked.
++    walked: u32,
++}
++
++impl<'a> Module<'a> {
++    /// The instructions of `words`, and what their one function leaves in the position; none where
++    /// they are no such module, or it ends in ways the walk does not follow.
++    fn of(words: &'a [u32]) -> Option<(Module<'a>, Rc<Held>)> {
++        let mut module = Module {
++            types: HashMap::new(),
++            results: HashMap::new(),
++            decorations: HashMap::new(),
++            members: HashMap::new(),
++            glsl: None,
++            body: Vec::new(),
++            blocks: HashMap::new(),
++            read: HashMap::new(),
++            walked: 0,
++        };
++        let mut rest = words.get(5..)?;
++        let (mut functions, mut first, mut label) = (0, None, None);
++        while let Some(&head) = rest.first() {
++            let (code, len) = (head as u16, (head >> 16) as usize);
++            let operands = rest.get(1..len)?;
++            rest = &rest[len..];
++            match (code, operands) {
++                (op::DECORATE, &[id, decoration, ref values @ ..]) => {
++                    let value = values.first().copied().unwrap_or(0);
++                    module.decorations.insert((id, decoration), value);
++                }
++                (op::MEMBER_DECORATE, &[id, member, decoration, ref values @ ..]) => {
++                    let value = values.first().copied().unwrap_or(0);
++                    module.members.insert((id, member, decoration), value);
++                }
++                (op::EXT_INST_IMPORT, &[id, GLSL, ..]) => module.glsl = Some(id),
++                (op::FUNCTION, _) => functions += 1,
++                (op::LABEL, &[id]) => {
++                    first = first.or(Some(id));
++                    label = Some((id, module.body.len()));
++                }
++                (op::TYPE_BOOL..=op::TYPE_POINTER, &[id, ..]) => {
++                    let count = module.count_of(code, operands).unwrap_or(0);
++                    let ty = Type {
++                        code,
++                        operands,
++                        count,
++                    };
++                    module.types.insert(id, ty);
++                }
++                // The one of these instructions with no result.
++                (op::IMAGE_WRITE, _) => {}
++                (
++                    op::UNDEF
++                    | op::EXT_INST
++                    | op::CONSTANT_TRUE..=op::SPEC_CONSTANT
++                    | op::VARIABLE
++                    | op::LOAD
++                    | op::ACCESS_CHAIN..=op::PTR_ACCESS_CHAIN
++                    | op::VECTOR_EXTRACT_DYNAMIC..=op::NOT,
++                    &[_, id, ..],
++                ) => {
++                    module.results.insert(id, (code, operands));
++                }
++                _ => {}
++            }
++            if let Some((id, from)) = label {
++                if code != op::LABEL {
++                    module.body.push((code, operands));
++                }
++                if ends(code) {
++                    module.blocks.insert(id, from..module.body.len());
++                    label = None;
++                }
++            }
++        }
++        let position = (module.decorations.iter())
++            .find(|&(&(_, decoration), &value)| (decoration, value) == (BUILT_IN, POSITION))
++            .map(|(&(id, _), _)| id)?;
++        if functions != 1 {
++            return None;
++        }
++        let mut state = module.begun();
++        state.entry(position).or_insert(Rc::new(Held::Unset));
++        let walked = module.walk(first?, None, &mut state, 0)?;
++        let held = state.remove(&position)?;
++        (walked == Walked::Returned).then_some((module, held))
++    }
++
++    /// What each variable the walk follows holds before the function's first block: its
++    /// initializer, where it has one. One that an instruction other than a load, a store or an
++    /// access chain names holds what nobody knows.
++    fn begun(&self) -> State {
++        let mut state = State::new();
++        for (&id, &(code, operands)) in &self.results {
++            if code != op::VARIABLE || !matches!(operands.get(2), Some(&(FUNCTION | PRIVATE))) {
++                continue;
++            }
++            let held = operands.get(3).map_or(Held::Unset, |&value| Held::Value(value));
++            state.insert(id, Rc::new(held));
++        }
++        for &(code, operands) in &self.body {
++            // What names a value: the other operands are numbers, which may be a variable's by
++            // chance.
++            let named = match code {
++                op::STORE => operands.get(1..2),
++                op::COMPOSITE_EXTRACT => operands.get(2..3),
++                op::COMPOSITE_INSERT | op::VECTOR_SHUFFLE => operands.get(2..4),
++                op::EXT_INST => operands.get(4..),
++                op::LOAD | op::VARIABLE | op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN => None,
++                op::LOOP_MERGE | op::SELECTION_MERGE => None,
++                code if ends(code) => None,
++                _ => Some(operands),
++            };
++            for &id in named.unwrap_or(&[]) {
++                if let Some((variable, _)) = self.rooted(id, 0) {
++                    state.insert(variable, Rc::new(Held::Unknown));
++                }
++            }
++        }
++        state
++    }
++
++    /// Walks the blocks from `label` on, until `meet` or the function's end, `state` what the
++    /// variables hold there and after; none for what it does not follow: a branch out of a loop or
++    /// a switch, a return inside a branch, a call, a copy of memory.
++    fn walk(
++        &mut self,
++        mut label: u32,
++        meet: Option<u32>,
++        state: &mut State,
++        nested: u32,
++    ) -> Option<Walked> {
++        if nested > NESTED {
++            return None;
++        }
++        'blocks: loop {
++            if Some(label) == meet {
++                return Some(Walked::Met);
++            }
++            let mut merge = None;
++            for at in self.blocks.get(&label)?.clone() {
++                self.walked += 1;
++                if self.walked > WALKED {
++                    return None;
++                }
++                let (code, operands) = self.body[at];
++                match (code, operands) {
++                    (op::STORE, &[to, value, ..]) => self.store(to, value, state),
++                    (op::LOAD, &[_, id, from, ..]) => self.loaded(id, from, state),
++                    (op::SELECTION_MERGE, &[after, _]) => merge = Some(after),
++                    (op::LOOP_MERGE, &[after, ..]) => {
++                        self.forget(label, after, state)?;
++                        label = after;
++                        continue 'blocks;
++                    }
++                    (op::BRANCH, &[to]) => {
++                        label = to;
++                        continue 'blocks;
++                    }
++                    (op::BRANCH_CONDITIONAL, &[is, yes, no, ..]) => {
++                        let after = merge?;
++                        let mut other = state.clone();
++                        let a = self.walk(yes, Some(after), state, nested + 1)?;
++                        let b = self.walk(no, Some(after), &mut other, nested + 1)?;
++                        if !join(Condition::Is(is), (a, state), (b, other))? {
++                            return Some(Walked::Nowhere);
++                        }
++                        label = after;
++                        continue 'blocks;
++                    }
++                    (op::SWITCH, &[which, otherwise, ref ways @ ..]) => {
++                        let after = merge?;
++                        if self.number_at(self.type_of(which)?, 0)? != Number::Int(32) {
++                            return None;
++                        }
++                        let before = state.clone();
++                        let mut comes = self.walk(otherwise, Some(after), state, nested + 1)?;
++                        for way in ways.chunks_exact(2) {
++                            let mut taken = before.clone();
++                            let end = self.walk(way[1], Some(after), &mut taken, nested + 1)?;
++                            let other = std::mem::replace(state, taken);
++                            let is = Condition::Equals(which, way[0]);
++                            comes = match join(is, (end, state), (comes, other))? {
++                                true => Walked::Met,
++                                false => Walked::Nowhere,
++                            };
++                        }
++                        if comes == Walked::Nowhere {
++                            return Some(comes);
++                        }
++                        label = after;
++                        continue 'blocks;
++                    }
++                    (op::RETURN, _) => return meet.is_none().then_some(Walked::Returned),
++                    (op::UNREACHABLE, _) => return Some(Walked::Nowhere),
++                    (op::FUNCTION_CALL | op::COPY_MEMORY, _) => return None,
++                    (code, _) if ends(code) => return None,
++                    _ => {}
++                }
++            }
++            return None;
++        }
++    }
++
++    /// The load `id` reads the variable the pointer `from` points into, as `state` has it. One
++    /// the walk passes twice, in a block two ways lead to, reads what nobody knows.
++    fn loaded(&mut self, id: u32, from: u32, state: &State) {
++        let held = (self.rooted(from, 0)).and_then(|(variable, _)| state.get(&variable));
++        let Some(held) = held else {
++            return;
++        };
++        let held = match self.read.contains_key(&id) {
++            true => Rc::new(Held::Unknown),
++            false => Rc::clone(held),
++        };
++        self.read.insert(id, held);
++    }
++
++    /// Stores `value` where the pointer `to` points, where that is in a variable of `state`.
++    fn store(&self, to: u32, value: u32, state: &mut State) {
++        let Some((variable, part)) = self.rooted(to, 0) else {
++            return;
++        };
++        let Some(held) = state.get_mut(&variable) else {
++            return;
++        };
++        if matches!(**held, Held::Unknown) {
++            return;
++        }
++        let whole = self.pointee(variable).and_then(|ty| self.count(ty));
++        *held = Rc::new(match part {
++            Some((0, count)) if Some(count) == whole => Held::Value(value),
++            Some((from, count)) => Held::Part {
++                from,
++                count,
++                value,
++                before: Rc::clone(held),
++            },
++            None => Held::Unknown,
++        });
++    }
++
++    /// A loop from its head `label` to the block `after` it: what it stores is unknown, and so is
++    /// what it loads, which each turn may find another; none where it returns.
++    fn forget(&mut self, label: u32, after: u32, state: &mut State) -> Option<()> {
++        let (mut seen, mut next) = (HashSet::from([label]), vec![label]);
++        while let Some(label) = next.pop() {
++            for at in self.blocks.get(&label)?.clone() {
++                self.walked += 1;
++                if self.walked > WALKED {
++                    return None;
++                }
++                let (code, operands) = self.body[at];
++                let to: &[u32] = match (code, operands) {
++                    (op::STORE, &[to, ..]) => {
++                        if let Some((variable, _)) = self.rooted(to, 0) {
++                            state.insert(variable, Rc::new(Held::Unknown));
++                        }
++                        &[]
++                    }
++                    (op::LOAD, &[_, id, ..]) => {
++                        self.read.insert(id, Rc::new(Held::Unknown));
++                        &[]
++                    }
++                    (op::BRANCH, to) => to,
++                    (op::BRANCH_CONDITIONAL, [_, to @ ..]) => to.get(..2)?,
++                    (op::UNREACHABLE, _) => &[],
++                    (op::FUNCTION_CALL | op::COPY_MEMORY, _) => return None,
++                    (code, _) if ends(code) => return None,
++                    _ => &[],
++                };
++                for &to in to {
++                    if to != after && seen.insert(to) {
++                        next.push(to);
++                    }
++                }
++            }
++        }
++        Some(())
++    }
++
++    /// The type of what the pointer `id` points to.
++    fn pointee(&self, id: u32) -> Option<u32> {
++        let ty = self.types.get(&self.type_of(id)?)?;
++        match (ty.code, ty.operands) {
++            (op::TYPE_POINTER, &[_, _, to]) => Some(to),
++            _ => None,
++        }
++    }
++
++    /// The variable the pointer `id` points into, and from which of its numbers on how many, where
++    /// constants say so.
++    fn rooted(&self, id: u32, depth: u32) -> Option<(u32, Option<(u32, u32)>)> {
++        let (code, operands) = *self.results.get(&id)?;
++        if depth > NESTED {
++            return None;
++        }
++        match (code, operands) {
++            (op::VARIABLE, _) => {
++                let count = self.pointee(id).and_then(|ty| self.count(ty));
++                Some((id, count.map(|count| (0, count))))
++            }
++            (op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN, &[_, _, base, ref path @ ..]) => {
++                let (variable, part) = self.rooted(base, depth + 1)?;
++                let inside = || {
++                    let mut ty = self.pointee(base)?;
++                    let (mut from, _) = part?;
++                    for &at in path {
++                        let at = u32::try_from(self.constant(at)?).ok()?;
++                        let (further, of) = self.part(ty, at)?;
++                        (from, ty) = (from.checked_add(further)?, of);
++                    }
++                    Some((from, self.count(ty)?))
++                };
++                Some((variable, inside()))
++            }
++            (op::COPY_OBJECT, &[_, _, of]) => self.rooted(of, depth + 1),
++            _ => None,
++        }
++    }
++
++    fn decoration(&self, id: u32, decoration: u32) -> Option<u32> {
++        self.decorations.get(&(id, decoration)).copied()
++    }
++
++    /// The type of the value `id`.
++    fn type_of(&self, id: u32) -> Option<u32> {
++        let (_, operands) = self.results.get(&id)?;
++        operands.first().copied()
++    }
++
++    /// What the type `id` is, where it is a number.
++    fn number(&self, id: u32) -> Option<Number> {
++        let ty = self.types.get(&id)?;
++        match (ty.code, ty.operands) {
++            (op::TYPE_BOOL, _) => Some(Number::Bool),
++            (op::TYPE_INT, &[_, bits @ (8 | 16 | 32 | 64), _]) => Some(Number::Int(bits as u8)),
++            (op::TYPE_FLOAT, &[_, bits @ (16 | 32), ..]) => Some(Number::Float(bits as u8)),
++            _ => None,
++        }
++    }
++
++    /// The integer the constant `id` is.
++    fn constant(&self, id: u32) -> Option<u64> {
++        match *self.results.get(&id)? {
++            (op::CONSTANT | op::SPEC_CONSTANT, &[_, _, low, ref high @ ..]) => {
++                Some(u64::from(low) | u64::from(high.first().copied().unwrap_or(0)) << 32)
++            }
++            (op::CONSTANT_NULL, _) => Some(0),
++            _ => None,
++        }
++    }
++
++    /// The numbers a value of a type holds, whose instruction is `code` with `operands` and whose
++    /// parts' types stand before it.
++    fn count_of(&self, code: u16, operands: &[u32]) -> Option<u32> {
++        let count = match (code, operands) {
++            (op::TYPE_BOOL | op::TYPE_INT | op::TYPE_FLOAT, _) => 1,
++            (op::TYPE_VECTOR | op::TYPE_MATRIX, &[_, of, n]) => self.count(of)?.checked_mul(n)?,
++            (op::TYPE_ARRAY, &[_, of, n]) => {
++                let n = u32::try_from(self.constant(n)?).ok()?;
++                self.count(of)?.checked_mul(n)?
++            }
++            (op::TYPE_STRUCT, &[_, ref of @ ..]) => {
++                of.iter().try_fold(0_u32, |sum, &of| sum.checked_add(self.count(of)?))?
++            }
++            _ => return None,
++        };
++        (count <= 1 << 16).then_some(count)
++    }
++
++    /// The numbers a value of the type `id` holds; none for a type of other things than numbers.
++    fn count(&self, id: u32) -> Option<u32> {
++        (self.types.get(&id)).map(|ty| ty.count).filter(|&count| count > 0)
++    }
++
++    /// The part `at` of a value of the composite type `id`: how many numbers lie before it, and
++    /// its type.
++    fn part(&self, id: u32, at: u32) -> Option<(u32, u32)> {
++        let ty = self.types.get(&id)?;
++        match (ty.code, ty.operands) {
++            (op::TYPE_VECTOR | op::TYPE_MATRIX | op::TYPE_ARRAY, &[_, of, _]) => {
++                Some((self.count(of)?.checked_mul(at)?, of))
++            }
++            (op::TYPE_STRUCT, &[_, ref of @ ..]) => {
++                let before = of.get(..at as usize)?;
++                let sum = (before.iter())
++                    .try_fold(0_u32, |sum, &of| sum.checked_add(self.count(of)?))?;
++                Some((sum, *of.get(at as usize)?))
++            }
++            _ => None,
++        }
++    }
++
++    /// The part of a value of the composite type `id` that holds its number `at`: the part's
++    /// place, its type, and the number's place in it.
++    fn holds(&self, id: u32, at: u32) -> Option<(u32, u32, u32)> {
++        let ty = self.types.get(&id)?;
++        match (ty.code, ty.operands) {
++            (op::TYPE_VECTOR | op::TYPE_MATRIX | op::TYPE_ARRAY, &[_, of, _]) => {
++                let count = self.count(of)?;
++                (at < ty.count).then_some((at / count, of, at % count))
++            }
++            (op::TYPE_STRUCT, &[_, ref of @ ..]) => {
++                let mut at = at;
++                for (place, &of) in (0..).zip(of) {
++                    let count = self.count(of)?;
++                    if at < count {
++                        return Some((place, of, at));
++                    }
++                    at -= count;
++                }
++                None
++            }
++            _ => None,
++        }
++    }
++
++    /// What number `at` of a value of the type `id` is.
++    fn number_at(&self, mut id: u32, mut at: u32) -> Option<Number> {
++        loop {
++            if let Some(number) = self.number(id) {
++                return Some(number);
++            }
++            (_, id, at) = self.holds(id, at)?;
++        }
++    }
++
++    /// How the matrix at member `member` of the struct `id` lies.
++    fn laid(&self, id: u32, member: u32) -> Option<Laid> {
++        Some(Laid {
++            stride: *self.members.get(&(id, member, MATRIX_STRIDE))?,
++            rows_first: self.members.contains_key(&(id, member, ROW_MAJOR)),
++        })
++    }
++
++    /// Where number `at` of a value of the type `id` lies in memory, and what it is.
++    fn lies(&self, mut id: u32, mut at: u32, mut laid: Option<Laid>) -> Option<(u64, Number)> {
++        let mut past = 0_u64;
++        loop {
++            if let Some(number) = self.number(id) {
++                return Some((past, number));
++            }
++            let code = self.types.get(&id)?.code;
++            let (place, of, inner) = self.holds(id, at)?;
++            let further = match code {
++                op::TYPE_VECTOR => u64::from(self.number(of)?.bytes()?) * u64::from(place),
++                op::TYPE_MATRIX => {
++                    let laid = laid?;
++                    let number = self.number_at(of, inner)?;
++                    let (far, near) = match laid.rows_first {
++                        true => (inner, place),
++                        false => (place, inner),
++                    };
++                    let bytes = u64::from(number.bytes()?);
++                    let lies = u64::from(laid.stride) * u64::from(far) + bytes * u64::from(near);
++                    return Some((past.checked_add(lies)?, number));
++                }
++                op::TYPE_ARRAY => {
++                    u64::from(self.decoration(id, ARRAY_STRIDE)?) * u64::from(place)
++                }
++                _ => {
++                    laid = self.laid(id, place);
++                    u64::from(*self.members.get(&(id, place, OFFSET))?)
++                }
++            };
++            past = past.checked_add(further)?;
++            (id, at) = (of, inner);
++        }
++    }
++}
++
++/// Whether the instruction `code` ends a block.
++fn ends(code: u16) -> bool {
++    matches!(code, op::BRANCH..=op::UNREACHABLE | op::TERMINATE)
++}
++
++/// What the variables hold where two sides of a branch meet, the first taken where `is` holds:
++/// left in the first's state. Whether any vertex comes there; none where a side returns.
++fn join(
++    is: Condition,
++    (first, state): (Walked, &mut State),
++    (second, other): (Walked, State),
++) -> Option<bool> {
++    match (first, second) {
++        (Walked::Returned, _) | (_, Walked::Returned) => return None,
++        (Walked::Nowhere, Walked::Nowhere) => return Some(false),
++        (Walked::Met, Walked::Nowhere) => {}
++        (Walked::Nowhere, Walked::Met) => *state = other,
++        (Walked::Met, Walked::Met) => {
++            for (variable, held) in state {
++                let Some(otherwise) = other.get(variable) else {
++                    continue;
++                };
++                if !Rc::ptr_eq(held, otherwise) {
++                    *held = Rc::new(Held::Either(is, Rc::clone(held), Rc::clone(otherwise)));
++                }
++            }
++        }
++    }
++    Some(true)
++}
++
++/// The steps as they are taken out of a module.
++struct Taking<'a> {
++    module: Module<'a>,
++    steps: Vec<Step>,
++    /// Each step's place, so that one stands once.
++    places: HashMap<Step, u32>,
++    /// The step of each number of a value taken already.
++    taken: HashMap<(u32, u32), u32>,
++    depth: u32,
++}
++
++/// The bits of a float.
++fn bits(x: f32) -> u64 {
++    u64::from(x.to_bits())
++}
++
++impl Taking<'_> {
++    fn step(&mut self, step: Step) -> Option<u32> {
++        if let Some(&at) = self.places.get(&step) {
++            return Some(at);
++        }
++        let at = u32::try_from(self.steps.len()).ok()?;
++        if self.steps.len() >= STEPS {
++            return None;
++        }
++        self.steps.push(step);
++        self.places.insert(step, at);
++        Some(at)
++    }
++
++    fn one(&mut self, what: One, a: u32) -> Option<u32> {
++        self.step(Step::One(what, a))
++    }
++
++    fn two(&mut self, what: Two, a: u32, b: u32) -> Option<u32> {
++        self.step(Step::Two(what, a, b))
++    }
++
++    /// The step of number `at` of the value `id`; none where it depends on what no step does.
++    fn value(&mut self, id: u32, at: u32) -> Option<u32> {
++        if let Some(&step) = self.taken.get(&(id, at)) {
++            return Some(step);
++        }
++        if self.depth >= DEPTH {
++            return None;
++        }
++        self.depth += 1;
++        let step = self.take(id, at);
++        self.depth -= 1;
++        self.taken.insert((id, at), step?);
++        step
++    }
++
++    /// [`value`](Self::value), taken anew.
++    fn take(&mut self, id: u32, at: u32) -> Option<u32> {
++        let (code, operands) = *self.module.results.get(&id)?;
++        let (&ty, operands) = (operands.first()?, operands.get(2..)?);
++        let number = self.module.number_at(ty, at);
++        // Arithmetic on 16-bit floats rounds as each step holds no form for.
++        let whole = || match number {
++            Some(Number::Float(32)) => Some(()),
++            _ => None,
++        };
++        let int = || match number {
++            Some(Number::Int(bits)) => Some(bits),
++            _ => None,
++        };
++        match (code, operands) {
++            (op::CONSTANT | op::SPEC_CONSTANT, _) => {
++                let value = self.module.constant(id)?;
++                match number? {
++                    Number::Float(16) => self.step(Step::Constant(bits(half(value as u16)))),
++                    // A narrow integer's words hold its sign above its width.
++                    Number::Int(width) => self.step(Step::Constant(cut(value, width))),
++                    _ => self.step(Step::Constant(value)),
++                }
++            }
++            (op::CONSTANT_TRUE | op::SPEC_CONSTANT_TRUE, _) => self.step(Step::Constant(1)),
++            (op::CONSTANT_FALSE | op::SPEC_CONSTANT_FALSE | op::CONSTANT_NULL, _) => {
++                self.step(Step::Constant(0))
++            }
++            (op::CONSTANT_COMPOSITE | op::COMPOSITE_CONSTRUCT, parts) => {
++                let mut at = at;
++                for &part in parts {
++                    let many = self.module.count(self.module.type_of(part)?)?;
++                    if at < many {
++                        return self.value(part, at);
++                    }
++                    at -= many;
++                }
++                None
++            }
++            (op::UNDEF, _) => self.step(Step::Undefined),
++            (op::COPY_OBJECT, &[of]) => self.value(of, at),
++            (op::COMPOSITE_EXTRACT, &[of, ref path @ ..]) => {
++                let (before, _) = self.path(self.module.type_of(of)?, path)?;
++                self.value(of, before + at)
++            }
++            (op::COMPOSITE_INSERT, &[part, into, ref path @ ..]) => {
++                let (before, of) = self.path(ty, path)?;
++                match at.checked_sub(before) {
++                    Some(at) if at < self.module.count(of)? => self.value(part, at),
++                    _ => self.value(into, at),
++                }
++            }
++            (op::VECTOR_SHUFFLE, &[a, b, ref places @ ..]) => {
++                let place = *places.get(at as usize)?;
++                let many = self.module.count(self.module.type_of(a)?)?;
++                match place.checked_sub(many) {
++                    _ if place == u32::MAX => self.step(Step::Undefined),
++                    None => self.value(a, place),
++                    Some(place) => self.value(b, place),
++                }
++            }
++            (op::VECTOR_EXTRACT_DYNAMIC, &[of, index]) => {
++                let many = self.module.count(self.module.type_of(of)?)?;
++                let mut numbers = Vec::with_capacity(many as usize);
++                for place in 0..many {
++                    numbers.push(self.value(of, place)?);
++                }
++                let index = self.value(index, 0)?;
++                self.picked(index, &numbers)
++            }
++            (op::LOAD, &[from, ..]) => {
++                let pointer = self.pointer(from)?;
++                if let Place::Own(_, before, parts) = pointer.place {
++                    let held = Rc::clone(self.module.read.get(&id)?);
++                    return self.own(&held, before, parts, at);
++                }
++                self.load(pointer, at)
++            }
++            (op::BITCAST, &[of]) => self.bitcast(of, at, number?),
++            (op::CONVERT_PTR_TO_U, &[pointer]) => match self.pointer(pointer)?.place {
++                Place::Memory(address, past) => {
++                    let past = self.step(Step::Constant(past))?;
++                    self.two(Two::IntAdd(64), address, past)
++                }
++                _ => None,
++            },
++            (op::F_CONVERT, &[of]) => {
++                whole()?;
++                // A 16-bit float is held as the 32-bit float it is.
++                self.value(of, at)
++            }
++            (op::CONVERT_F_TO_U, &[of]) => {
++                let (bits, of) = (int()?, self.value(of, at)?);
++                self.one(One::ToUnsigned(bits), of)
++            }
++            (op::CONVERT_F_TO_S, &[of]) => {
++                let (bits, of) = (int()?, self.value(of, at)?);
++                self.one(One::ToSigned(bits), of)
++            }
++            (op::CONVERT_U_TO_F, &[of]) => {
++                whole()?;
++                let of = self.value(of, at)?;
++                self.one(One::FromUnsigned, of)
++            }
++            (op::CONVERT_S_TO_F, &[of]) => {
++                whole()?;
++                let (bits, of) = (self.width(of, at)?, self.value(of, at)?);
++                self.one(One::FromSigned(bits), of)
++            }
++            (op::U_CONVERT, &[of]) => {
++                let (bits, of) = (int()?, self.value(of, at)?);
++                self.one(One::Cut(bits), of)
++            }
++            (op::S_CONVERT, &[of]) => {
++                let (from, to, of) = (self.width(of, at)?, int()?, self.value(of, at)?);
++                self.one(One::Extend(from, to), of)
++            }
++            (op::F_NEGATE, &[of]) => {
++                whole()?;
++                let of = self.value(of, at)?;
++                self.one(One::Negate, of)
++            }
++            (op::NOT, &[of]) => {
++                let (bits, of) = (int()?, self.value(of, at)?);
++                self.one(One::Not(bits), of)
++            }
++            (op::LOGICAL_NOT, &[of]) => {
++                let (of, one) = (self.value(of, at)?, self.step(Step::Constant(1))?);
++                self.two(Two::Xor, of, one)
++            }
++            (op::VECTOR_TIMES_SCALAR | op::MATRIX_TIMES_SCALAR, &[of, by]) => {
++                whole()?;
++                let (of, by) = (self.value(of, at)?, self.value(by, 0)?);
++                self.two(Two::Multiply, of, by)
++            }
++            (op::DOT, &[a, b]) => {
++                whole()?;
++                let many = self.module.count(self.module.type_of(a)?)?;
++                self.sum_of_products((0..many).map(|i| ((a, i), (b, i))))
++            }
++            (op::MATRIX_TIMES_VECTOR, &[matrix, vector]) => {
++                whole()?;
++                let rows = self.module.count(ty)?;
++                let columns = self.module.count(self.module.type_of(vector)?)?;
++                self.sum_of_products((0..columns).map(|i| ((matrix, i * rows + at), (vector, i))))
++            }
++            (op::VECTOR_TIMES_MATRIX, &[vector, matrix]) => {
++                whole()?;
++                let rows = self.module.count(self.module.type_of(vector)?)?;
++                self.sum_of_products((0..rows).map(|i| ((vector, i), (matrix, at * rows + i))))
++            }
++            (op::MATRIX_TIMES_MATRIX, &[a, b]) => {
++                whole()?;
++                let (_, column) = self.module.part(ty, 0)?;
++                let rows = self.module.count(column)?;
++                let (_, other) = self.module.part(self.module.type_of(b)?, 0)?;
++                let inner = self.module.count(other)?;
++                let (column, row) = (at / rows, at % rows);
++                let each = |i| ((a, i * rows + row), (b, column * inner + i));
++                self.sum_of_products((0..inner).map(each))
++            }
++            (op::I_ADD_CARRY | op::I_SUB_BORROW, &[a, b]) => {
++                // Two members of the operands' type: the sum, then its carry.
++                let many = self.module.count(self.module.type_of(a)?)?;
++                let (member, at) = (at / many, at % many);
++                let Number::Int(32) = number? else {
++                    return None;
++                };
++                let (a, b) = (self.value(a, at)?, self.value(b, at)?);
++                let what = match (code == op::I_ADD_CARRY, member) {
++                    (true, 0) => Two::IntAdd(32),
++                    (true, _) => Two::Carry,
++                    (false, 0) => Two::IntSubtract(32),
++                    (false, _) => Two::Borrow,
++                };
++                self.two(what, a, b)
++            }
++            (op::SELECT, &[which, a, b]) => {
++                let of = match self.module.count(self.module.type_of(which)?)? {
++                    1 => 0,
++                    _ => at,
++                };
++                let (which, a, b) =
++                    (self.value(which, of)?, self.value(a, at)?, self.value(b, at)?);
++                self.step(Step::Select(which, a, b))
++            }
++            (op::EXT_INST, &[set, instruction, ref of @ ..]) if self.module.glsl == Some(set) => {
++                match number? {
++                    Number::Float(32) => self.glsl(instruction, of, at),
++                    Number::Int(bits) => self.glsl_of_integers(instruction, of, at, bits),
++                    _ => None,
++                }
++            }
++            (_, &[a, b]) => {
++                let what = self.binary(code, number, self.width(a, at))?;
++                let (what, swapped) = what;
++                let (a, b) = (self.value(a, at)?, self.value(b, at)?);
++                match swapped {
++                    Swapped::No => self.two(what, a, b),
++                    Swapped::Yes => self.two(what, b, a),
++                    Swapped::Not => {
++                        let (is, one) = (self.two(what, a, b)?, self.step(Step::Constant(1))?);
++                        self.two(Two::Xor, is, one)
++                    }
++                }
++            }
++            _ => None,
++        }
++    }
++
++    /// The operation of the instruction `code` on two numbers, its result a `number`, its operands
++    /// of so many bits where they are integers.
++    fn binary(
++        &self,
++        code: u16,
++        number: Option<Number>,
++        width: Option<u8>,
++    ) -> Option<(Two, Swapped)> {
++        use Swapped::{No, Not, Yes};
++        let float = matches!(number, Some(Number::Float(32)));
++        let int = match number {
++            Some(Number::Int(bits)) => Some(bits),
++            _ => None,
++        };
++        // A comparison of 16-bit floats compares what they are held as.
++        Some(match code {
++            op::F_ADD if float => (Two::Add, No),
++            op::F_SUB if float => (Two::Subtract, No),
++            op::F_MUL if float => (Two::Multiply, No),
++            op::F_DIV if float => (Two::Divide, No),
++            op::I_ADD => (Two::IntAdd(int?), No),
++            op::I_SUB => (Two::IntSubtract(int?), No),
++            op::I_MUL => (Two::IntMultiply(int?), No),
++            op::U_DIV => (Two::UnsignedDivide, No),
++            op::U_MOD => (Two::UnsignedRemainder, No),
++            op::SHIFT_LEFT_LOGICAL => (Two::ShiftLeft(int?), No),
++            op::SHIFT_RIGHT_LOGICAL => (Two::ShiftRight(int?), No),
++            op::SHIFT_RIGHT_ARITHMETIC => (Two::ShiftRightSigned(int?), No),
++            op::BITWISE_AND | op::LOGICAL_AND => (Two::And, No),
++            op::BITWISE_OR | op::LOGICAL_OR => (Two::Or, No),
++            op::BITWISE_XOR | op::LOGICAL_NOT_EQUAL => (Two::Xor, No),
++            op::I_EQUAL | op::LOGICAL_EQUAL => (Two::IntEqual, No),
++            op::I_NOT_EQUAL => (Two::IntEqual, Not),
++            op::U_LESS_THAN => (Two::UnsignedLess, No),
++            op::U_GREATER_THAN => (Two::UnsignedLess, Yes),
++            op::U_LESS_THAN_EQUAL => (Two::UnsignedLessOrEqual, No),
++            op::U_GREATER_THAN_EQUAL => (Two::UnsignedLessOrEqual, Yes),
++            op::S_LESS_THAN => (Two::SignedLess(width?), No),
++            op::S_GREATER_THAN => (Two::SignedLess(width?), Yes),
++            op::S_LESS_THAN_EQUAL => (Two::SignedLessOrEqual(width?), No),
++            op::S_GREATER_THAN_EQUAL => (Two::SignedLessOrEqual(width?), Yes),
++            op::F_ORD_EQUAL => (Two::Equal, No),
++            op::F_UNORD_NOT_EQUAL => (Two::Equal, Not),
++            op::F_ORD_LESS_THAN => (Two::Less, No),
++            op::F_ORD_GREATER_THAN => (Two::Less, Yes),
++            op::F_ORD_LESS_THAN_EQUAL => (Two::LessOrEqual, No),
++            op::F_ORD_GREATER_THAN_EQUAL => (Two::LessOrEqual, Yes),
++            _ => return None,
++        })
++    }
++
++    /// The bits of the integer that number `at` of the value `id` is.
++    fn width(&self, id: u32, at: u32) -> Option<u8> {
++        let ty = self.module.type_of(id)?;
++        match self.module.number_at(ty, at)? {
++            Number::Int(bits) => Some(bits),
++            _ => None,
++        }
++    }
++
++    /// The numbers before the part `path` names of a value of the type `ty`, and the part's type.
++    fn path(&self, ty: u32, path: &[u32]) -> Option<(u32, u32)> {
++        path.iter().try_fold((0, ty), |(before, ty), &at| {
++            let (further, of) = self.module.part(ty, at)?;
++            Some((before + further, of))
++        })
++    }
++
++    /// The sum of the products of `pairs`, each of two numbers of values.
++    fn sum_of_products(
++        &mut self,
++        pairs: impl Iterator<Item = ((u32, u32), (u32, u32))>,
++    ) -> Option<u32> {
++        let mut sum = None;
++        for ((a, i), (b, j)) in pairs {
++            let (a, b) = (self.value(a, i)?, self.value(b, j)?);
++            let product = self.two(Two::Multiply, a, b)?;
++            sum = Some(match sum {
++                None => product,
++                Some(sum) => self.two(Two::Add, sum, product)?,
++            });
++        }
++        sum
++    }
++
++    /// Number `at` of the value `of` read as another type's `number`.
++    fn bitcast(&mut self, of: u32, at: u32, number: Number) -> Option<u32> {
++        let from = self.module.number_at(self.module.type_of(of)?, 0)?;
++        let width = |number: Number| match number {
++            Number::Int(bits @ (32 | 64)) => Some(bits),
++            Number::Float(32) => Some(32),
++            _ => None,
++        };
++        match (width(from)?, width(number)?) {
++            (64, 32) => {
++                let whole = self.value(of, at / 2)?;
++                self.one(if at % 2 == 0 { One::Low } else { One::High }, whole)
++            }
++            (32, 64) => {
++                let (low, high) = (self.value(of, at * 2)?, self.value(of, at * 2 + 1)?);
++                self.two(Two::Join, low, high)
++            }
++            _ => self.value(of, at),
++        }
++    }
++
++    /// Number `at` of what GLSL's `instruction` answers of the integers of `bits` bits `of`.
++    fn glsl_of_integers(
++        &mut self,
++        instruction: u32,
++        of: &[u32],
++        at: u32,
++        bits: u8,
++    ) -> Option<u32> {
++        let (unsigned, signed) = (Two::UnsignedLess, Two::SignedLess(bits));
++        // UMin, SMin, UMax, SMax, UClamp and SClamp: which is less, and which of two is kept.
++        let (less, least, greatest) = match (instruction, of.len()) {
++            (38, 2) => (unsigned, true, false),
++            (39, 2) => (signed, true, false),
++            (41, 2) => (unsigned, false, true),
++            (42, 2) => (signed, false, true),
++            (44, 3) => (unsigned, true, true),
++            (45, 3) => (signed, true, true),
++            _ => return None,
++        };
++        let mut number = self.value(*of.first()?, at)?;
++        // A clamp takes the greater of the number and its first limit, then the lesser of that
++        // and its last.
++        if greatest {
++            let limit = self.value(*of.get(1)?, at)?;
++            let is = self.two(less, number, limit)?;
++            number = self.step(Step::Select(is, limit, number))?;
++        }
++        if least {
++            let limit = self.value(*of.last()?, at)?;
++            let is = self.two(less, limit, number)?;
++            number = self.step(Step::Select(is, limit, number))?;
++        }
++        Some(number)
++    }
++
++    /// Number `at` of what GLSL's `instruction` answers of the floats `of`.
++    fn glsl(&mut self, instruction: u32, of: &[u32], at: u32) -> Option<u32> {
++        let mut numbers = [0; 3];
++        if of.len() > numbers.len() {
++            return None;
++        }
++        for (number, &of) in numbers.iter_mut().zip(of) {
++            *number = self.value(of, at)?;
++        }
++        let [a, b, c] = numbers;
++        match (instruction, of.len()) {
++            (3, 1) => self.one(One::Trunc, a),
++            (4, 1) => self.one(One::Abs, a),
++            (8, 1) => self.one(One::Floor, a),
++            (9, 1) => self.one(One::Ceil, a),
++            (10, 1) => {
++                let floor = self.one(One::Floor, a)?;
++                self.two(Two::Subtract, a, floor)
++            }
++            (31, 1) => self.one(One::Sqrt, a),
++            // FMin and NMin, FMax and NMax.
++            (37 | 79, 2) => self.two(Two::Least, a, b),
++            (40 | 80, 2) => self.two(Two::Greatest, a, b),
++            // FClamp and NClamp.
++            (43 | 81, 3) => {
++                let least = self.two(Two::Greatest, a, b)?;
++                self.two(Two::Least, least, c)
++            }
++            // FMix.
++            (46, 3) => {
++                let one = self.step(Step::Constant(bits(1.0)))?;
++                let rest = self.two(Two::Subtract, one, c)?;
++                let (x, y) = (self.two(Two::Multiply, a, rest)?, self.two(Two::Multiply, b, c)?);
++                self.two(Two::Add, x, y)
++            }
++            // Fma.
++            (50, 3) => {
++                let product = self.two(Two::Multiply, a, b)?;
++                self.two(Two::Add, product, c)
++            }
++            _ => None,
++        }
++    }
++
++    /// Where the pointer `id` points.
++    fn pointer(&mut self, id: u32) -> Option<Pointer> {
++        let (code, operands) = *self.module.results.get(&id)?;
++        let ty = self.module.types.get(operands.first()?)?;
++        let (op::TYPE_POINTER, &[_, class, to]) = (ty.code, ty.operands) else {
++            return None;
++        };
++        match (code, operands.get(2..)?) {
++            (op::VARIABLE, _) => {
++                let place = match class {
++                    INPUT => Place::Input(id, 0),
++                    FUNCTION | PRIVATE => Place::Own(id, 0, None),
++                    PUSH_CONSTANT => Place::Push(0),
++                    _ => return None,
++                };
++                Some(Pointer {
++                    place,
++                    to,
++                    laid: None,
++                })
++            }
++            (op::CONVERT_U_TO_PTR | op::BITCAST, &[address]) if class == PHYSICAL_STORAGE_BUFFER => {
++                let number = self.module.number_at(self.module.type_of(address)?, 0)?;
++                let address = match number {
++                    Number::Int(64) => self.value(address, 0)?,
++                    Number::Int(32) => {
++                        let (low, high) = (self.value(address, 0)?, self.value(address, 1)?);
++                        self.two(Two::Join, low, high)?
++                    }
++                    _ => return None,
++                };
++                Some(Pointer {
++                    place: Place::Memory(address, 0),
++                    to,
++                    laid: None,
++                })
++            }
++            (op::LOAD, &[from, ..]) if class == PHYSICAL_STORAGE_BUFFER => {
++                // An address that lies in memory itself.
++                let from = self.pointer(from)?;
++                let address = self.load_bytes(from.place, 0, 8)?;
++                Some(Pointer {
++                    place: Place::Memory(address, 0),
++                    to,
++                    laid: None,
++                })
++            }
++            (op::ACCESS_CHAIN | op::IN_BOUNDS_ACCESS_CHAIN, &[base, ref path @ ..]) => {
++                let base = self.pointer(base)?;
++                path.iter().try_fold(base, |pointer, &at| self.inside(pointer, at))
++            }
++            (op::PTR_ACCESS_CHAIN, &[base, element, ref path @ ..]) => {
++                let stride = (self.module.type_of(base))
++                    .and_then(|ty| self.module.decoration(ty, ARRAY_STRIDE))?;
++                let mut base = self.pointer(base)?;
++                base.place = self.past(base.place, element, u64::from(stride))?;
++                path.iter().try_fold(base, |pointer, &at| self.inside(pointer, at))
++            }
++            (op::COPY_OBJECT, &[of]) => self.pointer(of),
++            _ => None,
++        }
++    }
++
++    /// `place`, past as many times `stride` bytes as the value `times` says.
++    fn past(&mut self, place: Place, times: u32, stride: u64) -> Option<Place> {
++        if let Some(times) = self.module.constant(times) {
++            let further = times.checked_mul(stride)?;
++            return match place {
++                Place::Push(at) => Some(Place::Push(at.checked_add(further)?)),
++                Place::Memory(address, past) => {
++                    Some(Place::Memory(address, past.wrapping_add(further)))
++                }
++                Place::Input(..) | Place::Own(..) => None,
++            };
++        }
++        let Place::Memory(address, past) = place else {
++            return None;
++        };
++        // An index of an access chain is signed.
++        let (bits, times) = (self.width(times, 0)?, self.value(times, 0)?);
++        let times = self.one(One::Extend(bits, 64), times)?;
++        let stride = self.step(Step::Constant(stride))?;
++        let further = self.two(Two::IntMultiply(64), times, stride)?;
++        Some(Place::Memory(
++            self.two(Two::IntAdd(64), address, further)?,
++            past,
++        ))
++    }
++
++    /// The pointer to the part of what `pointer` points to that the value `at` names.
++    fn inside(&mut self, pointer: Pointer, at: u32) -> Option<Pointer> {
++        let ty = *self.module.types.get(&pointer.to)?;
++        let (code, operands) = (ty.code, ty.operands);
++        // A variable's numbers have no layout.
++        let alone = |place, to| {
++            Some(Pointer {
++                place,
++                to,
++                laid: None,
++            })
++        };
++        let constant = (self.module.constant(at)).and_then(|at| u32::try_from(at).ok());
++        match pointer.place {
++            Place::Input(variable, before) => {
++                let (further, to) = self.module.part(pointer.to, constant?)?;
++                return alone(Place::Input(variable, before + further), to);
++            }
++            Place::Own(variable, before, parts) => {
++                if let Some(at) = constant {
++                    let (further, to) = self.module.part(pointer.to, at)?;
++                    return alone(Place::Own(variable, before + further, parts), to);
++                }
++                // One index that is no constant, and only into parts that are alike.
++                let (_, to) = self.module.part(pointer.to, 0)?;
++                let count = self.module.count(to)?;
++                let many = ty.count / count;
++                if code == op::TYPE_STRUCT || parts.is_some() || many > PICKED {
++                    return None;
++                }
++                let parts = Parts {
++                    index: at,
++                    count,
++                    many,
++                };
++                return alone(Place::Own(variable, before, Some(parts)), to);
++            }
++            Place::Push(_) | Place::Memory(..) => {}
++        }
++        let (stride, to, laid) = match (code, operands) {
++            (op::TYPE_STRUCT, &[id, ref of @ ..]) => {
++                let member = u32::try_from(self.module.constant(at)?).ok()?;
++                let to = *of.get(member as usize)?;
++                let offset = *self.module.members.get(&(id, member, OFFSET))?;
++                let place = match pointer.place {
++                    Place::Push(at) => Place::Push(at + u64::from(offset)),
++                    Place::Memory(address, past) => {
++                        Place::Memory(address, past.wrapping_add(u64::from(offset)))
++                    }
++                    Place::Input(..) | Place::Own(..) => return None,
++                };
++                return Some(Pointer {
++                    place,
++                    to,
++                    laid: self.module.laid(id, member),
++                });
++            }
++            (op::TYPE_VECTOR, &[_, of, _]) => {
++                (u32::from(self.module.number(of)?.bytes()?), of, None)
++            }
++            (op::TYPE_MATRIX, &[_, column, _]) => match pointer.laid? {
++                Laid {
++                    stride,
++                    rows_first: false,
++                } => (stride, column, None),
++                // A column of a matrix that lies by rows is no run of bytes.
++                _ => return None,
++            },
++            // An array, or one of no length, whose type names its elements alone.
++            (_, &[id, of, ..]) if code == op::TYPE_ARRAY || code == op::TYPE_ARRAY + 1 => {
++                (self.module.decoration(id, ARRAY_STRIDE)?, of, pointer.laid)
++            }
++            _ => return None,
++        };
++        Some(Pointer {
++            place: self.past(pointer.place, at, u64::from(stride))?,
++            to,
++            laid,
++        })
++    }
++
++    /// Number `at` of what `pointer` points to.
++    fn load(&mut self, pointer: Pointer, at: u32) -> Option<u32> {
++        if let Place::Input(variable, before) = pointer.place {
++            let component = before + at;
++            if let Some(built_in) = self.module.decoration(variable, BUILT_IN) {
++                return match built_in {
++                    VERTEX_INDEX => self.step(Step::Vertex),
++                    INSTANCE_INDEX => self.step(Step::Instance),
++                    _ => None,
++                };
++            }
++            let location = self.module.decoration(variable, LOCATION)?;
++            let first = self.module.decoration(variable, COMPONENT).unwrap_or(0);
++            let component = component + first;
++            // Attributes are fetched as 32-bit numbers, four a location.
++            let number = self.module.number_at(pointer.to, at)?;
++            return match number {
++                Number::Float(32) | Number::Int(32) if component < 4 => {
++                    self.step(Step::Attribute { location, component })
++                }
++                _ => None,
++            };
++        }
++        let (past, number) = self.module.lies(pointer.to, at, pointer.laid)?;
++        let loaded = self.load_bytes(pointer.place, past, number.bytes()?)?;
++        match number {
++            Number::Float(16) => self.one(One::Half, loaded),
++            _ => Some(loaded),
++        }
++    }
++
++    /// The `size` bytes `past` bytes after `place`.
++    fn load_bytes(&mut self, place: Place, past: u64, size: u8) -> Option<u32> {
++        match place {
++            Place::Push(at) => {
++                let at = u32::try_from(at.checked_add(past)?).ok()?;
++                self.step(Step::Push { at, size })
++            }
++            Place::Memory(address, before) => self.step(Step::Memory {
++                address,
++                past: before.wrapping_add(past),
++                size,
++            }),
++            Place::Input(..) | Place::Own(..) => None,
++        }
++    }
++
++    /// Number `at` of the part of a variable of the function's own that begins `before` numbers
++    /// in, or lies there in one of `parts`, the variable holding `held`.
++    fn own(&mut self, held: &Held, before: u32, parts: Option<Parts>, at: u32) -> Option<u32> {
++        let Some(Parts { index, count, many }) = parts else {
++            return self.held(held, before + at, 0);
++        };
++        let mut numbers = Vec::with_capacity(many as usize);
++        for part in 0..many {
++            numbers.push(self.held(held, before + part * count + at, 0)?);
++        }
++        let index = self.value(index, 0)?;
++        self.picked(index, &numbers)
++    }
++
++    /// The one of `numbers` whose place is the step `index`'s number. An index past them reads
++    /// anything: the last of them stands for it.
++    fn picked(&mut self, index: u32, numbers: &[u32]) -> Option<u32> {
++        let (&last, rest) = numbers.split_last()?;
++        let mut picked = last;
++        for (place, &number) in (0_u64..).zip(rest).collect::<Vec<_>>().into_iter().rev() {
++            let here = self.step(Step::Constant(place))?;
++            let is = self.two(Two::IntEqual, index, here)?;
++            picked = self.step(Step::Select(is, number, picked))?;
++        }
++        Some(picked)
++    }
++
++    /// Number `at` of what a variable holds.
++    fn held(&mut self, held: &Held, at: u32, nested: u32) -> Option<u32> {
++        if nested > DEPTH {
++            return None;
++        }
++        match held {
++            Held::Unset => self.step(Step::Undefined),
++            Held::Unknown => None,
++            Held::Value(value) => self.value(*value, at),
++            Held::Part {
++                from,
++                count,
++                value,
++                before,
++            } => match at.checked_sub(*from) {
++                Some(at) if at < *count => self.value(*value, at),
++                _ => self.held(before, at, nested + 1),
++            },
++            Held::Either(condition, first, second) => {
++                let first = self.held(first, at, nested + 1)?;
++                let second = self.held(second, at, nested + 1)?;
++                if first == second {
++                    return Some(first);
++                }
++                let is = match *condition {
++                    Condition::Is(value) => self.value(value, 0)?,
++                    Condition::Equals(value, number) => {
++                        let value = self.value(value, 0)?;
++                        let number = self.step(Step::Constant(u64::from(number)))?;
++                        self.two(Two::IntEqual, value, number)?
++                    }
++                };
++                self.step(Step::Select(is, first, second))
++            }
++        }
++    }
++}
++
++/// How the operands of an instruction stand to those of its operation.
++enum Swapped {
++    No,
++    Yes,
++    /// The operation's answer is turned over.
++    Not,
++}
++
++/// What a vertex function's position takes, as steps (the module doc).
++#[derive(Debug)]
++pub(crate) struct Program {
++    /// Each after those it reads, the ones that are the same for every corner of a draw first.
++    steps: Box<[Step]>,
++    /// How many of them are.
++    same: usize,
++    /// The steps of the position's four numbers.
++    position: [u32; 4],
++}
++
++/// What a draw gives the steps.
++pub(crate) trait Inputs {
++    /// A component of the attribute at `location` for a vertex and an instance, as 32 bits.
++    fn attribute(&self, location: u32, component: u32, corner: [u32; 2]) -> Option<u32>;
++    /// The `size` push bytes from `at`.
++    fn push(&self, at: u32, size: u8) -> Option<u64>;
++    /// The `size` bytes at `address`.
++    fn memory(&self, address: u64, size: u8) -> Option<u64>;
++}
++
++/// `size` bytes, the lowest first, as a number.
++pub(crate) fn number(bytes: &[u8]) -> u64 {
++    (bytes.iter().rev()).fold(0, |number, &byte| number << 8 | u64::from(byte))
++}
++
++/// The low `bits` bits of `x`.
++fn cut(x: u64, bits: u8) -> u64 {
++    match bits {
++        64.. => x,
++        _ => x & ((1 << bits) - 1),
++    }
++}
++
++/// `x`, a signed number of `bits` bits, as one of 64.
++fn signed(x: u64, bits: u8) -> i64 {
++    let up = 64 - u32::from(bits.clamp(1, 64));
++    ((x << up) as i64) >> up
++}
++
++/// The 16-bit float of `half`'s bits.
++pub(crate) fn half(half: u16) -> f32 {
++    let sign = if half >> 15 == 1 { -1.0 } else { 1.0 };
++    let (exponent, fraction) = (i32::from(half >> 10 & 0x1f), f32::from(half & 0x3ff));
++    sign * match exponent {
++        0 => fraction * 2_f32.powi(-24),
++        0x1f if fraction == 0.0 => f32::INFINITY,
++        0x1f => f32::NAN,
++        _ => (1024.0 + fraction) * 2_f32.powi(exponent - 25),
++    }
++}
++
++impl Program {
++    /// The steps of the position that the vertex module `words` stores, its specialization
++    /// constants fixed; none where a draw of it has no reach worked out (the module doc).
++    pub(crate) fn of(words: &[u32]) -> Option<Program> {
++        let (module, position) = Module::of(words)?;
++        let mut taking = Taking {
++            module,
++            steps: Vec::new(),
++            places: HashMap::new(),
++            taken: HashMap::new(),
++            depth: 0,
++        };
++        let mut numbers = [0; 4];
++        for (number, at) in numbers.iter_mut().zip(0..) {
++            *number = taking.held(&position, at, 0)?;
++        }
++        // The steps that are the same for every corner go first, each still after those it reads.
++        let mut differs = vec![false; taking.steps.len()];
++        for (at, step) in taking.steps.iter().enumerate() {
++            let of = |a: u32| differs[a as usize];
++            differs[at] = match *step {
++                Step::Vertex | Step::Instance | Step::Attribute { .. } => true,
++                Step::Constant(_) | Step::Undefined | Step::Push { .. } => false,
++                Step::Memory { address, .. } => of(address),
++                Step::One(_, a) => of(a),
++                Step::Two(_, a, b) => of(a) || of(b),
++                Step::Select(a, b, c) => of(a) || of(b) || of(c),
++            };
++        }
++        let same = differs.iter().filter(|differs| !**differs).count();
++        let (mut first, mut later) = (0, same as u32);
++        let places: Vec<u32> = (differs.iter())
++            .map(|&differs| {
++                let next = if differs { &mut later } else { &mut first };
++                *next += 1;
++                *next - 1
++            })
++            .collect();
++        let at = |a: u32| places[a as usize];
++        let mut steps = vec![Step::Constant(0); taking.steps.len()];
++        for (step, &place) in taking.steps.iter().zip(&places) {
++            steps[place as usize] = match *step {
++                Step::Memory {
++                    address,
++                    past,
++                    size,
++                } => Step::Memory {
++                    address: at(address),
++                    past,
++                    size,
++                },
++                Step::One(what, a) => Step::One(what, at(a)),
++                Step::Two(what, a, b) => Step::Two(what, at(a), at(b)),
++                Step::Select(a, b, c) => Step::Select(at(a), at(b), at(c)),
++                step => step,
++            };
++        }
++        Some(Program {
++            steps: steps.into(),
++            same,
++            position: numbers.map(at),
++        })
++    }
++
++    /// Runs the steps that are the same for every corner of a draw of `inputs` into `values`,
++    /// which the corners' then take.
++    pub(crate) fn begin(&self, inputs: &impl Inputs, values: &mut Vec<Option<u64>>) {
++        values.clear();
++        values.resize(self.steps.len(), None);
++        self.run(inputs, values, 0..self.same, [0, 0]);
++    }
++
++    /// The position of the vertex and instance `corner` of the draw `values` were begun for; none
++    /// where it takes what is not known.
++    pub(crate) fn position(
++        &self,
++        inputs: &impl Inputs,
++        values: &mut [Option<u64>],
++        corner: [u32; 2],
++    ) -> Option<[f32; 4]> {
++        self.run(inputs, values, self.same..self.steps.len(), corner);
++        let mut position = [0.0; 4];
++        for (number, at) in position.iter_mut().zip(self.position) {
++            *number = f32::from_bits(values[at as usize]? as u32);
++        }
++        Some(position)
++    }
++
++    fn run(
++        &self,
++        inputs: &impl Inputs,
++        values: &mut [Option<u64>],
++        steps: std::ops::Range<usize>,
++        corner: [u32; 2],
++    ) {
++        for at in steps {
++            let value = |a: u32| values[a as usize];
++            let number = match self.steps[at] {
++                Step::Constant(value) => Some(value),
++                Step::Undefined => None,
++                Step::Vertex => Some(u64::from(corner[0])),
++                Step::Instance => Some(u64::from(corner[1])),
++                Step::Attribute {
++                    location,
++                    component,
++                } => (inputs.attribute(location, component, corner)).map(u64::from),
++                Step::Push { at, size } => inputs.push(at, size),
++                Step::Memory {
++                    address,
++                    past,
++                    size,
++                } => value(address)
++                    .and_then(|address| inputs.memory(address.wrapping_add(past), size)),
++                Step::One(what, a) => value(a).map(|a| what.of(a)),
++                Step::Two(what, a, b) => value(a).zip(value(b)).map(|(a, b)| what.of(a, b)),
++                Step::Select(which, a, b) => {
++                    value(which).and_then(|which| value(if which != 0 { a } else { b }))
++                }
++            };
++            values[at] = number;
++        }
++    }
++}
++
++impl One {
++    fn of(self, a: u64) -> u64 {
++        let float = f32::from_bits(a as u32);
++        match self {
++            One::Negate => bits(-float),
++            One::Abs => bits(float.abs()),
++            One::Floor => bits(float.floor()),
++            One::Ceil => bits(float.ceil()),
++            One::Trunc => bits(float.trunc()),
++            One::Sqrt => bits(float.sqrt()),
++            One::Half => bits(half(a as u16)),
++            One::ToUnsigned(width) => cut(float as u64, width),
++            One::ToSigned(width) => cut(float as i64 as u64, width),
++            One::FromUnsigned => bits(a as f32),
++            One::FromSigned(width) => bits(signed(a, width) as f32),
++            One::Cut(width) => cut(a, width),
++            One::Extend(from, to) => cut(signed(a, from) as u64, to),
++            One::Not(width) => cut(!a, width),
++            One::Low => a & 0xffff_ffff,
++            One::High => a >> 32,
++        }
++    }
++}
++
++impl Two {
++    fn of(self, a: u64, b: u64) -> u64 {
++        let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
++        let shift = |width: u8| (b % u64::from(width.max(1))) as u32;
++        match self {
++            Two::Add => bits(x + y),
++            Two::Subtract => bits(x - y),
++            Two::Multiply => bits(x * y),
++            Two::Divide => bits(x / y),
++            Two::Least => bits(x.min(y)),
++            Two::Greatest => bits(x.max(y)),
++            Two::Equal => u64::from(x == y),
++            Two::Less => u64::from(x < y),
++            Two::LessOrEqual => u64::from(x <= y),
++            Two::IntAdd(width) => cut(a.wrapping_add(b), width),
++            Two::IntSubtract(width) => cut(a.wrapping_sub(b), width),
++            Two::IntMultiply(width) => cut(a.wrapping_mul(b), width),
++            Two::UnsignedDivide => a.checked_div(b).unwrap_or(0),
++            Two::UnsignedRemainder => a.checked_rem(b).unwrap_or(0),
++            Two::ShiftLeft(width) => cut(a << shift(width), width),
++            Two::ShiftRight(width) => a >> shift(width),
++            Two::ShiftRightSigned(width) => cut((signed(a, width) >> shift(width)) as u64, width),
++            Two::And => a & b,
++            Two::Or => a | b,
++            Two::Xor => a ^ b,
++            Two::Carry => (a + b) >> 32,
++            Two::Borrow => u64::from(a < b),
++            Two::IntEqual => u64::from(a == b),
++            Two::UnsignedLess => u64::from(a < b),
++            Two::UnsignedLessOrEqual => u64::from(a <= b),
++            Two::SignedLess(width) => u64::from(signed(a, width) < signed(b, width)),
++            Two::SignedLessOrEqual(width) => u64::from(signed(a, width) <= signed(b, width)),
++            Two::Join => b << 32 | a,
++        }
++    }
++}
++
++/// How a vertex attribute's components lie in memory.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Component {
++    Float32,
++    Float16,
++    /// Integers of so many bits, as they are or as the fraction their range is.
++    Unsigned(u8),
++    Signed(u8),
++    UnsignedFraction(u8),
++    SignedFraction(u8),
++}
++
++/// The components of an attribute of `format`, and their form; none for a format no step fetches.
++fn fetched(format: vk::Format) -> Option<(u32, Component)> {
++    use Component::{Float16, Float32, Signed, SignedFraction, Unsigned, UnsignedFraction};
++    Some(match format {
++        vk::Format::R32_SFLOAT => (1, Float32),
++        vk::Format::R32G32_SFLOAT => (2, Float32),
++        vk::Format::R32G32B32_SFLOAT => (3, Float32),
++        vk::Format::R32G32B32A32_SFLOAT => (4, Float32),
++        vk::Format::R16_SFLOAT => (1, Float16),
++        vk::Format::R16G16_SFLOAT => (2, Float16),
++        vk::Format::R16G16B16_SFLOAT => (3, Float16),
++        vk::Format::R16G16B16A16_SFLOAT => (4, Float16),
++        vk::Format::R32_UINT => (1, Unsigned(32)),
++        vk::Format::R32G32_UINT => (2, Unsigned(32)),
++        vk::Format::R32G32B32_UINT => (3, Unsigned(32)),
++        vk::Format::R32G32B32A32_UINT => (4, Unsigned(32)),
++        vk::Format::R32_SINT => (1, Signed(32)),
++        vk::Format::R32G32_SINT => (2, Signed(32)),
++        vk::Format::R32G32B32_SINT => (3, Signed(32)),
++        vk::Format::R32G32B32A32_SINT => (4, Signed(32)),
++        vk::Format::R16_UINT => (1, Unsigned(16)),
++        vk::Format::R16G16_UINT => (2, Unsigned(16)),
++        vk::Format::R16G16B16_UINT => (3, Unsigned(16)),
++        vk::Format::R16G16B16A16_UINT => (4, Unsigned(16)),
++        vk::Format::R16_SINT => (1, Signed(16)),
++        vk::Format::R16G16_SINT => (2, Signed(16)),
++        vk::Format::R16G16B16_SINT => (3, Signed(16)),
++        vk::Format::R16G16B16A16_SINT => (4, Signed(16)),
++        vk::Format::R16_UNORM => (1, UnsignedFraction(16)),
++        vk::Format::R16G16_UNORM => (2, UnsignedFraction(16)),
++        vk::Format::R16G16B16_UNORM => (3, UnsignedFraction(16)),
++        vk::Format::R16G16B16A16_UNORM => (4, UnsignedFraction(16)),
++        vk::Format::R16_SNORM => (1, SignedFraction(16)),
++        vk::Format::R16G16_SNORM => (2, SignedFraction(16)),
++        vk::Format::R16G16B16_SNORM => (3, SignedFraction(16)),
++        vk::Format::R16G16B16A16_SNORM => (4, SignedFraction(16)),
++        vk::Format::R8_UINT => (1, Unsigned(8)),
++        vk::Format::R8G8_UINT => (2, Unsigned(8)),
++        vk::Format::R8G8B8_UINT => (3, Unsigned(8)),
++        vk::Format::R8G8B8A8_UINT => (4, Unsigned(8)),
++        vk::Format::R8_SINT => (1, Signed(8)),
++        vk::Format::R8G8_SINT => (2, Signed(8)),
++        vk::Format::R8G8B8_SINT => (3, Signed(8)),
++        vk::Format::R8G8B8A8_SINT => (4, Signed(8)),
++        vk::Format::R8_UNORM => (1, UnsignedFraction(8)),
++        vk::Format::R8G8_UNORM => (2, UnsignedFraction(8)),
++        vk::Format::R8G8B8_UNORM => (3, UnsignedFraction(8)),
++        vk::Format::R8G8B8A8_UNORM => (4, UnsignedFraction(8)),
++        vk::Format::R8_SNORM => (1, SignedFraction(8)),
++        vk::Format::R8G8_SNORM => (2, SignedFraction(8)),
++        vk::Format::R8G8B8_SNORM => (3, SignedFraction(8)),
++        vk::Format::R8G8B8A8_SNORM => (4, SignedFraction(8)),
++        _ => return None,
++    })
++}
++
++impl Component {
++    fn bytes(self) -> u64 {
++        match self {
++            Component::Float32 => 4,
++            Component::Float16 => 2,
++            Component::Unsigned(bits)
++            | Component::Signed(bits)
++            | Component::UnsignedFraction(bits)
++            | Component::SignedFraction(bits) => u64::from(bits / 8),
++        }
++    }
++
++    /// The 32 bits the function reads of one whose bytes are the number `x`.
++    fn read(self, x: u64) -> u32 {
++        match self {
++            Component::Float32 | Component::Unsigned(_) => x as u32,
++            Component::Float16 => half(x as u16).to_bits(),
++            Component::Signed(bits) => signed(x, bits) as u32,
++            Component::UnsignedFraction(bits) => {
++                (x as f32 / ((1_u64 << bits) - 1) as f32).to_bits()
++            }
++            Component::SignedFraction(bits) => {
++                let most = ((1_u64 << (bits - 1)) - 1) as f32;
++                (signed(x, bits) as f32 / most).max(-1.0).to_bits()
++            }
++        }
++    }
++
++    /// What a component past an attribute's last reads as: 0, and 1 for the fourth.
++    fn absent(self, component: u32) -> u32 {
++        match (component, self) {
++            (3, Component::Unsigned(_) | Component::Signed(_)) => 1,
++            (3, _) => 1.0_f32.to_bits(),
++            _ => 0,
++        }
++    }
++}
++
++/// Bytes that a draw binds, at their device address, read through the processor's mapping.
++pub(crate) enum Bytes<'a> {
++    Buffer(&'a Arc<BufferInner>),
++    /// A copy of what `set_vertex_bytes` took, or of a parameter block, at its address.
++    Copy(u64, &'a [u8]),
++}
++
++impl Bytes<'_> {
++    fn address(&self) -> u64 {
++        match self {
++            Bytes::Buffer(buffer) => buffer.gpu_address(),
++            Bytes::Copy(address, _) => *address,
++        }
++    }
++
++    /// The `size` bytes, at most 8, `at` bytes in; none where they do not lie in them, or no
++    /// mapping of them is the processor's.
++    pub(crate) fn read(&self, at: u64, size: u8) -> Option<u64> {
++        let mut bytes = [0_u8; 8];
++        let into = bytes.get_mut(..usize::from(size))?;
++        let end = at.checked_add(u64::from(size))?;
++        match self {
++            Bytes::Buffer(buffer) => {
++                let from = buffer.contents()?;
++                if end > buffer.length() {
++                    return None;
++                }
++                // SAFETY: the bytes lie in the buffer, whose mapping the handle keeps; `into` is
++                // this call's own. The program that made the buffer may write them meanwhile, as
++                // it may while the GPU reads them, and then either reads what is there.
++                unsafe {
++                    from.as_ptr().add(usize::try_from(at).ok()?).copy_to_nonoverlapping(
++                        into.as_mut_ptr(),
++                        usize::from(size),
++                    );
++                }
++            }
++            Bytes::Copy(_, held) => {
++                let range = usize::try_from(at).ok()?..usize::try_from(end).ok()?;
++                into.copy_from_slice(held.get(range)?);
++            }
++        }
++        Some(number(&bytes))
++    }
++}
++
++/// A vertex binding of a draw: its bytes from its bind offset on, and how elements lie there.
++pub(crate) struct Binding<'a> {
++    pub(crate) binding: u32,
++    pub(crate) bytes: Bytes<'a>,
++    pub(crate) offset: u64,
++    pub(crate) stride: u32,
++    /// None for an element a vertex, else the instances an element is for.
++    pub(crate) instances: Option<u32>,
++}
++
++/// What a draw binds to its vertex function, as [`Inputs`].
++pub(crate) struct Bound<'a> {
++    /// The draw's push bytes.
++    pub(crate) push: &'a [u8],
++    /// Every other bytes an address of the function's may name.
++    pub(crate) bytes: Vec<Bytes<'a>>,
++    pub(crate) bindings: Vec<Binding<'a>>,
++    pub(crate) attributes: &'a [vk::VertexInputAttributeDescription],
++    /// The draw's base instance, from which an element a few instances is counted.
++    pub(crate) base_instance: u32,
++}
++
++impl Inputs for Bound<'_> {
++    fn attribute(&self, location: u32, component: u32, [vertex, instance]: [u32; 2]) -> Option<u32> {
++        let attribute = self.attributes.iter().find(|a| a.location == location)?;
++        let binding = (self.bindings.iter()).find(|b| b.binding == attribute.binding)?;
++        let (components, form) = fetched(attribute.format)?;
++        if component >= components {
++            return Some(form.absent(component));
++        }
++        let element = match binding.instances {
++            None => vertex,
++            Some(0) => self.base_instance,
++            Some(each) => {
++                let past = instance.wrapping_sub(self.base_instance) / each;
++                self.base_instance.wrapping_add(past)
++            }
++        };
++        let at = (binding.offset)
++            .checked_add(u64::from(element) * u64::from(binding.stride))?
++            .checked_add(u64::from(attribute.offset) + form.bytes() * u64::from(component))?;
++        let held = binding.bytes.read(at, form.bytes() as u8)?;
++        Some(form.read(held))
++    }
++
++    fn push(&self, at: u32, size: u8) -> Option<u64> {
++        let at = at as usize;
++        Some(number(self.push.get(at..at + usize::from(size))?))
++    }
++
++    fn memory(&self, address: u64, size: u8) -> Option<u64> {
++        // The bindings of a draw are few. An address may lie in several views of one block, of
++        // which one holds the bytes whole.
++        (self.bytes.iter()).find_map(|bytes| {
++            let at = address.checked_sub(bytes.address())?;
++            bytes.read(at, size)
++        })
++    }
++}
++
++/// The pixels, per axis `[first, end)`, that triangles with the corners `positions` gives reach
++/// through `viewport`, a pixel more on each side; none where a corner's place is not known.
++/// Each position is a clip-space one of Metal's, y up.
++pub(crate) fn pixels(
++    positions: impl Iterator<Item = Option<[f32; 4]>>,
++    viewport: &crate::Viewport,
++) -> Option<[[f64; 2]; 2]> {
++    let mut reach = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
++    for position in positions {
++        let [x, y, _, w] = position?.map(f64::from);
++        if !(x.is_finite() && y.is_finite() && w.is_finite() && w > 0.0) {
++            return None;
++        }
++        let at = [
++            viewport.origin_x + (x / w + 1.0) / 2.0 * viewport.width,
++            viewport.origin_y + (1.0 - y / w) / 2.0 * viewport.height,
++        ];
++        for ([first, end], at) in reach.iter_mut().zip(at) {
++            (*first, *end) = (first.min(at), end.max(at));
++        }
++    }
++    Some(reach.map(|[first, end]| [first.floor() - 1.0, end.ceil() + 1.0]))
++}
++
++/// What the draws of a watched encoder reached since the last take.
++#[derive(Default)]
++pub(crate) struct Watch {
++    /// The draws are followed now.
++    pub(crate) on: bool,
++    /// A draw's reach was not known.
++    pub(crate) unknown: bool,
++    /// Each draw's pixels, per axis `[first, end)`.
++    pub(crate) reached: Vec<[[u32; 2]; 2]>,
++    /// What `set_vertex_bytes` copied into the ring since the encoder began, at its address: the
++    /// ring's own memory is slow to read.
++    pub(crate) bytes: Vec<(u64, Box<[u8]>)>,
++    /// The program's values, kept for their memory.
++    pub(crate) values: Vec<Option<u64>>,
++    /// A draw's indices, likewise.
++    pub(crate) corners: Vec<u32>,
++}
++
++impl Watch {
++    /// A draw reached `pixels`, or nobody knows what.
++    pub(crate) fn reach(&mut self, pixels: Option<[[u32; 2]; 2]>) {
++        let Some(pixels) = pixels else {
++            self.unknown = true;
++            return;
++        };
++        if pixels.iter().any(|[first, end]| first >= end) {
++            return;
++        }
++        if self.reached.len() < RECTANGLES {
++            self.reached.push(pixels);
++        } else if let Some(last) = self.reached.last_mut() {
++            for ([first, end], [f, e]) in last.iter_mut().zip(pixels) {
++                (*first, *end) = ((*first).min(f), (*end).max(e));
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// SPIR-V's storage class of what the function leaves.
++    const OUTPUT: u32 = 3;
++
++    /// A module's words from its instructions, each its opcode and its operands.
++    fn module(instructions: &[(u16, &[u32])]) -> Vec<u32> {
++        let mut words = vec![0x0723_0203, 0x0001_0500, 0, 1000, 0];
++        for (code, operands) in instructions {
++            words.push((operands.len() as u32 + 1) << 16 | u32::from(*code));
++            words.extend(*operands);
++        }
++        words
++    }
++
++    /// The types and variables the tests' functions share: 1 float, 2 float4, 3 uint, 4 uint2,
++    /// 5 ulong, 6 float2, 19 bool, 20 the position, 21 an attribute of two floats at location 0, 22
++    /// the push range of one uint2, 23 the vertex's index.
++    const SHARED: &[(u16, &[u32])] = &[
++        (op::DECORATE, &[20, BUILT_IN, POSITION]),
++        (op::DECORATE, &[21, LOCATION, 0]),
++        (op::DECORATE, &[23, BUILT_IN, VERTEX_INDEX]),
++        (op::MEMBER_DECORATE, &[7, 0, OFFSET, 0]),
++        (op::MEMBER_DECORATE, &[8, 0, OFFSET, 0]),
++        (op::MEMBER_DECORATE, &[8, 0, MATRIX_STRIDE, 16]),
++        (op::TYPE_FLOAT, &[1, 32]),
++        (op::TYPE_VECTOR, &[2, 1, 4]),
++        (op::TYPE_INT, &[3, 32, 0]),
++        (op::TYPE_VECTOR, &[4, 3, 2]),
++        (op::TYPE_INT, &[5, 64, 0]),
++        (op::TYPE_VECTOR, &[6, 1, 2]),
++        (op::TYPE_STRUCT, &[7, 4]),
++        (op::TYPE_MATRIX, &[9, 2, 4]),
++        (op::TYPE_STRUCT, &[8, 9]),
++        (op::TYPE_BOOL, &[19]),
++        (op::TYPE_POINTER, &[10, OUTPUT, 2]),
++        (op::TYPE_POINTER, &[11, INPUT, 6]),
++        (op::TYPE_POINTER, &[12, PUSH_CONSTANT, 7]),
++        (op::TYPE_POINTER, &[13, INPUT, 3]),
++        (op::TYPE_POINTER, &[14, PUSH_CONSTANT, 4]),
++        (op::TYPE_POINTER, &[15, PHYSICAL_STORAGE_BUFFER, 8]),
++        (op::TYPE_POINTER, &[16, PHYSICAL_STORAGE_BUFFER, 9]),
++        (op::VARIABLE, &[10, 20, OUTPUT]),
++        (op::VARIABLE, &[11, 21, INPUT]),
++        (op::VARIABLE, &[12, 22, PUSH_CONSTANT]),
++        (op::VARIABLE, &[13, 23, INPUT]),
++        (op::CONSTANT, &[3, 30, 0]),
++        (op::CONSTANT, &[1, 31, 0x3f80_0000]),
++        (op::CONSTANT, &[1, 32, 0]),
++    ];
++
++    /// A program of the shared part and `body`, which stores its position.
++    fn program(body: &[(u16, &[u32])]) -> Option<Program> {
++        let begin: &[(u16, &[u32])] = &[(op::FUNCTION, &[70, 71, 0, 72]), (op::LABEL, &[73])];
++        Program::of(&module(&[SHARED, begin, body, &[(op::RETURN, &[])]].concat()))
++    }
++
++    /// Inputs of plain bytes: memory at an address, the push bytes, and an attribute each vertex.
++    struct Plain {
++        memory: (u64, Vec<u8>),
++        push: Vec<u8>,
++        corners: Vec<[f32; 2]>,
++    }
++
++    impl Inputs for Plain {
++        fn attribute(&self, location: u32, component: u32, corner: [u32; 2]) -> Option<u32> {
++            assert_eq!(location, 0);
++            let corner = self.corners.get(corner[0] as usize)?;
++            Some(corner.get(component as usize)?.to_bits())
++        }
++
++        fn push(&self, at: u32, size: u8) -> Option<u64> {
++            let at = at as usize;
++            Some(number(self.push.get(at..at + usize::from(size))?))
++        }
++
++        fn memory(&self, address: u64, size: u8) -> Option<u64> {
++            Bytes::Copy(self.memory.0, &self.memory.1).read(address - self.memory.0, size)
++        }
++    }
++
++    /// A matrix in a buffer, whose address the push bytes hold in two halves, times the vertex's
++    /// corner: the steps that hold for every vertex run once, and each corner lands where the
++    /// matrix puts it
++    #[test]
++    fn a_matrix_in_a_buffer_places_each_corner() {
++        let program = program(&[
++            (op::ACCESS_CHAIN, &[14, 40, 22, 30]),
++            (op::LOAD, &[4, 41, 40]),
++            (op::BITCAST, &[5, 42, 41]),
++            (op::CONVERT_U_TO_PTR, &[15, 43, 42]),
++            (op::ACCESS_CHAIN, &[16, 44, 43, 30]),
++            (op::LOAD, &[9, 45, 44, 2, 16]),
++            (op::LOAD, &[6, 46, 21]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 47, 46, 32, 31]),
++            (op::MATRIX_TIMES_VECTOR, &[2, 48, 45, 47]),
++            (op::STORE, &[20, 48]),
++        ])
++        .expect("a program");
++        assert!(program.same > 16, "the matrix is loaded once a draw");
++        let matrix: [[f32; 4]; 4] = [
++            [0.5, 0.0, 0.0, 0.0],
++            [0.0, 0.25, 0.0, 0.0],
++            [0.0, 0.0, 1.0, 0.0],
++            [-1.0, 1.0, 0.0, 1.0],
++        ];
++        let bytes = matrix.iter().flatten().flat_map(|x| x.to_le_bytes());
++        let address = 0x12_3456_7890_u64;
++        let inputs = Plain {
++            memory: (address, bytes.collect()),
++            push: address.to_le_bytes().to_vec(),
++            corners: vec![[0.0, 0.0], [2.0, -4.0]],
++        };
++        let mut values = Vec::new();
++        program.begin(&inputs, &mut values);
++        let at = |values: &mut Vec<_>, vertex| program.position(&inputs, values, [vertex, 0]);
++        assert_eq!(at(&mut values, 0), Some([-1.0, 1.0, 0.0, 1.0]));
++        assert_eq!(at(&mut values, 1), Some([0.0, 0.0, 0.0, 1.0]));
++        assert_eq!(at(&mut values, 2), None, "no such vertex");
++        // An address past the bytes held is not known.
++        let far = Plain {
++            push: (address + 4).to_le_bytes().to_vec(),
++            ..inputs
++        };
++        program.begin(&far, &mut values);
++        assert_eq!(program.position(&far, &mut values, [0, 0]), None);
++    }
++
++    /// A corner picked by the vertex's index from constants, as a function without buffers does
++    #[test]
++    fn a_vertex_index_picks_its_corner() {
++        let program = program(&[
++            (op::CONSTANT, &[3, 33, 1]),
++            (op::CONSTANT, &[1, 34, (-1.0_f32).to_bits()]),
++            (op::CONSTANT, &[1, 35, 2.0_f32.to_bits()]),
++            (op::LOAD, &[3, 40, 23]),
++            (op::BITWISE_AND, &[3, 41, 40, 33]),
++            (op::SHIFT_RIGHT_LOGICAL, &[3, 42, 40, 33]),
++            (op::CONVERT_U_TO_F, &[1, 43, 41]),
++            (op::CONVERT_U_TO_F, &[1, 44, 42]),
++            (op::F_MUL, &[1, 45, 43, 35]),
++            (op::F_ADD, &[1, 46, 45, 34]),
++            (op::F_NEGATE, &[1, 47, 44]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 48, 46, 47, 32, 31]),
++            (op::STORE, &[20, 48]),
++        ])
++        .expect("a program");
++        let corners: Vec<_> = (positions(&program, 4).iter())
++            .map(|corner| corner.expect("a corner"))
++            .map(|[x, y, ..]| [x, y])
++            .collect();
++        assert_eq!(corners, [[-1.0, 0.0], [1.0, 0.0], [-1.0, -1.0], [1.0, -1.0]]);
++    }
++
++    /// The positions of vertices 0 to `count` of a draw of `program` that binds nothing.
++    fn positions(program: &Program, count: u32) -> Vec<Option<[f32; 4]>> {
++        let inputs = Plain {
++            memory: (0, Vec::new()),
++            push: Vec::new(),
++            corners: Vec::new(),
++        };
++        let mut values = Vec::new();
++        program.begin(&inputs, &mut values);
++        (0..count)
++            .map(|vertex| program.position(&inputs, &mut values, [vertex, 0]))
++            .collect()
++    }
++
++    /// A variable a branch stores to holds each side's value where they meet; one side's load that
++    /// is not known leaves the other's alone
++    #[test]
++    fn a_branch_stores_to_a_variable() {
++        let program = program(&[
++            (op::TYPE_POINTER, &[80, FUNCTION, 1]),
++            (op::TYPE_POINTER, &[81, PHYSICAL_STORAGE_BUFFER, 1]),
++            (op::CONSTANT, &[5, 82, 64, 0]),
++            (op::CONSTANT, &[1, 83, 5.0_f32.to_bits()]),
++            (op::VARIABLE, &[80, 84, FUNCTION]),
++            (op::STORE, &[84, 83]),
++            (op::LOAD, &[3, 85, 23]),
++            (op::I_EQUAL, &[19, 86, 85, 30]),
++            (op::SELECTION_MERGE, &[88, 0]),
++            (op::BRANCH_CONDITIONAL, &[86, 87, 88]),
++            (op::LABEL, &[87]),
++            (op::CONVERT_U_TO_PTR, &[81, 89, 82]),
++            (op::LOAD, &[1, 90, 89]),
++            (op::STORE, &[84, 90]),
++            (op::BRANCH, &[88]),
++            (op::LABEL, &[88]),
++            (op::LOAD, &[1, 91, 84]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 92, 91, 32, 32, 31]),
++            (op::STORE, &[20, 92]),
++        ])
++        .expect("a program");
++        // Vertex 0 reads an address nothing is bound at.
++        assert_eq!(positions(&program, 2), [None, Some([5.0, 0.0, 0.0, 1.0])]);
++    }
++
++    /// A switch picks among what its cases store; the position may be stored in a branch, whole or
++    /// in parts
++    #[test]
++    fn a_switch_picks_a_case() {
++        let program = program(&[
++            (op::CONSTANT, &[1, 60, 2.0_f32.to_bits()]),
++            (op::CONSTANT, &[1, 61, 3.0_f32.to_bits()]),
++            (op::TYPE_POINTER, &[62, OUTPUT, 1]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 63, 32, 32, 32, 31]),
++            (op::STORE, &[20, 63]),
++            (op::ACCESS_CHAIN, &[62, 64, 20, 30]),
++            (op::LOAD, &[3, 65, 23]),
++            (op::SELECTION_MERGE, &[69, 0]),
++            (op::SWITCH, &[65, 69, 1, 66, 7, 67]),
++            (op::LABEL, &[66]),
++            (op::STORE, &[64, 60]),
++            (op::BRANCH, &[69]),
++            (op::LABEL, &[67]),
++            (op::STORE, &[64, 61]),
++            (op::BRANCH, &[69]),
++            (op::LABEL, &[69]),
++        ])
++        .expect("a program");
++        let first: Vec<_> = (positions(&program, 8).iter())
++            .map(|position| position.expect("a position")[0])
++            .collect();
++        assert_eq!(first, [0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0]);
++    }
++
++    /// A vertex picks its corner out of an array the function keeps, by an index that is no
++    /// constant
++    #[test]
++    fn a_vertex_picks_a_corner_of_an_array() {
++        let program = program(&[
++            (op::CONSTANT, &[3, 60, 3]),
++            (op::TYPE_ARRAY, &[61, 1, 60]),
++            (op::CONSTANT, &[1, 62, 2.0_f32.to_bits()]),
++            (op::CONSTANT_COMPOSITE, &[61, 63, 32, 31, 62]),
++            (op::TYPE_POINTER, &[64, PRIVATE, 61]),
++            (op::TYPE_POINTER, &[65, PRIVATE, 1]),
++            (op::VARIABLE, &[64, 66, PRIVATE, 63]),
++            (op::LOAD, &[3, 67, 23]),
++            (op::ACCESS_CHAIN, &[65, 68, 66, 67]),
++            (op::LOAD, &[1, 69, 68]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 50, 69, 32, 32, 31]),
++            (op::STORE, &[20, 50]),
++        ])
++        .expect("a program");
++        let first: Vec<_> = (positions(&program, 3).iter())
++            .map(|position| position.expect("a position")[0])
++            .collect();
++        assert_eq!(first, [0.0, 1.0, 2.0]);
++    }
++
++    /// An index held to its array's last element; numbers among the operands of an instruction
++    /// that are a variable's by chance name no variable
++    #[test]
++    fn an_index_is_held_to_its_limit() {
++        let program = program(&[
++            (op::EXT_INST_IMPORT, &[50, GLSL]),
++            (op::CONSTANT, &[3, 60, 2]),
++            (op::LOAD, &[3, 61, 23]),
++            (op::EXT_INST, &[3, 62, 50, 38, 61, 60]),
++            (op::CONVERT_U_TO_F, &[1, 63, 62]),
++            (op::COMPOSITE_CONSTRUCT, &[2, 64, 63, 32, 32, 31]),
++            (op::TYPE_STRUCT, &[65, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]),
++            (op::UNDEF, &[65, 66]),
++            (op::COMPOSITE_INSERT, &[65, 67, 64, 66, 20]),
++            (op::COMPOSITE_EXTRACT, &[2, 68, 67, 20]),
++            (op::STORE, &[20, 68]),
++        ])
++        .expect("a program");
++        let first: Vec<_> = (positions(&program, 4).iter())
++            .map(|position| position.expect("a position")[0])
++            .collect();
++        assert_eq!(first, [0.0, 1.0, 2.0, 2.0]);
++        let of = |instruction: u32, numbers: [i32; 3]| {
++            let [a, b, c] = numbers.map(|number| number as u32);
++            let count = if instruction > 43 { 7 } else { 6 };
++            let operands = [81, 84, 50, instruction, 85, 86, 87];
++            let body: &[(u16, &[u32])] = &[
++                (op::EXT_INST_IMPORT, &[50, GLSL]),
++                (op::TYPE_INT, &[81, 32, 1]),
++                (op::CONSTANT, &[81, 85, a]),
++                (op::CONSTANT, &[81, 86, b]),
++                (op::CONSTANT, &[81, 87, c]),
++                (op::EXT_INST, &operands[..count]),
++                (op::CONVERT_S_TO_F, &[1, 88, 84]),
++                (op::COMPOSITE_CONSTRUCT, &[2, 89, 88, 32, 32, 31]),
++                (op::STORE, &[20, 89]),
++            ];
++            let position = positions(&super::tests::program(body).expect("a program"), 1)[0];
++            position.expect("a position")[0]
++        };
++        assert_eq!(of(39, [-3, 2, 0]), -3.0);
++        assert_eq!(of(38, [-3, 2, 0]), 2.0, "as an unsigned number");
++        assert_eq!(of(42, [-3, 2, 0]), 2.0);
++        assert_eq!(of(45, [-3, -1, 5]), -1.0);
++        assert_eq!(of(45, [9, -1, 5]), 5.0);
++        assert_eq!(of(45, [3, -1, 5]), 3.0);
++    }
++
++    /// What a loop stores is not known after it, and what it leaves alone is
++    #[test]
++    fn a_loop_s_stores_are_unknown() {
++        let after = |stored: u32| {
++            program(&[
++                (op::TYPE_POINTER, &[80, FUNCTION, 1]),
++                (op::VARIABLE, &[80, 84, FUNCTION]),
++                (op::VARIABLE, &[80, 85, FUNCTION]),
++                (op::STORE, &[84, 31]),
++                (op::STORE, &[85, 31]),
++                (op::BRANCH, &[86]),
++                (op::LABEL, &[86]),
++                (op::LOOP_MERGE, &[89, 88, 0]),
++                (op::BRANCH, &[87]),
++                (op::LABEL, &[87]),
++                (op::STORE, &[stored, 32]),
++                (op::BRANCH, &[88]),
++                (op::LABEL, &[88]),
++                (op::LOAD, &[3, 90, 23]),
++                (op::I_EQUAL, &[19, 91, 90, 30]),
++                (op::BRANCH_CONDITIONAL, &[91, 86, 89]),
++                (op::LABEL, &[89]),
++                (op::LOAD, &[1, 92, 84]),
++                (op::COMPOSITE_CONSTRUCT, &[2, 93, 92, 32, 32, 31]),
++                (op::STORE, &[20, 93]),
++            ])
++        };
++        assert!(after(84).is_none());
++        let untouched = after(85).expect("a program");
++        assert_eq!(positions(&untouched, 1), [Some([1.0, 0.0, 0.0, 1.0])]);
++    }
++
++    /// No program where the position takes what no step does, and none of words that are no
++    /// module; a position nothing stored is not known
++    #[test]
++    fn what_no_step_does_has_no_program() {
++        let whole: &[(u16, &[u32])] = &[
++            (op::COMPOSITE_CONSTRUCT, &[2, 48, 32, 32, 32, 31]),
++            (op::STORE, &[20, 48]),
++        ];
++        assert!(program(whole).is_some());
++        let nothing = program(&whole[..1]).expect("a program");
++        assert_eq!(positions(&nothing, 1), [None], "nothing stored it");
++        assert!(program(&[whole, &[(op::FUNCTION_CALL, &[1, 60, 70])]].concat()).is_none());
++        // OpPhi.
++        assert!(program(&[(245, &[2, 48, 1, 2, 3, 4]), (op::STORE, &[20, 48])]).is_none());
++        let undefined: &[(u16, &[u32])] = &[(op::UNDEF, &[2, 48]), (op::STORE, &[20, 48])];
++        assert_eq!(positions(&program(undefined).expect("a program"), 1), [None]);
++        assert!(Program::of(&[]).is_none());
++        assert!(Program::of(&[0x0723_0203, 0, 0, 0, 0, 0x00ff_0001]).is_none());
++    }
++
++    /// Integers wrap at their width, keep their sign where they are signed, and halves join
++    #[test]
++    fn integers_keep_their_width() {
++        assert_eq!(Two::IntAdd(32).of(u64::from(u32::MAX), 2), 1);
++        assert_eq!(Two::Carry.of(u64::from(u32::MAX), 2), 1);
++        assert_eq!(Two::Borrow.of(1, 2), 1);
++        assert_eq!(Two::IntSubtract(16).of(1, 2), 0xffff);
++        assert_eq!(Two::IntAdd(64).of(u64::MAX, 2), 1);
++        assert_eq!(Two::SignedLess(32).of(0xffff_ffff, 0), 1);
++        assert_eq!(Two::UnsignedLess.of(0xffff_ffff, 0), 0);
++        assert_eq!(Two::ShiftRightSigned(16).of(0x8000, 4), 0xf800);
++        assert_eq!(Two::Join.of(0x89ab_cdef, 0x0123_4567), 0x0123_4567_89ab_cdef);
++        assert_eq!(One::Extend(16, 32).of(0xfffe), 0xffff_fffe);
++        assert_eq!(One::FromSigned(8).of(0xff), bits(-1.0));
++        assert_eq!(Two::UnsignedDivide.of(5, 0), 0);
++    }
++
++    /// Attributes are fetched as Vulkan's fixed function fetches them: fractions, signs, the
++    /// halves, and 0, 0, 1 for what a format does not hold
++    #[test]
++    fn attributes_are_fetched_by_their_format() {
++        let (components, form) = fetched(vk::Format::R16G16_SNORM).expect("a form");
++        assert_eq!((components, form.bytes()), (2, 2));
++        assert_eq!(form.read(0x7fff), 1.0_f32.to_bits());
++        assert_eq!(form.read(0x8000), (-1.0_f32).to_bits());
++        let (_, form) = fetched(vk::Format::R8G8B8A8_UNORM).expect("a form");
++        assert_eq!(form.read(255), 1.0_f32.to_bits());
++        let (_, form) = fetched(vk::Format::R16_SINT).expect("a form");
++        assert_eq!(form.read(0xfffe), -2_i32 as u32);
++        assert_eq!((form.absent(2), form.absent(3)), (0, 1));
++        let (_, form) = fetched(vk::Format::R32G32_SFLOAT).expect("a form");
++        assert_eq!((form.absent(2), form.absent(3)), (0, 1.0_f32.to_bits()));
++        assert!(fetched(vk::Format::A2B10G10R10_UNORM_PACK32).is_none());
++        for (bits, value) in [(0x3c00, 1.0), (0xc000, -2.0), (0x0001, 2_f32.powi(-24))] {
++            assert_eq!(half(bits), value);
++        }
++        assert!(half(0x7c01).is_nan());
++        assert_eq!(half(0xfc00), f32::NEG_INFINITY);
++    }
++
++    /// The pixels are the corners' bounds, a pixel more on each side, y from the top; a corner at
++    /// or behind the viewer, or no number, has no place
++    #[test]
++    fn corners_bound_their_pixels() {
++        let viewport = crate::Viewport {
++            origin_x: 100.0,
++            origin_y: 50.0,
++            width: 200.0,
++            height: 100.0,
++            znear: 0.0,
++            zfar: 1.0,
++        };
++        let reach = |corners: &[[f32; 4]]| pixels(corners.iter().copied().map(Some), &viewport);
++        let quad = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 2.0]];
++        assert_eq!(reach(&quad), Some([[199.0, 251.0], [74.0, 101.0]]));
++        assert_eq!(reach(&[[0.0, 0.0, 0.0, 0.0]]), None);
++        assert_eq!(reach(&[[0.0, 0.0, 0.0, -1.0]]), None);
++        assert_eq!(reach(&[[f32::NAN, 0.0, 0.0, 1.0]]), None);
++        assert_eq!(pixels([None].into_iter(), &viewport), None);
++    }
++
++    /// Draws past the rectangles kept grow the last one, and a draw of no pixel is none
++    #[test]
++    fn a_watch_keeps_a_bounded_list() {
++        let mut watch = Watch::default();
++        watch.reach(Some([[5, 5], [0, 9]]));
++        assert!(watch.reached.is_empty());
++        for at in 0..RECTANGLES as u32 + 10 {
++            watch.reach(Some([[at, at + 1], [at, at + 1]]));
++        }
++        assert_eq!(watch.reached.len(), RECTANGLES);
++        let last = RECTANGLES as u32;
++        assert_eq!(watch.reached[RECTANGLES - 1], [[last - 1, last + 10]; 2]);
++        assert!(!watch.unknown);
++        watch.reach(None);
++        assert!(watch.unknown);
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index db2ee84822fbd4ab2ec0edfee4b62f6ae88865ca..00a76a87eb3290ef2587c9da0a4fff26287451b1 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -610,6 +610,9 @@ pub(crate) struct Module {
+     /// Metal's 32, on a device that lists the stage in `requiredSubgroupSizeStages`), which its
+     /// SIMD-group operations are lowered for; `None` where it pins none.
+     pub(crate) subgroup_size: Option<u32>,
++    /// What a vertex function's position takes, where a draw's reach can be worked out of it
++    /// (`crate::reach`).
++    pub(crate) position: Option<Box<crate::reach::Program>>,
+ }
+ 
+ /// Each of `stages`' required subgroup size as Vulkan chains it
+@@ -2072,9 +2075,35 @@ fn stage_module(
+         stage: kind,
+         flags,
+         subgroup_size: stage.required_subgroup_size,
++        position: (kind == vk::ShaderStageFlags::VERTEX)
++            .then(|| crate::reach::Program::of(&words).map(Box::new))
++            .flatten(),
+     })
+ }
+ 
++/// What a draw of a content takes to work out its reach (`crate::reach`): the steps of its vertex
++/// function's position, and the vertex layout its attributes are fetched by.
++pub(crate) struct Placing<'a> {
++    pub(crate) program: &'a crate::reach::Program,
++    pub(crate) bindings: &'a [vk::VertexInputBindingDescription],
++    pub(crate) divisors: &'a [vk::VertexInputBindingDivisorDescriptionKHR],
++    pub(crate) attributes: &'a [vk::VertexInputAttributeDescription],
++}
++
++impl RenderCompiled {
++    /// What a draw's reach takes of the content; none where its vertex function's position has no
++    /// steps.
++    pub(crate) fn placing(&self) -> Option<Placing<'_>> {
++        let program = (self.stages.iter()).find_map(|stage| stage.position.as_deref())?;
++        Some(Placing {
++            program,
++            bindings: &self.fixed.bindings,
++            divisors: &self.fixed.divisors,
++            attributes: &self.fixed.attributes,
++        })
++    }
++}
++
+ /// Gives `stages`' modules to the reaper: a creation that failed after making them.
+ fn release(core: &Core, stages: &[Module]) {
+     for stage in stages {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 1af580d98e0344d49342609caf59c7604c9cb93e..ba1cf41824f2c5d658aae0c15b589e507b23446a 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -109,6 +109,7 @@ use crate::pass::{
+     layout_barrier, ops, resolving, LoadAction, Pass, RenderPassDescriptor, StoreAction, Target,
+ };
+ use crate::pipeline::{address_word, FieldValue, PUSH_STAGES};
++use crate::reach::{self, Watch};
+ use crate::record::{memory_barrier, Reach};
+ use crate::render::{
+     DrawPlace, Draws, OffsetLayout, OffsetUse, Raster, RenderPipelineState, FRAGMENT, VERTEX,
+@@ -883,6 +884,8 @@ pub struct RenderCommandEncoder {
+     push_filled: bool,
+     /// Buffer slots whose object stayed bound but whose offset changed, by stage.
+     dirty_offsets: [u32; 2],
++    /// What its draws reach, where the consumer asked ([`watch_reach`](Self::watch_reach)).
++    watch: Option<Box<Watch>>,
+ }
+ 
+ impl CommandBuffer {
+@@ -968,6 +971,7 @@ impl CommandBuffer {
+                     blocks: [Vec::new(), Vec::new()],
+                     push_filled: false,
+                     dirty_offsets: [0; 2],
++                    watch: None,
+                     pass,
+                 })
+             }
+@@ -1398,6 +1402,9 @@ impl RenderCommandEncoder {
+             }));
+         }
+         let placed = self.building().write_ring_placed(bytes)?;
++        if let Some(watch) = self.watch.as_mut().filter(|_| table == VERTEX) {
++            watch.bytes.push((placed.address, bytes.into()));
++        }
+         // At most one chunk, 64 KiB.
+         self.tables[table].buffers[slot] = Bound::Bytes(placed, bytes.len() as u32);
+         self.changed();
+@@ -3188,6 +3195,9 @@ impl RenderCommandEncoder {
+             // An execution's push bytes are its own: the next draw fills its own again.
+             self.push_filled = !commands;
+         }
++        if self.watch.as_ref().is_some_and(|watch| watch.on) {
++            self.follow(topology, call, [instance_count, base_instance]);
++        }
+         // A draw by bits records each of its draws' tests and reference before that draw.
+         if bits.is_some() {
+             self.dirty &= !(DEPTH | STENCIL | REFERENCE);
+@@ -3412,6 +3422,178 @@ impl RenderCommandEncoder {
+         Ok(())
+     }
+ 
++    /// No Metal counterpart: whether the encoder works out, as it encodes each draw from here on,
++    /// which pixels the draw reaches, for [`take_reach`](Self::take_reach): those its corners
++    /// span, computed on the processor from its vertex function's own position, its buffers and its
++    /// indices. What the encoder was watched for until here and nobody took is forgotten.
++    ///
++    /// A consumer that watches any draw of an encoder makes this call before the encoder's first
++    /// command, with `false` where that draw is not to be watched yet: what
++    /// [`set_vertex_bytes`](Self::set_vertex_bytes) took before is not known later. A draw's
++    /// vertices, indices and matrices are read as they are while it is encoded, so one whose bytes a
++    /// GPU command writes is not to be watched.
++    pub fn watch_reach(&mut self, on: bool) {
++        let watch = self.watch.get_or_insert_default();
++        (watch.on, watch.unknown) = (on, false);
++        watch.reached.clear();
++    }
++
++    /// No Metal counterpart: the pixels the draws since the last such call reached while
++    /// [`watch_reach`](Self::watch_reach) was on, a rectangle a draw, cut to its viewport and its
++    /// scissor rectangle (past a few dozen draws, several share one); `None` where one of them
++    /// reached nobody knows what: its vertex function's position takes more than buffers,
++    /// attributes and arithmetic, its memory is not the processor's to read, it draws points,
++    /// lines, patches or commands, the GPU reads its counts, or it has thousands of corners.
++    pub fn take_reach(&mut self) -> Option<Vec<ScissorRect>> {
++        let watch = self.watch.as_mut()?;
++        let reached = std::mem::take(&mut watch.reached);
++        if std::mem::take(&mut watch.unknown) {
++            return None;
++        }
++        let rectangle = |[x, y]: [[u32; 2]; 2]| ScissorRect {
++            x: u64::from(x[0]),
++            y: u64::from(y[0]),
++            width: u64::from(x[1] - x[0]),
++            height: u64::from(y[1] - y[0]),
++        };
++        Some(reached.into_iter().map(rectangle).collect())
++    }
++
++    /// Adds to the watch what a draw of `call` reaches, its push bytes filled.
++    fn follow(&mut self, topology: vk::PrimitiveTopology, call: Call<'_>, instances: [u32; 2]) {
++        let Some(mut watch) = self.watch.take() else {
++            return;
++        };
++        let reached = self.reached(topology, call, instances, &mut watch);
++        watch.reach(reached);
++        self.watch = Some(watch);
++    }
++
++    /// The pixels a draw of `call` reaches, of `[instance_count, base_instance]` instances, per
++    /// axis `[first, end)`; none where nobody knows (`crate::reach`).
++    fn reached(
++        &self,
++        topology: vk::PrimitiveTopology,
++        call: Call<'_>,
++        [instance_count, base_instance]: [u32; 2],
++        watch: &mut Watch,
++    ) -> Option<[[u32; 2]; 2]> {
++        let compiled = &self.pipeline.as_ref()?.inner.compiled;
++        let draws = &compiled.draws;
++        let placing = compiled.placing()?;
++        let triangles = matches!(
++            topology,
++            vk::PrimitiveTopology::TRIANGLE_LIST | vk::PrimitiveTopology::TRIANGLE_STRIP
++        );
++        if !triangles || draws.patches || draws.selects_viewport {
++            return None;
++        }
++        let Watch {
++            bytes,
++            values,
++            corners,
++            ..
++        } = watch;
++        corners.clear();
++        match call {
++            Call::Direct {
++                vertex_start,
++                vertex_count,
++            } if u64::from(vertex_count) <= reach::CORNERS => {
++                corners.extend(vertex_start..vertex_start.checked_add(vertex_count)?);
++            }
++            // A corner of several triangles has an index in each.
++            Call::Indexed {
++                index_count,
++                indices,
++                base_vertex,
++            } if u64::from(index_count) <= 4 * reach::CORNERS => {
++                let (size, restart) = match indices.index_type {
++                    IndexType::UInt16 => (2, 0xffff),
++                    IndexType::UInt32 => (4, 0xffff_ffff),
++                };
++                let held = reach::Bytes::Buffer(BufferObject::object(indices.buffer));
++                for at in 0..u64::from(index_count) {
++                    let index = held.read(indices.offset + at * u64::from(size), size)?;
++                    if topology == vk::PrimitiveTopology::TRIANGLE_LIST || index != restart {
++                        corners.push((index as u32).wrapping_add_signed(base_vertex));
++                    }
++                }
++                corners.sort_unstable();
++                corners.dedup();
++            }
++            _ => return None,
++        }
++        if corners.len() as u64 * u64::from(instance_count) > reach::CORNERS {
++            return None;
++        }
++        let vertex = &self.tables[VERTEX];
++        let copy = |address: u64| {
++            let (_, held) = bytes.iter().rev().find(|(at, _)| *at == address)?;
++            Some(reach::Bytes::Copy(address, held))
++        };
++        let mut held = Vec::with_capacity(draws.buffers.len() + 1);
++        for &(table, slot, _) in &draws.buffers {
++            match vertex.buffers.get(slot as usize) {
++                Some(Bound::Buffer { buffer, .. }) if table == VERTEX => {
++                    held.push(reach::Bytes::Buffer(buffer));
++                }
++                Some(Bound::Bytes(placed, _)) if table == VERTEX => {
++                    held.extend(copy(placed.address));
++                }
++                _ => {}
++            }
++        }
++        // The vertex function's parameter block, at the address the push bytes hold.
++        if let Some((_, at)) = draws.blocks[VERTEX] {
++            let at = at as usize;
++            let address = reach::number(self.push.get(at..at + 8)?);
++            held.push(reach::Bytes::Copy(address, &self.blocks[VERTEX]));
++        }
++        let mut bindings = Vec::with_capacity(draws.bindings.len());
++        for &(binding, slot) in &draws.bindings {
++            let laid = placing.bindings.iter().find(|b| b.binding == binding)?;
++            let divisor = (placing.divisors.iter())
++                .find(|d| d.binding == binding)
++                .map_or(1, |d| d.divisor);
++            let (bytes, offset) = match vertex.buffers.get(slot as usize)? {
++                Bound::Buffer { buffer, offset } => (reach::Bytes::Buffer(buffer), *offset),
++                Bound::Bytes(placed, _) => (copy(placed.address)?, 0),
++                Bound::Empty => return None,
++            };
++            bindings.push(reach::Binding {
++                binding,
++                bytes,
++                offset,
++                stride: laid.stride,
++                instances: (laid.input_rate == vk::VertexInputRate::INSTANCE).then_some(divisor),
++            });
++        }
++        let inputs = reach::Bound {
++            push: &self.push,
++            bytes: held,
++            bindings,
++            attributes: placing.attributes,
++            base_instance,
++        };
++        placing.program.begin(&inputs, values);
++        let positions = (0..instance_count)
++            .flat_map(|instance| corners.iter().map(move |&corner| (instance, corner)))
++            .map(|(instance, corner)| {
++                let corner = [corner, base_instance.wrapping_add(instance)];
++                (placing.program).position(&inputs, values, corner)
++            });
++        let spanned = reach::pixels(positions, &self.viewports[0])?;
++        let cut = self.drawn_through(0);
++        let mut pixels = [[0; 2]; 2];
++        for ((pixels, [first, end]), [from, to]) in pixels.iter_mut().zip(spanned).zip(cut) {
++            // A float's cast saturates.
++            let inside = |at: f64| (at as u32).clamp(from, to);
++            *pixels = [inside(first), inside(end)];
++        }
++        Some(pixels)
++    }
++
+     /// `executeCommandsInBuffer:withRange:`: commands `range` of `buffer`, drawn as triangles, or,
+     /// for a buffer of patch draws, as patches (each one vertex of the state's patch list, as
+     /// [`draw_patches`](Self::draw_patches) draws them, its factors and patch indices read at the
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+index 23d9d23175bd22a885c5a1aad961a057b28e6b9c..6025729f5054146eaf982aae26fe70f85c4c619e 100644
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -2614,8 +2614,8 @@ fn ready(segment: &Segment) -> bool {
+ /// signal not above the highest value submitted or set is left out; each other signals the
+ /// event's semaphore to its next count, so the semaphore only rises, by one a signal
+ /// (`crate::event`).
+-/// The consumer's binary semaphores of a presenting command buffer's last segment are signalled
+-/// with it.
++/// The consumer's semaphores of a presenting command buffer's last segment are signalled with it,
++/// a timeline one to the value its present names.
+ fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
+     let mut staged = Staged {
+         command: segment
+@@ -2645,10 +2645,11 @@ fn stage(segment: &Segment, watch: &mut Vec<Arc<EventInner>>) -> Staged {
+                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+         );
+     }
+-    for &ready in &segment.binary {
++    for &ready in &segment.ready {
+         staged.signals.push(
+             vk::SemaphoreSubmitInfo::default()
+-                .semaphore(ready)
++                .semaphore(ready.semaphore)
++                .value(ready.value)
+                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+         );
+     }
+diff --git a/crates/metal2vulkan-runtime/src/tests/present.rs b/crates/metal2vulkan-runtime/src/tests/present.rs
+index b49379c465e16c4797724db3823e832d58dc16f7..1fdb6dcae54db606807a26b213e0fa94f464099c 100644
+--- a/crates/metal2vulkan-runtime/src/tests/present.rs
++++ b/crates/metal2vulkan-runtime/src/tests/present.rs
+@@ -35,6 +35,12 @@
+ //!   swapchain destroyed as the guide says, and a second made on the surface.
+ //! - One command buffer presents two drawables, each signalling a semaphore of its own; the same
+ //!   semaphore for both, and the same drawable twice, are refused.
++//! - A drawable another API's engine shows (`Device::new_external_drawable_texture`): the other API
++//!   is the test's own submission, which owns the image between the presents, in the general
++//!   layout, as a Direct3D 12 swapchain owns its buffers. It fills the image and gives it away; a
++//!   frame that loads reads what it filled, the first one too, and each frame after what the frame
++//!   before left; the timeline semaphore holds the value the present named. A swapchain's present of
++//!   such a drawable, and an external one of a swapchain's, are refused.
+ //! - What a drawable's texture is not is refused: another descriptor, format or usage than the
+ //!   swapchain's images, an acquire or a present of a texture that is not a drawable's, a present
+ //!   of a drawable not acquired, a second acquire, and a second present; a command buffer dropped
+@@ -166,12 +172,48 @@ mod on_device {
+         }
+     }
+ 
++    /// Who shows a stand-in: the presentation engine of the device's own swapchain, which takes it in
++    /// the present layout once a binary semaphore is signalled, or another API's, which owns it in the
++    /// general layout from the time a timeline semaphore holds a value on.
++    #[derive(Clone, Copy)]
++    enum Engine {
++        Swapchain,
++        External(u64),
++    }
++
+     /// The consumer's present, stood in for on the presenting queue: a submission that waits on
+     /// `ready`, as a present does, copies `image`, a stand-in's, out of the present layout into
+     /// `out`, and moves it back to that layout, as the presentation engine leaves an image it
+     /// showed; its fence waited for. It panics in nothing, as a scheduled handler runs it.
+     fn show(device: &Device, image: vk::Image, ready: vk::Semaphore, out: &Buffer) -> VkResult<()> {
++        show_by(device, image, ready, out, Engine::Swapchain)
++    }
++
++    /// [`show`], by `engine`.
++    fn show_by(
++        device: &Device,
++        image: vk::Image,
++        ready: vk::Semaphore,
++        out: &Buffer,
++        engine: Engine,
++    ) -> VkResult<()> {
+         let raw = device.raw();
++        let own = raw.queue_family_index;
++        let ignored = vk::QUEUE_FAMILY_IGNORED;
++        let (layout, value, taken, given) = match engine {
++            Engine::Swapchain => (
++                vk::ImageLayout::PRESENT_SRC_KHR,
++                0,
++                (ignored, ignored),
++                (ignored, ignored),
++            ),
++            Engine::External(value) => (
++                vk::ImageLayout::GENERAL,
++                value,
++                (vk::QUEUE_FAMILY_EXTERNAL, own),
++                (own, vk::QUEUE_FAMILY_EXTERNAL),
++            ),
++        };
+         let d = raw.device;
+         let range = vk::ImageSubresourceRange {
+             aspect_mask: vk::ImageAspectFlags::COLOR,
+@@ -180,32 +222,34 @@ mod on_device {
+             base_array_layer: 0,
+             layer_count: 1,
+         };
+-        let barrier = |old, new, src: vk::PipelineStageFlags2, dst, access| {
++        let barrier = |old, new, src: vk::PipelineStageFlags2, dst, access, (from, to)| {
+             vk::ImageMemoryBarrier2::default()
+                 .src_stage_mask(src)
+                 .dst_stage_mask(dst)
+                 .dst_access_mask(access)
+                 .old_layout(old)
+                 .new_layout(new)
+-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                .src_queue_family_index(from)
++                .dst_queue_family_index(to)
+                 .image(image)
+                 .subresource_range(range)
+         };
+         // After the semaphore wait, which waits in every stage.
+         let away = [barrier(
+-            vk::ImageLayout::PRESENT_SRC_KHR,
++            layout,
+             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+             vk::PipelineStageFlags2::ALL_COMMANDS,
+             vk::PipelineStageFlags2::COPY,
+             vk::AccessFlags2::TRANSFER_READ,
++            taken,
+         )];
+         let back = [barrier(
+             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+-            vk::ImageLayout::PRESENT_SRC_KHR,
++            layout,
+             vk::PipelineStageFlags2::COPY,
+             vk::PipelineStageFlags2::NONE,
+             vk::AccessFlags2::NONE,
++            given,
+         )];
+         let host = [vk::MemoryBarrier2::default()
+             .src_stage_mask(vk::PipelineStageFlags2::COPY)
+@@ -259,6 +303,7 @@ mod on_device {
+             let fence = d.create_fence(&vk::FenceCreateInfo::default(), None)?;
+             let waits = [vk::SemaphoreSubmitInfo::default()
+                 .semaphore(ready)
++                .value(value)
+                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+             let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
+             let submit = [vk::SubmitInfo2::default()
+@@ -272,6 +317,73 @@ mod on_device {
+         Ok(())
+     }
+ 
++    /// The other API's part before the first frame: it fills `image`, a stand-in's in the undefined
++    /// layout, with `color`, and gives it away in the general layout.
++    fn fill(device: &Device, image: vk::Image, color: [f32; 4]) -> VkResult<()> {
++        let raw = device.raw();
++        let d = raw.device;
++        let range = vk::ImageSubresourceRange {
++            aspect_mask: vk::ImageAspectFlags::COLOR,
++            base_mip_level: 0,
++            level_count: 1,
++            base_array_layer: 0,
++            layer_count: 1,
++        };
++        let filled = [vk::ImageMemoryBarrier2::default()
++            .dst_stage_mask(vk::PipelineStageFlags2::CLEAR)
++            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
++            .old_layout(vk::ImageLayout::UNDEFINED)
++            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
++            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .image(image)
++            .subresource_range(range)];
++        let given = [vk::ImageMemoryBarrier2::default()
++            .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
++            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
++            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
++            .new_layout(vk::ImageLayout::GENERAL)
++            .src_queue_family_index(raw.queue_family_index)
++            .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
++            .image(image)
++            .subresource_range(range)];
++        // SAFETY: the pool, the command buffer and the fence are this call's, destroyed once the
++        // fence is waited for; the image is a stand-in's that nothing used.
++        unsafe {
++            let pool_info =
++                vk::CommandPoolCreateInfo::default().queue_family_index(raw.queue_family_index);
++            let pool = d.create_command_pool(&pool_info, None)?;
++            let allocate = vk::CommandBufferAllocateInfo::default()
++                .command_pool(pool)
++                .level(vk::CommandBufferLevel::PRIMARY)
++                .command_buffer_count(1);
++            let command = d.allocate_command_buffers(&allocate)?[0];
++            let begin = vk::CommandBufferBeginInfo::default()
++                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
++            d.begin_command_buffer(command, &begin)?;
++            let dependency = vk::DependencyInfo::default().image_memory_barriers(&filled);
++            d.cmd_pipeline_barrier2(command, &dependency);
++            d.cmd_clear_color_image(
++                command,
++                image,
++                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
++                &vk::ClearColorValue { float32: color },
++                &[range],
++            );
++            let dependency = vk::DependencyInfo::default().image_memory_barriers(&given);
++            d.cmd_pipeline_barrier2(command, &dependency);
++            d.end_command_buffer(command)?;
++            let fence = d.create_fence(&vk::FenceCreateInfo::default(), None)?;
++            let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
++            let submit = [vk::SubmitInfo2::default().command_buffer_infos(&commands)];
++            device.with_present_queue(|queue| d.queue_submit2(queue, &submit, fence))?;
++            d.wait_for_fences(&[fence], true, PATIENCE.as_nanos() as u64)?;
++            d.destroy_fence(fence, None);
++            d.destroy_command_pool(pool, None);
++        }
++        Ok(())
++    }
++
+     /// The bytes of the image's texels as the stand-in present copied them into `out`.
+     fn texels(out: &Buffer) -> Vec<u8> {
+         let len = (EXTENT[0] * EXTENT[1] * 4) as usize;
+@@ -495,6 +607,133 @@ mod on_device {
+         });
+     }
+ 
++    /// Three frames into each of a render-target and a shader-read drawable whose image another API
++    /// owns between the presents (the module doc): what that API filled is there for the first
++    /// frame's load, and each frame's for the next; the timeline semaphore holds each present's
++    /// value. A present of it as a swapchain's, and of a swapchain's as another API's, are refused,
++    /// and leave it acquired.
++    #[test]
++    fn every_device_hands_a_drawable_to_another_api_and_takes_it_back() {
++        each_device("external present", |name, _, device| {
++            device
++                .grant_indices(IndexClass::Texture, 4096, 4)
++                .expect("a grant");
++            let mut kind = vk::SemaphoreTypeCreateInfo::default()
++                .semaphore_type(vk::SemaphoreType::TIMELINE)
++                .initial_value(0);
++            let info = vk::SemaphoreCreateInfo::default().push_next(&mut kind);
++            // SAFETY: a valid create info on the live device, which the runtime's floor has
++            // timeline semaphores on.
++            let ready = unsafe { device.raw().device.create_semaphore(&info, None) }
++                .expect("a timeline semaphore");
++            let binary = semaphore(&device);
++            let mut arena = Arena::new(&device);
++            let queue = device.new_command_queue(4).expect("a queue");
++            let read_render = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++            // `BGRA8Unorm`'s bytes: blue, green, red, alpha.
++            let filled = [255u8, 0, 51, 255].repeat(32);
++            let cleared = [0u8, 153, 51, 255].repeat(32);
++            let mut value = 0;
++            for (usage, index) in [(TextureUsage::RENDER_TARGET, 4097), (read_render, 4096)] {
++                let chain = swapchain(USAGE);
++                let stand_in = StandIn::new(&device, &chain);
++                fill(&device, stand_in.image, [0.2, 0.0, 1.0, 1.0]).expect("the other API's fill");
++                let made = vk::ImageCreateInfo::default()
++                    .image_type(vk::ImageType::TYPE_2D)
++                    .format(chain.image_format)
++                    .extent(vk::Extent3D {
++                        width: EXTENT[0],
++                        height: EXTENT[1],
++                        depth: 1,
++                    })
++                    .mip_levels(1)
++                    .array_layers(1)
++                    .usage(USAGE);
++                let d = descriptor(usage);
++                // SAFETY: the stand-in is an image of the device made so, which the test's own
++                // submissions own between the presents, in the general layout, and which is
++                // destroyed once every command buffer that used it has completed.
++                let drawable = unsafe {
++                    device.new_external_drawable_texture(&d, Some(index), stand_in.image, &made)
++                }
++                .unwrap_or_else(|error| panic!("{name}: an external drawable: {error}"));
++                let out = arena.buffer();
++                let green = ClearColor::new(0.2, 0.6, 0.0, 1.0);
++                for (clear, expected) in [(None, &filled), (Some(green), &cleared), (None, &cleared)]
++                {
++                    // SAFETY: the other API has given the image away, and uses it no more until
++                    // it is presented.
++                    unsafe { drawable.drawable_acquired() }
++                        .unwrap_or_else(|error| panic!("{name}: an acquire: {error}"));
++                    settled(&device);
++                    let command_buffer = queue.command_buffer().expect("a command buffer");
++                    pass(&command_buffer, &drawable, clear);
++                    // SAFETY: refused before the semaphore is used.
++                    let wrong = unsafe { command_buffer.present_drawable(&drawable, binary) };
++                    assert!(
++                        matches!(wrong, Err(Error::Refused(Refusal::NotDrawable))),
++                        "{name}: a swapchain's present: {wrong:?}"
++                    );
++                    value += 1;
++                    // SAFETY: a timeline semaphore of the device, whose value is below `value` and
++                    // has no signal pending, as each frame completes before the next.
++                    unsafe { command_buffer.present_external_drawable(&drawable, ready, value) }
++                        .unwrap_or_else(|error| panic!("{name}: a present: {error}"));
++                    command_buffer.commit().expect("a commit");
++                    command_buffer
++                        .wait_until_scheduled()
++                        .expect("a wait outside a handler");
++                    let shown = show_by(
++                        &device,
++                        stand_in.image,
++                        ready,
++                        &out,
++                        Engine::External(value),
++                    );
++                    assert_eq!(shown, Ok(()), "{name}: the other API's read");
++                    finished(name, &command_buffer);
++                    assert_eq!(command_buffer.error(), None, "{name}");
++                    // SAFETY: the live device's timeline semaphore.
++                    let held = unsafe { device.raw().device.get_semaphore_counter_value(ready) };
++                    assert_eq!(held, Ok(value), "{name}: the present's value");
++                    assert_eq!(&texels(&out), expected, "{name}: frame {value}'s texels");
++                }
++                drop(drawable);
++                // SAFETY: every submission that used the image has completed.
++                unsafe { stand_in.destroy(&device) };
++            }
++            // A swapchain's drawable presented as another API's.
++            let chain = swapchain(USAGE);
++            let stand_in = StandIn::new(&device, &chain);
++            let d = descriptor(TextureUsage::RENDER_TARGET);
++            // SAFETY: as in the test of a swapchain's drawable.
++            let drawable =
++                unsafe { device.new_drawable_texture(&d, Some(4098), stand_in.image, &chain) }
++                    .expect("a drawable's texture");
++            // SAFETY: the stand-in is the test's, in the undefined layout, and nothing reads it.
++            unsafe { drawable.drawable_acquired() }.expect("an acquire");
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            pass(&command_buffer, &drawable, Some(ClearColor::new(0.0, 0.0, 0.0, 1.0)));
++            // SAFETY: refused before the semaphore is used.
++            let wrong =
++                unsafe { command_buffer.present_external_drawable(&drawable, ready, value + 1) };
++            assert!(
++                matches!(wrong, Err(Error::Refused(Refusal::NotDrawable))),
++                "{name}: an external present of a swapchain's: {wrong:?}"
++            );
++            command_buffer.commit().expect("a commit");
++            finished(name, &command_buffer);
++            drop(drawable);
++            // SAFETY: every submission that used the image and the semaphores has completed.
++            unsafe {
++                stand_in.destroy(&device);
++                device.raw().device.destroy_semaphore(ready, None);
++                device.raw().device.destroy_semaphore(binary, None);
++            };
++            println!("{name}: three frames handed to another API from each drawable");
++        });
++    }
++
+     /// A surface with no window system (`VK_EXT_headless_surface`), with the instance's surface
+     /// calls and the device's swapchain calls.
+     struct Headless {
+diff --git a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
+index 8934748840e5b3828f4af47232893e2c6e7716bb..1ed7fa47ace3a3aa453d3de9f54c35049ebcd30b 100644
+--- a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
++++ b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
+@@ -40,6 +40,7 @@ fn a_render_stage_is_made_at_the_subgroup_size_the_translator_pins() {
+         stage,
+         flags: vk::PipelineShaderStageCreateFlags::empty(),
+         subgroup_size,
++        position: None,
+     };
+     let stages = [
+         module(vk::ShaderStageFlags::VERTEX, None),
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index cf14080c62fb6b0e0846eaf10bc172878fdeee74..3506f802f5a465a233391331267d1f1fb21eb54c 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -610,6 +610,10 @@ pub(crate) struct Image {
+ /// A drawable's image's turn, between the consumer's acquires and presents.
+ struct Drawable {
+     turn: Mutex<Turn>,
++    /// The image lies in memory of another API's ([`Device::new_external_drawable_texture`]), whose
++    /// presentation engine shows it: the two hand it over in the general layout, by its ownership,
++    /// and each acquire keeps its texels.
++    external: bool,
+     /// The move home the last acquire owes starts in the present layout, which keeps the texels:
+     /// the acquire followed a committed present. Else it starts undefined, as a swapchain's new
+     /// image is. Decided at the acquire, as the submit thread records the move after the commit
+@@ -617,6 +621,17 @@ struct Drawable {
+     from_present: AtomicBool,
+ }
+ 
++/// A drawable's image as the consumer made it: what a texture over it is checked against.
++struct DrawableImage {
++    image: vk::Image,
++    extent: vk::Extent2D,
++    layers: u32,
++    format: vk::Format,
++    usage: vk::ImageUsageFlags,
++    /// Its memory is another API's ([`Drawable::external`]).
++    external: bool,
++}
++
+ /// Whose a drawable's image is.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum Turn {
+@@ -1025,6 +1040,26 @@ impl Image {
+             false => self.first,
+         };
+         let every = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
++        if self.external_drawable() {
++            // Another API's, which owns it between the presents and implies the general layout for
++            // it (Vulkan 1.4, section 12.5.2), the first acquire included: its texels are kept.
++            return Some(Homing {
++                first: vk::ImageMemoryBarrier2::default()
++                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++                    .src_access_mask(vk::AccessFlags2::NONE)
++                    .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++                    .dst_access_mask(every)
++                    .old_layout(vk::ImageLayout::GENERAL)
++                    .new_layout(self.home)
++                    .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
++                    .dst_queue_family_index(self.core.family)
++                    .image(self.image)
++                    .subresource_range(whole(self.aspects)),
++                buffer: None,
++                zero: None,
++                restore: None,
++            });
++        }
+         let barrier = vk::ImageMemoryBarrier2::default()
+             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+@@ -1141,6 +1176,12 @@ impl Image {
+         })
+     }
+ 
++    /// Whether it is a drawable's in memory of another API's
++    /// ([`Device::new_external_drawable_texture`]).
++    fn external_drawable(&self) -> bool {
++        (self.drawable.as_ref()).is_some_and(|drawable| drawable.external)
++    }
++
+     /// Whether its move home copies from the zero source ([`Zero::Copy`]).
+     pub(crate) fn copies_zeros(&self) -> bool {
+         matches!(self.zero, Some(Zero::Copy { .. }))
+@@ -1793,26 +1834,94 @@ impl Device {
+         image: vk::Image,
+         swapchain: &vk::SwapchainCreateInfoKHR<'_>,
+     ) -> Result<Texture, Error> {
++        let over = DrawableImage {
++            image,
++            extent: swapchain.image_extent,
++            layers: swapchain.image_array_layers,
++            format: swapchain.image_format,
++            usage: swapchain.image_usage,
++            external: false,
++        };
++        // SAFETY: the caller's.
++        unsafe { self.drawable_texture(descriptor, index, &over) }
++    }
++
++    /// No Metal counterpart of its making: a drawable's texture as
++    /// [`Device::new_drawable_texture`]'s, over `image`, an image of the consumer's whose memory
++    /// another API's presentation engine shows (a Direct3D 12 swapchain's buffer, imported by its
++    /// shared handle), made on this device with `made`.
++    ///
++    /// The other API owns the image between its presents, in the general layout, which Vulkan 1.4
++    /// implies for such memory (section 12.5.2): each acquire takes the image from
++    /// `VK_QUEUE_FAMILY_EXTERNAL` in that layout, so it reads the texels the buffer held, and
++    /// [`CommandBuffer::present_external_drawable`](crate::CommandBuffer::present_external_drawable)
++    /// gives it back so. Everything else is as [`Device::new_drawable_texture`] says.
++    ///
++    /// Err: as [`Device::new_drawable_texture`], of the image's extent, layers, format and usage.
++    ///
++    /// # Safety
++    ///
++    /// - `image` is an image of this device made with `made` (its `pNext` chain is not read), an
++    ///   optimal 2D image of one level and sample, bound to an import of the other API's
++    ///   memory, and no drawable texture is over it while this one lives.
++    /// - The consumer destroys the image and frees its memory only once every command buffer that
++    ///   used the texture has completed, and a command buffer with commands committed after its
++    ///   last acquire has too; the texture is not used after.
++    pub unsafe fn new_external_drawable_texture(
++        &self,
++        descriptor: &TextureDescriptor,
++        index: Option<u32>,
++        image: vk::Image,
++        made: &vk::ImageCreateInfo<'_>,
++    ) -> Result<Texture, Error> {
++        let over = DrawableImage {
++            image,
++            extent: vk::Extent2D {
++                width: made.extent.width,
++                height: made.extent.height,
++            },
++            layers: made.array_layers,
++            format: made.format,
++            usage: made.usage,
++            external: true,
++        };
++        // SAFETY: the caller's.
++        unsafe { self.drawable_texture(descriptor, index, &over) }
++    }
++
++    /// The texture of `descriptor` at `index` over `over`, a drawable's image: what
++    /// [`Device::new_drawable_texture`] and [`Device::new_external_drawable_texture`] make.
++    ///
++    /// # Safety
++    ///
++    /// Theirs.
++    unsafe fn drawable_texture(
++        &self,
++        descriptor: &TextureDescriptor,
++        index: Option<u32>,
++        over: &DrawableImage,
++    ) -> Result<Texture, Error> {
++        let image = over.image;
+         let d = *descriptor;
+         let (shape, usage) = own_checks(&d)?;
+-        let extent = swapchain.image_extent;
++        let extent = over.extent;
+         if d.texture_type != TextureType::Type2D
+             || d.mipmap_level_count != 1
+             || [d.width, d.height] != [extent.width, extent.height]
+-            || swapchain.image_array_layers != 1
++            || over.layers != 1
+         {
+             return Err(Error::Refused(Refusal::DrawableDescriptor));
+         }
+         let core = self.core();
+         let plan = form(core, &d, usage)?;
+-        if plan.format != swapchain.image_format {
++        if plan.format != over.format {
+             return Err(Error::Refused(Refusal::DrawableFormat {
+                 pixel_format: d.pixel_format,
+                 held: plan.format.as_raw(),
+-                swapchain: swapchain.image_format.as_raw(),
++                swapchain: over.format.as_raw(),
+             }));
+         }
+-        let missing = plan.usage & !swapchain.image_usage;
++        let missing = plan.usage & !over.usage;
+         if !missing.is_empty() {
+             return Err(Error::Refused(Refusal::DrawableUsage {
+                 missing: missing.as_raw(),
+@@ -1847,7 +1956,7 @@ impl Device {
+             resolving: None,
+             aspects: plan.aspects,
+             format: plan.format,
+-            usage: swapchain.image_usage,
++            usage: over.usage,
+             view_formats: Vec::new(),
+             cube: false,
+             stand_ins: None,
+@@ -1859,6 +1968,7 @@ impl Device {
+             zero: None,
+             drawable: Some(Drawable {
+                 turn: Mutex::new(Turn::New),
++                external: over.external,
+                 from_present: AtomicBool::new(false),
+             }),
+             _under: None,
+@@ -6359,15 +6469,17 @@ pub(crate) trait TextureObject {
+         TextureInner::back(self.object(), placed, layout)
+     }
+ 
+-    /// A command buffer presents the drawable: it is the runtime's, acquired, from now presented
+-    /// by that command buffer.
++    /// A command buffer presents the drawable, one another API's engine shows where `external`
++    /// says so: it is the runtime's, acquired, from now presented by that command buffer.
+     ///
+-    /// Err: [`Refusal::NotDrawable`]; [`Refusal::DrawableNotAcquired`].
+-    fn present_turn(&self) -> Result<(), Error> {
++    /// Err: [`Refusal::NotDrawable`], for a drawable of the other kind too;
++    /// [`Refusal::DrawableNotAcquired`].
++    fn present_turn(&self, external: bool) -> Result<(), Error> {
+         let drawable = self
+             .object()
+             .image_of()
+             .and_then(|image| image.drawable.as_ref())
++            .filter(|drawable| drawable.external == external)
+             .ok_or(Error::Refused(Refusal::NotDrawable))?;
+         let mut turn = lock(&drawable.turn);
+         if *turn != Turn::Acquired {
+@@ -6403,18 +6515,32 @@ pub(crate) trait TextureObject {
+ 
+     /// The move of its whole image from home to the present layout, after every earlier command's
+     /// writes. It delays nothing after it: the present's semaphore wait and its own visibility
+-    /// operations order the presentation engine's reads (Vulkan's note on `VkPresentInfoKHR`).
++    /// operations order the presentation engine's reads (Vulkan's note on `VkPresentInfoKHR`). An
++    /// external drawable's goes to the general layout and to the other API's ownership, which its
++    /// own wait for the semaphore orders.
+     fn present_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
+         let image = self.object().imaged();
++        let (layout, from, to) = match image.external_drawable() {
++            true => (
++                vk::ImageLayout::GENERAL,
++                image.core.family,
++                vk::QUEUE_FAMILY_EXTERNAL,
++            ),
++            false => (
++                vk::ImageLayout::PRESENT_SRC_KHR,
++                vk::QUEUE_FAMILY_IGNORED,
++                vk::QUEUE_FAMILY_IGNORED,
++            ),
++        };
+         vk::ImageMemoryBarrier2::default()
+             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+             .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+             .dst_access_mask(vk::AccessFlags2::NONE)
+             .old_layout(image.home)
+-            .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .new_layout(layout)
++            .src_queue_family_index(from)
++            .dst_queue_family_index(to)
+             .image(image.image)
+             .subresource_range(whole(image.aspects))
+     }
+diff --git a/docs/REFUSALS.md b/docs/REFUSALS.md
+index eeed12265e71d270f5d5e1e25ec012f5f87cb140..5a6b8dcc834a9296443914548c4c5e7e5b9c57ba 100644
+--- a/docs/REFUSALS.md
++++ b/docs/REFUSALS.md
+@@ -267,7 +267,7 @@ Columns:
+ | `BufferOffsetAlignment` | A dispatch whose kernel, or a draw whose vertex or fragment function, reaches a buffer bound where its address, the buffer's `gpuAddress` plus the... | every device (a public call's own check of its arguments) | `metal-documented`: Metal's API validation refuses the bind offset: "must be a multiple of 4 but was set to 2" for a `uint *` argument bound at offset 2, an Apple M3 Max, macOS 27.0.1, `probes/vector_access_placement.m` in the conformance crate | 1: `crates/metal2vulkan-runtime/src/encoder.rs (check_alignment)` | `-` |
+ | `IndicesGranted` | A grant of an index already granted (`Device::grant_indices`) | every device (a public call's own check of its arguments) | `ours`: each index has one grant, so each resource ID names one object | 1: `crates/metal2vulkan-runtime/src/arrays.rs (grant)` | `-` |
+ | `IndicesNotGranted` | A texture, a sampler state or a pipeline state's constexpr sampler at an index no grant of its class holds (`Device::new_texture`,... | every device (a public call's own check of its arguments) | `ours`: an object takes an index the consumer was granted | 1: `crates/metal2vulkan-runtime/src/arrays.rs (place)` | `-` |
+-| `TextureIndex` | A texture shaders reach made without an index, or one they do not reach made with one (`Device::new_texture`) | every device (a public call's own check of its arguments) | `ours`: an index is an element of set 1's texture arrays, which only shaders read | 5: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)`, `crates/metal2vulkan-runtime/src/texture.rs (surface_texture)` (+3) | `-` |
++| `TextureIndex` | A texture shaders reach made without an index, or one they do not reach made with one (`Device::new_texture`) | every device (a public call's own check of its arguments) | `ours`: an index is an element of set 1's texture arrays, which only shaders read | 5: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)`, `crates/metal2vulkan-runtime/src/texture.rs (surface_texture)` (+3) | `-` |
+ | `TextureWithoutIndex` | A texture shaders reach through its views alone, made without an index of its own (`Device::new_texture_for_views`, a surface's or a Direct3D 11... | every device (a public call's own check of its arguments) | `ours`: a slot pushes its texture's index, an element of set 1's texture arrays | 2: `crates/metal2vulkan-runtime/src/encoder.rs (set_texture)`, `crates/metal2vulkan-runtime/src/render_encoder.rs (set_texture)` | `-` |
+ | `TextureUsageAtSlot` | A dispatch or draw whose function uses a texture slot where the bound texture's usage lacks what the function's access there asks | every device (a public call's own check of its arguments) | `metal-measured`: an Apple M3 Max, macOS 27.0.1, jobs m3-max-78392 and m3-max-78422: `setTexture:atIndex:` binds the texture and plain Metal reads and writes its texels; Metal's validation asserts at the dispatch "Compute Function(k_read): reads texture (`t[0]`) whose usage (0x04) doesn't specify MTLTextureUsageShaderRead (0x01)", "writes texture (`t[0]`) whose usage (0x01) doesn't specify MTLTextureUsageShaderWrite (0x02)" for an `access::write` argument the function only asks the width of, and at the draw "Fragment Function(f_first): Shader reads texture (`t[0]`) whose usage (0x04) doesn't specify MTLTextureUsageShaderRead (0x01)" | 1: `crates/metal2vulkan-runtime/src/encoder.rs (check_usage)` | `-` |
+ | `TextureZeroExtent` | A texture with a width, height or depth of 0 | every device (a public call's own check of its arguments) | `metal-measured`: an Apple M3 Max, macOS 27.0.1: plain Metal asserts "MTLTextureDescriptor has width of zero", and the same for a height of zero | 2: `crates/metal2vulkan-runtime/src/texture.rs (shape)`, `crates/metal2vulkan-runtime/src/texture.rs (texel_shape)` | `-` |
+@@ -295,13 +295,13 @@ Columns:
+ | `TextureBufferAlignment` | A texture buffer (`MTLTextureTypeTextureBuffer`) over a buffer (`Buffer::new_texture`) whose offset is not a multiple of the device's minimum... | every device (a public call's own check of its arguments) | `metal-documented`: `MTLDevice.h`: `minimumTextureBufferAlignmentForPixelFormat:` "Returns the minimum alignment required for offset and rowBytes when creating a texture buffer from a buffer" | 1: `crates/metal2vulkan-runtime/src/texture.rs (texel_texture)` | `-` |
+ | `TextureBufferNotOverBuffer` | A texture buffer (`MTLTextureTypeTextureBuffer`) made other than over a buffer or in a heap | every device (a public call's own check of its arguments) | `ours`: a texture buffer's texels are a buffer's bytes, read through a buffer view of the buffer; the runtime places no buffer of its own outside the consumer's heaps | 1: `crates/metal2vulkan-runtime/src/texture.rs (shape)` | `-` |
+ | `HeapTexturePlace` | A heap texture whose image, or a texture buffer's texels, do not lie in its heap (`Device::new_heap_texture`, `Device::new_heap_texture_for_views`) | every device (a public call's own check of its arguments) | `ours`: an image bound past its heap's range would take memory the heap does not hold, and Vulkan binds an image only at its alignment, and views a texel buffer only at its offset alignment | 2: `crates/metal2vulkan-runtime/src/texture.rs (heap_texels)`, `crates/metal2vulkan-runtime/src/texture.rs (make)` | `-` |
+-| `DrawableDescriptor` | A drawable's texture (`Device::new_drawable_texture`) of a descriptor that is not a 2D texture of one level of the swapchain's image extent, or... | every device (a public call's own check of its arguments) | `ours`: the texture is the swapchain's image, which the descriptor states | 1: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)` | `-` |
+-| `DrawableFormat` | A drawable's texture (`Device::new_drawable_texture`) over a swapchain whose image format is not the one the runtime holds the descriptor's pixel... | every device (a public call's own check of its arguments) | `ours`: the texture's views and copies read the image in the format the runtime holds the pixel format in | 1: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)` | `-` |
+-| `DrawableUsage` | A drawable's texture (`Device::new_drawable_texture`) over a swapchain whose image usage lacks some of what the runtime's own texture of the... | every device (a public call's own check of its arguments) | `ours`: each of the texture's uses takes its image's usage | 1: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)` | `-` |
+-| `NotDrawable` | `Texture::drawable_acquired` or `CommandBuffer::present_drawable` of a texture that is not over a swapchain's image, or a view of one | every device (a public call's own check of its arguments) | `ours`: only a swapchain's image is acquired and presented | 2: `crates/metal2vulkan-runtime/src/texture.rs (drawable_acquired)`, `crates/metal2vulkan-runtime/src/texture.rs (present_turn)` | `-` |
++| `DrawableDescriptor` | A drawable's texture (`Device::new_drawable_texture`) of a descriptor that is not a 2D texture of one level of the swapchain's image extent, or... | every device (a public call's own check of its arguments) | `ours`: the texture is the swapchain's image, which the descriptor states | 1: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)` | `-` |
++| `DrawableFormat` | A drawable's texture (`Device::new_drawable_texture`) over a swapchain whose image format is not the one the runtime holds the descriptor's pixel... | every device (a public call's own check of its arguments) | `ours`: the texture's views and copies read the image in the format the runtime holds the pixel format in | 1: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)` | `-` |
++| `DrawableUsage` | A drawable's texture (`Device::new_drawable_texture`) over a swapchain whose image usage lacks some of what the runtime's own texture of the... | every device (a public call's own check of its arguments) | `ours`: each of the texture's uses takes its image's usage | 1: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)` | `-` |
++| `NotDrawable` | `Texture::drawable_acquired`, `CommandBuffer::present_drawable` or `CommandBuffer::present_external_drawable` of a texture that is not a... | every device (a public call's own check of its arguments) | `ours`: only a drawable's image is acquired and presented, by the engine it is made for | 2: `crates/metal2vulkan-runtime/src/texture.rs (drawable_acquired)`, `crates/metal2vulkan-runtime/src/texture.rs (present_turn)` | `-` |
+ | `DrawableAcquired` | `Texture::drawable_acquired` of a drawable acquired and not presented since | every device (a public call's own check of its arguments) | `ours`: a swapchain's image is acquired again only once it was presented | 1: `crates/metal2vulkan-runtime/src/texture.rs (drawable_acquired)` | `-` |
+-| `DrawableNotAcquired` | `CommandBuffer::present_drawable` of a drawable not acquired since its last present, or one a command buffer not yet committed already presents | every device (a public call's own check of its arguments) | `ours`: a swapchain's image is presented once for each acquire | 1: `crates/metal2vulkan-runtime/src/texture.rs (present_turn)` | `-` |
+-| `DrawableSemaphoreRepeated` | `CommandBuffer::present_drawable` with a semaphore the command buffer already signals for another drawable | every device (a public call's own check of its arguments) | `ours`: Vulkan signals a binary semaphore only while it is unsignalled, and each present waits on a semaphore of its own | 1: `crates/metal2vulkan-runtime/src/command.rs (present_drawable)` | `-` |
++| `DrawableNotAcquired` | `CommandBuffer::present_drawable` or `CommandBuffer::present_external_drawable` of a drawable not acquired since its last present, or one a... | every device (a public call's own check of its arguments) | `ours`: a swapchain's image is presented once for each acquire | 1: `crates/metal2vulkan-runtime/src/texture.rs (present_turn)` | `-` |
++| `DrawableSemaphoreRepeated` | `CommandBuffer::present_drawable` or `CommandBuffer::present_external_drawable` with a semaphore the command buffer already signals for another... | every device (a public call's own check of its arguments) | `ours`: Vulkan signals a binary semaphore only while it is unsignalled, and each present waits on a semaphore of its own | 1: `crates/metal2vulkan-runtime/src/command.rs (present)` | `-` |
+ | `BufferCopyRange` | A copy between buffers (`BlitCommandEncoder::copy_from_buffer_to_buffer`) whose range, `size` bytes from `offset`, leaves the source or the... | every device (a public call's own check of its arguments) | `metal-documented`: Metal's validation stops a copy past either buffer's length | 1: `crates/metal2vulkan-runtime/src/blit.rs (buffer_to_buffer)` | `-` |
+ | `BufferCopyOverlap` | A copy within one buffer whose source and destination ranges share bytes | every device (a public call's own check of its arguments) | `metal-documented`: Apple's page for `copy(from:sourceOffset:to:destinationOffset:size:)`: "You can pass the same buffer to the sourceBuffer and destinationBuffer parameters if size is less than the distance between sourceOffset and destinationOffset". The bytes plain Metal leaves differ by device: it runs the copy, its API validation on, and on an Apple M3 Max, macOS 27.0.1, arm64 and x86_64 under Rosetta (job m3-max-80419), and on a Radeon Pro 5300M, macOS 26.7.1 (job m3-max-80501), every overlap equals memmove's, forward and backward, Shared and Private, 64 bytes to 16 MiB in five runs each; on that Mac's UHD Graphics 630 a forward overlap, destination above source, of 64 KiB and up differs from memmove's in each of five runs, at the same first byte and in the same count of bytes, while the smaller and the backward ones equal it | 1: `crates/metal2vulkan-runtime/src/blit.rs (buffer_to_buffer)` | `-` |
+ | `AttachmentUsage` | A render pass attachment (`CommandBuffer::render_command_encoder`) whose texture was made without `RenderTarget` usage | every device (a public call's own check of its arguments) | `metal-documented`: a texture a render pass renders into needs `MTLTextureUsageRenderTarget`; Metal's validation stops the descriptor | 1: `crates/metal2vulkan-runtime/src/texture.rs (attachment)` | `-` |
+@@ -552,7 +552,7 @@ Each refusal's sites, with the function that builds it.
+ - `rt:Refusal::Committed`: `crates/metal2vulkan-runtime/src/command.rs (open)`
+ - `rt:Refusal::InScheduledHandler`: `crates/metal2vulkan-runtime/src/command.rs (not_in_scheduled_handler)`
+ - `rt:Refusal::WaitOnOwnThread`: `crates/metal2vulkan-runtime/src/command.rs (wait_until_completed)`; `crates/metal2vulkan-runtime/src/command.rs (wait_until_scheduled)`; `crates/metal2vulkan-runtime/src/event.rs (wait_until_signaled_value)`; `crates/metal2vulkan-runtime/src/queue.rs (command_buffer)`
+-- `rt:Refusal::OtherDevice`: `crates/metal2vulkan-runtime/src/blit.rs (buffer_copy)`; `crates/metal2vulkan-runtime/src/blit.rs (copy_from_buffer_to_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (copy_from_texture)`; `crates/metal2vulkan-runtime/src/blit.rs (fill_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (generate_mipmaps)`; `crates/metal2vulkan-runtime/src/blit.rs (optimize_indirect_command_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (reset_commands_in_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (synchronize_resource)`; `crates/metal2vulkan-runtime/src/command.rs (check)`; `crates/metal2vulkan-runtime/src/command.rs (present_drawable)`; `crates/metal2vulkan-runtime/src/device.rs (release_block)`; `crates/metal2vulkan-runtime/src/encoder.rs (bind_sampler)`; `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_buffer)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_compute_pipeline_state)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_texture)`; `crates/metal2vulkan-runtime/src/encoder.rs (use_resource, 3 sites)`; `crates/metal2vulkan-runtime/src/fence.rs (check)`; `crates/metal2vulkan-runtime/src/pass.rs (check, 2 sites)`; `crates/metal2vulkan-runtime/src/pass.rs (resolve)`; `crates/metal2vulkan-runtime/src/render_encoder.rs`; `crates/metal2vulkan-runtime/src/render_encoder.rs (draw)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (execute_commands_in_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (execute_commands_in_buffer_with_range)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (indirect)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_depth_stencil_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_render_pipeline_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_sampler_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_tessellation_factor_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_texture)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (use_resource, 3 sites)`; `crates/metal2vulkan-runtime/src/texture.rs (new_managed_texture)`
++- `rt:Refusal::OtherDevice`: `crates/metal2vulkan-runtime/src/blit.rs (buffer_copy)`; `crates/metal2vulkan-runtime/src/blit.rs (copy_from_buffer_to_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (copy_from_texture)`; `crates/metal2vulkan-runtime/src/blit.rs (fill_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (generate_mipmaps)`; `crates/metal2vulkan-runtime/src/blit.rs (optimize_indirect_command_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (reset_commands_in_buffer)`; `crates/metal2vulkan-runtime/src/blit.rs (synchronize_resource)`; `crates/metal2vulkan-runtime/src/command.rs (check)`; `crates/metal2vulkan-runtime/src/command.rs (present)`; `crates/metal2vulkan-runtime/src/device.rs (release_block)`; `crates/metal2vulkan-runtime/src/encoder.rs (bind_sampler)`; `crates/metal2vulkan-runtime/src/encoder.rs (dispatch_threadgroups_with_indirect_buffer)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_buffer)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_compute_pipeline_state)`; `crates/metal2vulkan-runtime/src/encoder.rs (set_texture)`; `crates/metal2vulkan-runtime/src/encoder.rs (use_resource, 3 sites)`; `crates/metal2vulkan-runtime/src/fence.rs (check)`; `crates/metal2vulkan-runtime/src/pass.rs (check, 2 sites)`; `crates/metal2vulkan-runtime/src/pass.rs (resolve)`; `crates/metal2vulkan-runtime/src/render_encoder.rs`; `crates/metal2vulkan-runtime/src/render_encoder.rs (draw)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (execute_commands_in_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (execute_commands_in_buffer_with_range)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (indirect)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_depth_stencil_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_render_pipeline_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_sampler_state)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_tessellation_factor_buffer)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_texture)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (use_resource, 3 sites)`; `crates/metal2vulkan-runtime/src/texture.rs (new_managed_texture)`
+ - `rt:Refusal::NoCommandBuffers`: `crates/metal2vulkan-runtime/src/queue.rs (new_command_queue)`
+ - `rt:Refusal::EncoderOpen`: `crates/metal2vulkan-runtime/src/command.rs (open)`
+ - `rt:Refusal::NoPipeline`: `crates/metal2vulkan-runtime/src/encoder.rs (dispatch)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (draw, 2 sites)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (draw_reaches)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (execution_part)`
+@@ -575,7 +575,7 @@ Each refusal's sites, with the function that builds it.
+ - `rt:Refusal::BufferOffsetAlignment`: `crates/metal2vulkan-runtime/src/encoder.rs (check_alignment)`
+ - `rt:Refusal::IndicesGranted`: `crates/metal2vulkan-runtime/src/arrays.rs (grant)`
+ - `rt:Refusal::IndicesNotGranted`: `crates/metal2vulkan-runtime/src/arrays.rs (place)`
+-- `rt:Refusal::TextureIndex`: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (surface_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (texel_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (texture)`; `crates/metal2vulkan-runtime/src/texture.rs (view)`
++- `rt:Refusal::TextureIndex`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (surface_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (texel_texture)`; `crates/metal2vulkan-runtime/src/texture.rs (texture)`; `crates/metal2vulkan-runtime/src/texture.rs (view)`
+ - `rt:Refusal::TextureWithoutIndex`: `crates/metal2vulkan-runtime/src/encoder.rs (set_texture)`; `crates/metal2vulkan-runtime/src/render_encoder.rs (set_texture)`
+ - `rt:Refusal::TextureUsageAtSlot`: `crates/metal2vulkan-runtime/src/encoder.rs (check_usage)`
+ - `rt:Refusal::TextureZeroExtent`: `crates/metal2vulkan-runtime/src/texture.rs (shape)`; `crates/metal2vulkan-runtime/src/texture.rs (texel_shape)`
+@@ -603,13 +603,13 @@ Each refusal's sites, with the function that builds it.
+ - `rt:Refusal::TextureBufferAlignment`: `crates/metal2vulkan-runtime/src/texture.rs (texel_texture)`
+ - `rt:Refusal::TextureBufferNotOverBuffer`: `crates/metal2vulkan-runtime/src/texture.rs (shape)`
+ - `rt:Refusal::HeapTexturePlace`: `crates/metal2vulkan-runtime/src/texture.rs (heap_texels)`; `crates/metal2vulkan-runtime/src/texture.rs (make)`
+-- `rt:Refusal::DrawableDescriptor`: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)`
+-- `rt:Refusal::DrawableFormat`: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)`
+-- `rt:Refusal::DrawableUsage`: `crates/metal2vulkan-runtime/src/texture.rs (new_drawable_texture)`
++- `rt:Refusal::DrawableDescriptor`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)`
++- `rt:Refusal::DrawableFormat`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)`
++- `rt:Refusal::DrawableUsage`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_texture)`
+ - `rt:Refusal::NotDrawable`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_acquired)`; `crates/metal2vulkan-runtime/src/texture.rs (present_turn)`
+ - `rt:Refusal::DrawableAcquired`: `crates/metal2vulkan-runtime/src/texture.rs (drawable_acquired)`
+ - `rt:Refusal::DrawableNotAcquired`: `crates/metal2vulkan-runtime/src/texture.rs (present_turn)`
+-- `rt:Refusal::DrawableSemaphoreRepeated`: `crates/metal2vulkan-runtime/src/command.rs (present_drawable)`
++- `rt:Refusal::DrawableSemaphoreRepeated`: `crates/metal2vulkan-runtime/src/command.rs (present)`
+ - `rt:Refusal::BufferCopyRange`: `crates/metal2vulkan-runtime/src/blit.rs (buffer_to_buffer)`
+ - `rt:Refusal::BufferCopyOverlap`: `crates/metal2vulkan-runtime/src/blit.rs (buffer_to_buffer)`
+ - `rt:Refusal::AttachmentUsage`: `crates/metal2vulkan-runtime/src/texture.rs (attachment)`

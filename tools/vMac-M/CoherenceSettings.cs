@@ -21,6 +21,7 @@ namespace VMacM.App
         readonly ComboBox keymap = new ComboBox { Width = 420, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly ComboBox notifications = new ComboBox { Width = 420, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly CheckBox dragDrop = new CheckBox { Text = "Drag files and text between Windows and macOS's windows", AutoSize = true };
+        readonly CheckBox windowSurfaces = new CheckBox { Text = "Show each macOS window from a picture of its own, with its shadow", AutoSize = true };
         readonly CheckBox openInWindows = new CheckBox { Text = "macOS opens its files in programs of Windows: Open in Windows, and vmac-open", AutoSize = true };
         readonly ListView offered = new ListView { View = View.Details, FullRowSelect = true, Width = 520, Height = 120, HideSelection = false, MultiSelect = false };
 
@@ -43,6 +44,13 @@ namespace VMacM.App
             g.Controls.Add(shortcuts);
             g.Controls.Add(Note("With the shortcuts of Windows, vMac-M gives macOS the shortcut a Mac has for the same thing. Terminal apps keep " +
                                 "Ctrl+C for ending a command; Ctrl+Shift+C and Ctrl+Shift+V copy and paste there, as in Windows Terminal."));
+
+            g.Controls.Add(Caption("Windows", true));
+            g.Controls.Add(windowSurfaces);
+            g.Controls.Add(Note("In Coherence. No other window of macOS covers a part of it, and its corners and its shadow are macOS's own. macOS asks " +
+                                "whether vMac-M Windows may record the screen: allow it in System Settings > Privacy & Security > Screen & System " +
+                                "Audio Recording, and choose Allow where macOS asks once more. Until then, and with this off, each window is cut out of " +
+                                "the picture of macOS's whole screen."));
 
             g.Controls.Add(Caption("Notifications", true));
             notifications.Items.AddRange(new object[]
@@ -95,6 +103,7 @@ namespace VMacM.App
             keymap.SelectedIndex = string.Equals(s.Keymap, Keymap.Mac, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             notifications.SelectedIndex = s.Notifications == "always" ? 1 : s.Notifications == "off" ? 2 : 0;
             dragDrop.Checked = s.DragAndDrop;
+            windowSurfaces.Checked = s.WindowSurfaces;
             openInWindows.Checked = s.OpenInWindows;
             bool template = vm.IsTemplate;
             foreach (Control c in new Control[] { offered })
@@ -107,6 +116,7 @@ namespace VMacM.App
             s.Keymap = keymap.SelectedIndex == 1 ? Keymap.Mac : Keymap.Windows;
             s.Notifications = notifications.SelectedIndex == 1 ? "always" : notifications.SelectedIndex == 2 ? "off" : "coherence";
             s.DragAndDrop = dragDrop.Checked;
+            s.WindowSurfaces = windowSurfaces.Checked;
             s.OpenInWindows = openInWindows.Checked;
         }
 

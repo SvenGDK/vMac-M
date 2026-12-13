@@ -143,10 +143,10 @@ vmacmctl resume VM
 
 ```
 vmacmctl coherence VM
-vmacmctl window VM
+vmacmctl window VM [--full-screen on|off]
 ```
 
-`coherence` shows a running VM's windows on the Windows desktop, each on its own; `window` brings the VM's window back. Both need the vMac-M app, which they start where it doesn't run.
+`coherence` shows a running VM's windows on the Windows desktop, each on its own; `window` brings the VM's window back. Both need the vMac-M app, which they start where it doesn't run. With `--full-screen on` the window covers the screen it is on, and with `off` it comes back to its size and place, as **Ctrl+Alt+Enter** in it does.
 
 ### create
 
@@ -196,13 +196,17 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--resolution WxH` | the size each window opens at, such as `1920x1080` |
 | `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
 | `--display-rest on\|off` | the display runs at one picture a second while nobody looks at it: the VM has no window, or Coherence shows no window of macOS (on). Off for a VM whose jobs test Mac apps by their windows. |
-| `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own. |
+| `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, `monitor`, `power-saving`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own; `monitor` takes the one that drives the screen the VM's window opens on; `power-saving` takes the processor's own first. |
+| `--display-colors auto\|srgb\|p3` | the colors of macOS's display. `auto`: Display P3 on a screen whose colors Windows manages (HDR or automatic color management is on), else sRGB. `p3` suits a wide color screen that Windows does not manage. |
+| `--variable-refresh auto\|off\|LOW-HIGH` | whether a G-SYNC, FreeSync or Adaptive-Sync screen that the VM's window covers refreshes as macOS's pictures come (`auto`). A range such as `48-144` names the rates of a screen that Windows does not tell them of. |
 | `--ssh-port NUMBER` | SSH from Windows: `localhost:NUMBER` leads to macOS's SSH; 0 for none |
 | `--startup-view window\|coherence\|headless` | how it starts |
+| `--full-screen on\|off` | its window covers the whole screen as it opens. Ctrl+Alt+Enter in the window changes it at any time. |
 | `--autostart off\|user-logon\|start-host` | start with Windows: as you sign in, or as Windows starts (needs the service) |
 | `--autostart-delay SECONDS` | seconds to wait before it starts with Windows |
 | `--shared-clipboard on\|off` | copy and paste between Windows and macOS |
 | `--drag-and-drop on\|off` | drag files and text between Windows and macOS's windows in Coherence |
+| `--window-surfaces on\|off` | Coherence shows each macOS window from a picture of its own, whole and with macOS's shadow (on), or cut out of the picture of macOS's whole screen. macOS asks once whether vMac-M Windows may record the screen |
 | `--open-in-windows on\|off` | macOS opens its files in programs of Windows: **Open in Windows** in Finder's Open With, and `vmac-open FILE` in Terminal. Off, vMac-M asks in Windows at the first file. |
 | `--notifications coherence\|always\|off` | macOS's notifications in Windows' notification center: while in Coherence, always, or never |
 | `--keymap windows\|mac` | the shortcuts of macOS's windows in Coherence: those of Windows (Ctrl+C copies), or the Mac's own ([keymap](#keymap)) |

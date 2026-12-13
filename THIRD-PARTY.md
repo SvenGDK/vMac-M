@@ -6,6 +6,7 @@ vMac-M is free software under the [GNU General Public License](LICENSE), version
 |---|---|---|
 | [QEMU](https://github.com/steelbrain/qemu-reims-vgpu) | `patches\qemu`, `dist` | GPL 2.0, with parts under other licenses |
 | [Reims](https://github.com/steelbrain/reims-vgpu) | `patches\reims`, `dist` | GPL 2.0 or later, or LGPL 3.0 or later |
+| [metal2vulkan](https://github.com/steelbrain/metal2vulkan) | `patches\metal2vulkan`, `dist` | GPL 2.0 or later, or LGPL 3.0 or later |
 | [Ambrosia](https://github.com/steelbrain/ambrosia) | `patches\ambrosia`, `dist` | GPL 2.0 or later, or LGPL 3.0 or later |
 | The libraries these use | `dist` | `licenses.txt` in `dist\programs.zip` has them all |
 | vMac-M's programs for Windows and its tools for macOS | `tools`, `guest`, `dist\tools.zip` | GPL 2.0 or later, as vMac-M. They use only the .NET Framework 4.8, which is part of Windows, and macOS's own libraries. |

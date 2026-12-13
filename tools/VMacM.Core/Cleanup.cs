@@ -83,7 +83,7 @@ namespace VMacM
             items.Add(new CleanupItem
             {
                 Id = "cache", Title = "Graphics caches", Recommended = false,
-                Detail = "macOS draws slowly for a while once they are gone", Bytes = CacheFiles().Sum(Size),
+                Detail = "macOS's shaders as the graphics driver compiled them: each is compiled again at its next use", Bytes = CacheFiles().Sum(Size),
             });
             return items;
         }

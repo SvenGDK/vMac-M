@@ -106,6 +106,7 @@ vMac-M runs in the notification area of the taskbar. Click its icon for the **Co
 | Show macOS's apps on the Windows desktop | **Coherence** in the Control Center. **Window** brings the window back. |
 | Use the mouse and keyboard in macOS's window | Click into it |
 | Get them back for Windows | Press **Ctrl+Alt+Windows** |
+| Show macOS on the whole screen | Press **Ctrl+Alt+Enter** in its window, and again to leave |
 | Press the Command key | Press the Windows key |
 | Copy and paste | As usual: what one copies, the other pastes |
 | Open a folder of Windows in macOS | Share it in the VM's settings, then find it in Finder under its name |
@@ -116,6 +117,7 @@ vMac-M runs in the notification area of the taskbar. Click its icon for the **Co
 | Save a picture of macOS's screen | **Save a picture of its screen** in the VM's menu, or `vmacmctl screenshot macos` |
 | Choose the graphics adapter on a PC with two | **Settings > Hardware > Graphics adapter**, or `vmacmctl set macos --gpu NAME` |
 | Smoother or calmer motion | **Settings > Hardware > Pictures a second**: 60 by default, also on a faster screen |
+| Use a G-SYNC, FreeSync or Adaptive-Sync screen | Show macOS on the whole screen. **Settings > Hardware > Variable refresh** turns it off or names the screen's rates. |
 
 macOS follows the size of its window. When you close the window, it asks whether to turn macOS off. That's like pulling the plug, so shut macOS down first.
 
@@ -129,6 +131,7 @@ In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, 
 |---|---|
 | Switch to Coherence | **Coherence** in the Control Center or the menu of the taskbar icon, or `vmacmctl coherence macos` |
 | Start a VM in Coherence | The VM's **Settings > General > Starts: In Coherence**, or `vmacmctl start macos --view coherence` |
+| Show each window whole, with its shadow | Allow **vMac-M Windows** in macOS's System Settings > Privacy & Security > Screen & System Audio Recording, and choose **Allow** when macOS asks once more. Until then, what covers a window in macOS covers it on Windows too. |
 | Pin a macOS app to the taskbar | Right-click its button and choose **Pin to taskbar**. The pinned button opens the app, and starts the VM first where it is off. |
 | Close a window | Its own close button, or **Close window** on its taskbar button |
 | Keep macOS's menu bar on screen | **Settings > Always show Finder's menu bar in Coherence** in the Control Center, or `vmacmsrvctl set --coherence-menu-bar always`. With no macOS window open, Finder's menus, the Apple menu and Spotlight stay in reach, and Windows keeps its own windows below the bar. |
@@ -140,7 +143,7 @@ In Coherence, each window of macOS becomes a window of Windows: Safari, Finder, 
 
 **Notifications.** macOS's notifications show in Windows' notification center under vMac-M, with the Mac app's name and icon and the notification's own buttons. A click opens the notification in macOS, and closing it in Windows closes it there. **Settings > Coherence** shows them while in Coherence, always, or never.
 
-<p align="center"><img src="docs/images/settings-coherence.png" width="560" alt="The Coherence tab of a VM's settings: the shortcuts, the notifications, drag and drop, and macOS's files in programs of Windows; the Mac apps Windows offers under Open with follow below"></p>
+<p align="center"><img src="docs/images/settings-coherence.png" width="560" alt="The Coherence tab of a VM's settings: the shortcuts, the windows' own pictures, the notifications, and drag and drop; macOS's files in programs of Windows and the Mac apps Windows offers under Open with follow below"></p>
 
 **Open with.** Windows can offer Mac apps for files. Add an app under the VM's **Settings > Coherence > Mac apps in Windows' "Open with"**, or with `vmacmctl open-with macos --add TextEdit`: Explorer then lists **TextEdit (macOS)** under **Open with** for the files the app opens, with the app's own icon. The file opens in the Mac app, and the VM starts first where it is off. What the app saves reaches the file of Windows, also where the file lies in no shared folder: vMac-M keeps a copy for macOS in step with it.
 
@@ -258,6 +261,10 @@ A job's first minutes go to macOS's start and sign-in, on an emulated processor:
 | | Works | |
 |---|---|---|
 | Picture | Yes | Your graphics card draws it, with Metal 3. Up to four displays, each in a window. |
+| Ray tracing and mesh shaders | Where the graphics card has them | GeForce RTX, Radeon RX 6000, Intel Arc and later. Tested with a GeForce RTX 4080 SUPER. |
+| Xcode's API Validation and Shader Validation | Yes | A shader that reads or writes where it may not shows in Xcode, with its line. |
+| HDR and wide colors | Yes | Display P3 and HDR where Windows has them on for the screen. Tested with an HDR monitor: macOS's colors reach it exactly. |
+| G-SYNC, FreeSync, Adaptive-Sync | In full screen | The screen shows each picture as macOS finishes it. Tested with a G-SYNC Compatible monitor of 48 to 240 Hz. |
 | Coherence | Yes | macOS's windows on the Windows desktop and taskbar |
 | Keyboard and mouse | Yes | The wheel and the touchpad scroll as in Windows. |
 | Sound | Yes | |
@@ -284,7 +291,7 @@ A job's first minutes go to macOS's start and sign-in, on an emulated processor:
 | Template from a vmacfile | Yes | Built from Apple's installer and as a clone of a template: an account, settings, Homebrew, both runner programs, files and scripts. The steps that unpack Xcode's `.xip` archive and add simulator runtimes were not run in tests: Apple gives those files to a signed-in developer account. |
 | A running VM saved to a file | No | A VM's graphics card keeps its state in the PC's graphics adapter. Standby VMs, started ahead and paused in memory, take the place of saved ones. |
 | VMs in macOS | No | See [above](#developers-the-command-line-docker-and-servers). |
-| Videos | Yes | Your graphics card decodes and encodes H.264 and HEVC. Recordings of the Simulator, exports and conversions that use macOS's encoders run many times as fast as on the emulated processor ([How fast it is](#how-fast-it-is)). |
+| Videos | Yes | Your graphics card decodes and encodes H.264, HEVC and, where it has AV1, AV1 too: a GeForce RTX 4080 SUPER plays 4K AV1 in macOS at 180 pictures a second. The pictures stay in the card's memory. Recordings of the Simulator, exports and conversions that use macOS's encoders run many times as fast as on the emulated processor ([How fast it is](#how-fast-it-is)). |
 | Apple Account: App Store, iCloud, iMessage, FaceTime | No | Apple gives a virtual Mac the identity for this only on a real Mac. |
 | Push notifications | No | The same reason |
 | Updates of macOS | No | Set up [a newer macOS](#a-newer-macos-or-removing-it) next to the old one instead. |
@@ -414,6 +421,17 @@ Safari opens in about 5 seconds, and a new window of a running Safari in 2. So w
 | H.264, 3840x2160 | | 83 | 57 |
 | HEVC, 3840x2160 | | 109 | 61 |
 
+AV1, for which macOS has no encoder of its own, runs at 206 pictures a second in 1920x1080 and 106 in 3840x2160 on the RTX 4080 SUPER. The UHD Graphics 770 has no AV1 encoder; GeForce RTX 40, Radeon RX 7000, Intel Arc and later have one.
+
+**Video playback.** The adapter also decodes the videos, and a picture stays in its memory until it shows. Pictures a second that a test program in macOS decoded and drew on the RTX 4080 SUPER, in a VM with 6 processors:
+
+| Video | 1920x1080 | 3840x2160 |
+|---|---:|---:|
+| H.264 | 274 | 141 |
+| HEVC with 10 bits | 291 | 199 |
+| AV1 | 345 | 181 |
+| AV1 with 10 bits | 383 | 228 |
+
 A VM on a PC with two graphics adapters uses the one its **Settings > Hardware > Graphics adapter** names.
 
 ## What vMac-M changes
@@ -441,7 +459,7 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 | `0015-shorter-code` | Translated code does its routine steps in fewer instructions: the check at the start of each piece, the search for the next piece after a jump, the address check of each memory access, and the step to the next instruction. *Before* is with patches 0001 to 0014. | Run a JavaScript program 24 times at once | 1.5 s | 1.2 s |
 | `0016-flags` | QEMU worked out the four condition flags of the processor after every comparison, and tested them again for the branch that follows. It now keeps what was compared, and works the flags out only where something reads them: a comparison and its branch are one comparison and one branch of your PC. *Before* is with patches 0001 to 0015. | Unpack 24 archives at once | 14 s | 12 s |
 | `0017-halted-processors` | A processor of macOS with nothing to do sleeps, and Windows took up to half a millisecond to wake it. It now watches for new work for a moment before it sleeps, and wakes by itself for a timer that is due within 2 ms. It does so only where it has a processor core of its own. *Before* is with patches 0001 to 0016. | How late a sleep of a tenth of a millisecond ends | 0.48 ms | 0.03 ms |
-| `0018-corrections` | Fixes. In a shared folder, a program no longer loses the folder it works in a second after something in it changed ("No such file or directory"); links that Windows made read and delete as links; names with accents delete and rename in either spelling; and a link made in macOS can no longer lead Windows out of the shared folder. The smart card reader also speaks the T=1 protocol, which most security keys use, and has macOS wait while a card takes long over a command. Programs with memory pages of 4 KB reach the right memory. VMs that a service starts and VMs on the desktop no longer take the same processor cores. | | | |
+| `0018-corrections` | Fixes. In a shared folder, a program no longer loses the folder it works in a second after something in it changed ("No such file or directory"); links that Windows made read and delete as links; names with accents delete and rename in either spelling; and a link made in macOS can no longer lead Windows out of the shared folder. The smart card reader also speaks the T=1 protocol, which most security keys use, and has macOS wait while a card takes long over a command. Programs with memory pages of 4 KB reach the right memory. VMs that a service starts and VMs on the desktop no longer take the same processor cores. QEMU gives back what each connection to it took: every `vmacmctl exec` left ten handles of Windows open. Translated code that goes out of use while another processor runs it leaves in a way processors guarantee, and a fault in translated code is described in the VM's log. | | | |
 | `0019-viewer-size` | A program that shows a VM's screen through QEMU's own display server can ask for another size and scale, and macOS's display takes them: the viewer of `vmacmctl launch-app` gives a VM with no window the size and the scale of the PC's screen. That server carries a screen of up to 8192 by 4320 pixels, where it cut one off at 5120 by 2160. | | | |
 
 The compiler also optimizes QEMU as a whole, and with a profile recorded while macOS ran (`qemu.profdata`).
@@ -464,10 +482,30 @@ The changes are in `patches\reims`.
 | `0009-tile-landing` | A picture that macOS decodes as a grid of tiles, such as a HEIC photo, showed its first tile in the top left corner and green everywhere else, as in the preview of System Settings' Appearance pane: Reims read the keys of each tile's place under other names than macOS sends. | Each tile lands where macOS asks. |
 | `0010-no-cursor-in-coherence` | In Coherence, a second pointer followed Windows' pointer over a macOS window with a delay, and stayed in the window once the pointer had left it: the VM's hidden window drew macOS's pointer into its picture. | The hidden window draws no pointer. Windows' pointer is the only one. |
 | `0011-display-rate-limit` | macOS's display ran as fast as the PC's screen. macOS draws a picture for each refresh while anything moves: on a 240 Hz screen that kept one of its processors busy all the time and still gave 75 pictures a second, so the pointer and windows moved unevenly. | The display runs at 60 pictures a second, or at what a VM's **Pictures a second** says: the screen's rate divided by a whole number, so each picture shows equally long. |
-| `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. With Xcode's Shader Validation turned on, shaders read zeros from every buffer, and nothing said why. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. Shader Validation needs shaders that Apple's compiler prepares, and the PC's graphics card compiles them here: an app that runs with it gets an error that says to turn it off. |
+| `0012-metal-formats-validation-descriptions` | Xcode's Device Hub quit as it showed the screen of an iPhone that it draws in 3D: Metal held the two 8-bit sRGB formats as ones no shader writes on the graphics card, and Metal's image filters end a program that writes to one. An app that Xcode runs with its Metal validation, as it does unless told otherwise, ended at its first drawing. Printing a render pass or a pipeline descriptor in the debugger ended the app. | Metal holds the two formats as the card stores them, and Device Hub shows such an iPhone. Metal's validation runs an app as without it, and checks textures and heaps by the rules the card follows in macOS for Apple silicon. Every Metal object describes itself. |
 | `0013-display-corrections` | A picture that macOS showed just as its display woke could stay black, or stay the one from before, until macOS drew again. While the display slept, the window drew a black picture at every refresh. A 75 Hz screen ran macOS's display at 37.5 pictures a second, and a window moved to a screen of another rate kept the rate of the first. | The picture shows at once, a sleeping display draws nothing, a 75 Hz screen runs at 75, and the display follows the screen its window is on. |
 | `0014-video-encoding` | macOS encoded H.264 and HEVC on its emulated processor: Reims offered it no encoder on Windows. | The graphics adapter encodes them through Direct3D 12 Video Encode: H.264 in the Constrained Baseline, Main and High profiles, and HEVC in Main and Main 10. Reims tries each with two small pictures as the VM starts and offers macOS what the driver codes; VA-API stands in for a profile Direct3D 12 leaves out. 1920x1080 H.264 runs at 165 pictures a second in place of 10. |
 | `0015-display-rest` | A VM with no window refreshed its display 60 times a second, and so did one whose windows Coherence had all hidden: macOS drew a picture for each refresh, for nobody. | The display runs at one refresh a second while nobody looks at it, and at its own rate again within moments of a window or a viewer. A VM can start with its window off the screen, and a program can give its display another size and scale while it runs. |
+| `0016-presentation` | Every picture of the VM's window went whole through Windows' desktop compositor, or to another graphics adapter's screen, though a blinking cursor had changed a few pixels. A G-SYNC or FreeSync screen ran at its full rate, whatever macOS drew. macOS's display had the colors of an ordinary screen (sRGB) on every screen. A window nobody could see drew on. | On the whole screen, macOS's pictures go to the screen directly, and a G-SYNC, FreeSync or Adaptive-Sync screen refreshes with each of them. In a window, only the pixels that changed go to Windows, or to the other adapter: 3 to 4 % of them while something small moves, which takes the graphics card a tenth of the work. macOS's display shows Display P3 and HDR where Windows has them on for the screen. A minimized or covered window lets the graphics card rest. |
+| `0017-shader-cache` | macOS waited while the graphics driver compiled the shaders of an app's first drawing, up to 0.19 s for one, which windows and animations showed as a stutter. What was kept for the next start was thrown away once it had grown too large. | The shaders of earlier starts are ready 0.2 s after a VM starts, and macOS waits 0.6 ms at most for one. A new graphics driver compiles them anew. |
+| `0018-coherence-windows` | Coherence cut each window out of a picture of macOS's whole screen: what lay over it in macOS showed in it, and it had no shadow. | Each window has a picture of its own, with its round corners and its shadow, in the colors of the screen it lies on. Windows of Windows fit between macOS's. |
+| `0019-ray-tracing` | Metal's ray tracing was closed to macOS's apps. | It runs on the graphics card's ray tracing units: 11.3 billion rays a second through a million triangles on a GeForce RTX 4080 SUPER. |
+| `0020-video-av1` | AV1 videos showed wrong pictures at 1920x1080 and 3840x2160. Each decoded picture went from the graphics card to the PC's memory and back. macOS has no AV1 encoder. | AV1 plays right, film grain included. A picture stays in the graphics card's memory from the decoder to the screen, and from macOS's drawing to the encoder: 3840x2160 HEVC with 10 bits plays 2.5 times as fast. A card with an AV1 encoder gives macOS one. |
+| `0021-mesh-shaders` | An app that asked for a mesh shader got an error. | Object and mesh shaders draw on graphics cards that have them. |
+| `0022-shader-validation` | An app that Xcode ran with **Shader Validation** drew nothing: that tool reads tables that only shaders for Apple's own graphics chips have. | It works. A shader that reads or writes past a buffer's end, or through a wrong pointer, goes on without harm, and Xcode shows the line. |
+
+### metal2vulkan, the translator of Metal's shaders
+
+Reims translates Metal's shaders to Vulkan's with metal2vulkan. The changes are in `patches\metal2vulkan`, and each belongs to one of Reims' patches above.
+
+| Patch | What it adds |
+|---|---|
+| `0001-external-drawables` | Pictures that Windows' DXGI shows, and which pixels of a picture a drawing reached |
+| `0002-pipeline-cache` | Compiled shaders that stay from one start to the next, also as the graphics driver changes or the store is full |
+| `0003-ray-tracing` | Metal's ray tracing over Vulkan's ray queries: triangles, boxes, curves, motion, and functions that decide about a hit |
+| `0004-direct3d-11-planes` | Word of each video picture that Direct3D shares, at the moment Windows needs it |
+| `0005-mesh-shaders` | Object and mesh shaders as Vulkan's task and mesh shaders |
+| `0006-shader-validation` | The checks of Metal's Shader Validation, built into each shader that asks for them |
 
 ### Ambrosia, the firmware that starts macOS
 
@@ -520,7 +558,8 @@ Setup and `Install.cmd` change these settings before you start macOS for the fir
 | The iPhone doesn't show up in Xcode | Unlock it, and look for it in the VM's **USB devices**: it shows **macOS in this VM** while macOS has it. Where it shows **Windows**, connect it. Where Windows has it without its drivers for macOS after an update of Windows or iOS, connecting it sets it up again. |
 | `adb devices` in macOS lists no phone | Look for the phone in the VM's **USB devices**: it shows **macOS in this VM** while macOS has it. On the phone, turn on **USB debugging** and allow it for this Mac. After `adb reconnect`, run `adb kill-server`: adb leaves a phone out of its list until then. |
 | The first debug session with an iPhone takes minutes to start | The debugger needs the symbols of the iPhone's system. Xcode copies them once for each version of iOS, and says so in its Devices window; let that finish. A debugger without the copy reads every system library from the iPhone as it attaches, which took 6.5 minutes here. |
-| An app that Xcode runs draws nothing, and its error starts with "Shader validation is on" | Turn off **Shader Validation** in Xcode: **Product > Scheme > Edit Scheme > Run > Diagnostics**. It needs shaders that Apple's compiler prepares for a Mac's graphics chip, and your PC's graphics card compiles them here. **API Validation** in the same place works. |
+| An app that Xcode runs with **Shader Validation** is slow | Each access of a shader is checked then. Turn it off again in **Product > Scheme > Edit Scheme > Run > Diagnostics** once you have found the fault. |
+| A VM ends by itself, now and then, and its log has a line `fault ... in generated code` | Test the PC's memory, for example with Windows Memory Diagnostic or MemTest86 over a night. Memory that runs faster than the processor's maker allows, with XMP or EXPO turned on in the BIOS, can change a bit once in hours. macOS's translated code takes gigabytes and runs all the time, so it notices first. Turn XMP or EXPO off, or choose a lower speed. |
 | You want to report a problem | `.\vMac report` packs the logs into a ZIP file in your Downloads folder. |
 
 ## A newer macOS, or removing it
@@ -554,7 +593,7 @@ By hand: delete your VMs (`vmacmctl delete NAME`), run `vmacmsrvctl service unin
 | [`docs\JETBRAINS.md`](docs/JETBRAINS.md) | The same in Rider, IntelliJ IDEA, Android Studio and the other JetBrains IDEs |
 | [`docs\BUILDING.md`](docs/BUILDING.md) | How to build the programs from their source code, and how to set up macOS by hand |
 | `build` | Builds the programs |
-| `patches` | The changes to QEMU, Reims and Ambrosia |
+| `patches` | The changes to QEMU, Reims, metal2vulkan and Ambrosia |
 | `tools` | The source code of vMac-M's programs for Windows: the Control Center, Setup, `vmacmctl`, `vmacmsrvctl`, the service, the PowerShell module, the extensions of Visual Studio and Visual Studio Code with their MSBuild files, and the plugin for JetBrains IDEs |
 | `guest` | The source code of vMac-M's tools for macOS |
 | `scripts` | What the files above run |

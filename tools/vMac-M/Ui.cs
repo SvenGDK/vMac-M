@@ -45,6 +45,7 @@ namespace VMacM.App
         {
             Text = text,
             AutoSize = true,
+            UseMnemonic = false,
             Margin = new Padding(3, 8, 3, 3),
             Font = bold ? new Font(SystemFonts.MessageBoxFont, FontStyle.Bold) : SystemFonts.MessageBoxFont,
             MaximumSize = new Size(560, 0),
@@ -54,6 +55,7 @@ namespace VMacM.App
         {
             Text = text,
             AutoSize = true,
+            UseMnemonic = false,
             Margin = new Padding(3, 2, 3, 6),
             ForeColor = SystemColors.GrayText,
             MaximumSize = new Size(560, 0),

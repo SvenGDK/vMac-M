@@ -27,6 +27,7 @@ namespace VMacM.App
         readonly PictureBox icon = new PictureBox { Width = 48, Height = 48, SizeMode = PictureBoxSizeMode.Zoom };
         string iconChoice; // null: unchanged, "": vMac-M's, a file: that picture
         readonly ComboBox view = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+        readonly CheckBox fullScreen = new CheckBox { Text = "Its window covers the whole screen", AutoSize = true };
         readonly ComboBox autostart = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly NumericUpDown delay = new NumericUpDown { Width = 80, Minimum = 0, Maximum = 3600 };
 
@@ -41,8 +42,19 @@ namespace VMacM.App
         readonly List<int> refreshRates = new List<int> { 60, 120, 0 };
         readonly NumericUpDown ssh = new NumericUpDown { Width = 100, Minimum = 0, Maximum = 65535 };
         readonly ComboBox gpu = new ComboBox { Width = 320, DropDownStyle = ComboBoxStyle.DropDownList };
-        // The graphics adapters of this PC, as the list offers them after "Automatic".
+        // What the list offers before the graphics adapters of this PC, each with its rule (Picture.GpuRule).
+        static readonly (string Text, string Rule)[] GpuRules =
+        {
+            ("Automatic", null),
+            ("Automatic: the one of the window's screen", Picture.MonitorGpu),
+            ("Automatic: the processor's own first", Picture.SavingGpu),
+        };
+        // The graphics adapters of this PC, as the list offers them after the rules.
         List<HostGpu> gpus = new List<HostGpu>();
+        // In the order of Picture.Colors.
+        readonly ComboBox colors = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+        // Its two words and a range of rates of one's own, such as 48-144.
+        readonly ComboBox variable = new ComboBox { Width = 160 };
 
         // Sharing
         readonly CheckBox clipboard = new CheckBox { Text = "Copy and paste between Windows and macOS", AutoSize = true };
@@ -150,6 +162,7 @@ namespace VMacM.App
             Row(g, "Icon", iconRow, "Its shortcuts, its window and the Control Center show it.");
             view.Items.AddRange(new object[] { "In its window", "In Coherence", "With no window" });
             Row(g, "Starts", view, "Coherence shows macOS's windows on the Windows desktop, each on its own.");
+            Row(g, "Full screen", fullScreen, "Ctrl+Alt+Enter in the window brings it back, and makes it full screen again.");
             autostart.Items.AddRange(new object[] { "No", "When I sign in to Windows", "As Windows starts (vMac-M's service)" });
             var auto = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             auto.Controls.Add(autostart);
@@ -172,8 +185,15 @@ namespace VMacM.App
             Row(g, "Pictures a second", refresh, "macOS draws one for each while anything on its screen moves. More than 60 take its emulated processor longer than there is time: windows then follow the mouse later.");
             Row(g, "Display at rest", displayRest, "With no window, and in Coherence while no window of macOS is open, macOS draws next to nothing: the " +
                                                    "processors and the graphics adapter are free for builds. Turn it off for a VM whose jobs test Mac apps by their windows.");
+            variable.Items.AddRange(new object[] { "auto", "off" });
+            Row(g, "Variable refresh", variable, "On a G-SYNC, FreeSync or Adaptive-Sync screen that the window covers, each picture of macOS shows as it is ready. " +
+                                                 "auto, off, or the screen's range of rates, such as 48-144, where Windows does not tell it.");
+            colors.Items.AddRange(new object[] { "As the PC's screen", "sRGB", "Display P3" });
+            Row(g, "Colors", colors, "On a screen with HDR or automatic color management on, macOS gets a Display P3 display and its colors reach the " +
+                                     "screen whole. Choose Display P3 for a wide color screen that Windows does not manage.");
             Row(g, "Graphics adapter", gpu, "The adapter of this PC that draws macOS's screen and decodes and encodes its video. Automatic takes the only " +
-                                            "one, or a graphics card before the processor's own.");
+                                            "one, or a graphics card before the processor's own. On a laptop with two, the one of the window's screen " +
+                                            "saves the way of each picture from one to the other.");
             Row(g, "SSH from Windows", ssh, "localhost:NUMBER on Windows leads to macOS's SSH (Remote Login in macOS); 0 for none.");
             g.Controls.Add(new Label());
             g.Controls.Add(Note("Changes to the hardware take effect at the VM's next start."));
@@ -317,6 +337,7 @@ namespace VMacM.App
             group.Text = s.Group ?? "";
             ShowPicture(vm.IconFile);
             view.SelectedIndex = Math.Max(0, Array.IndexOf(Launcher.Views, s.StartupView));
+            fullScreen.Checked = s.FullScreen;
             autostart.SelectedIndex = s.Autostart == "logon" ? 1 : s.Autostart == "service" ? 2 : 0;
             delay.Value = Math.Min(delay.Maximum, Math.Max(0, s.StartupDelay));
 
@@ -333,7 +354,7 @@ namespace VMacM.App
             displayRest.Checked = s.DisplayRest;
             ssh.Value = vm.SshPort ?? 0;
             gpu.Items.Clear();
-            gpu.Items.Add("Automatic");
+            gpu.Items.AddRange(GpuRules.Select(r => (object)r.Text).ToArray());
             try
             {
                 gpus = HostGpus.All();
@@ -346,9 +367,11 @@ namespace VMacM.App
             foreach (HostGpu a in gpus)
                 gpu.Items.Add(a.Name);
             HostGpu chosen = HostGpus.Of(vm, gpus);
-            gpu.SelectedIndex = chosen == null ? 0 : gpus.IndexOf(chosen) + 1;
+            gpu.SelectedIndex = chosen != null ? gpus.IndexOf(chosen) + GpuRules.Length : GpuRuleIndex(vm);
+            colors.SelectedIndex = Math.Max(0, Array.IndexOf(Picture.Colors, s.DisplayColors));
+            variable.Text = s.VariableRefresh;
             bool template = vm.IsTemplate;
-            foreach (Control c in new Control[] { cpus, memory, displays, resolution, refresh, ssh, gpu })
+            foreach (Control c in new Control[] { cpus, memory, displays, resolution, refresh, variable, colors, ssh, gpu })
                 c.Enabled = !template;
 
             clipboard.Checked = s.ShareClipboard;
@@ -418,6 +441,8 @@ namespace VMacM.App
                     throw new VMacException($"Two shared folders are named {i.Text}.");
                 folders.Add(new SharedFolder { Name = i.Text, Path = Path.GetFullPath(i.SubItems[1].Text), ReadOnly = i.SubItems[2].Text == "read only" });
             }
+            if (Picture.VariableRefresh(variable.Text) == null)
+                throw new VMacException("Variable refresh is auto, off, or a range of rates such as 48-144.");
             int port = (int)ssh.Value;
             if (port != 0 && Vm.All(true).Any(v => v.Name != vm.Name && v.SshPort == port))
                 throw new VMacException($"Another VM has {port} for its SSH already.");
@@ -438,6 +463,7 @@ namespace VMacM.App
 
             // reims-ctl's settings first: where it refuses one, nothing changes.
             var reims = new List<string>();
+            bool picture = false;
             if (!vm.IsTemplate)
             {
                 if (cpus.Value != vm.Cpus)
@@ -450,10 +476,16 @@ namespace VMacM.App
                     reims.AddRange(new[] { "--resolution", resolution.Text.Trim() });
                 if (port != (vm.SshPort ?? 0))
                     reims.AddRange(new[] { "--ssh-port", port.ToString(CultureInfo.InvariantCulture) });
-                HostGpu now = HostGpus.Of(vm, gpus), wanted = gpu.SelectedIndex > 0 && gpu.SelectedIndex <= gpus.Count ? gpus[gpu.SelectedIndex - 1] : null;
+                int adapter = gpu.SelectedIndex - GpuRules.Length;
+                HostGpu now = HostGpus.Of(vm, gpus), wanted = adapter >= 0 && adapter < gpus.Count ? gpus[adapter] : null;
                 // An adapter the VM is set to that this PC lacks now stays the VM's until another is chosen.
-                if (wanted != now && !(wanted == null && now == null && HostGpus.Chosen(vm) != null && gpu.SelectedIndex != 0))
+                if (wanted != now && !(wanted == null && now == null && HostGpus.Chosen(vm) != null && gpu.SelectedIndex < 0))
                     reims.AddRange(new[] { "--gpu", wanted == null ? "auto" : wanted.Number.ToString(CultureInfo.InvariantCulture) });
+                string rule = gpu.SelectedIndex >= 0 && adapter < 0 ? GpuRules[gpu.SelectedIndex].Rule : null;
+                string refreshes = Picture.VariableRefresh(variable.Text);
+                string tint = Picture.Colors[Math.Max(0, colors.SelectedIndex)];
+                picture = rule != vm.Settings.GpuRule || refreshes != vm.Settings.VariableRefresh || tint != vm.Settings.DisplayColors;
+                (vm.Settings.GpuRule, vm.Settings.VariableRefresh, vm.Settings.DisplayColors) = (rule, refreshes, tint);
                 if (reims.Count > 0)
                     VmControl.Set(vm, reims.ToArray());
             }
@@ -464,6 +496,7 @@ namespace VMacM.App
             s.Description = description.Text.Trim().Length > 0 ? description.Text.Trim() : null;
             s.Group = group.Text.Trim().Length > 0 ? group.Text.Trim() : null;
             s.StartupView = Launcher.Views[Math.Max(0, view.SelectedIndex)];
+            s.FullScreen = fullScreen.Checked;
             if (refresh.SelectedIndex >= 0)
                 s.DisplayRefresh = refreshRates[refresh.SelectedIndex];
             s.DisplayRest = displayRest.Checked;
@@ -493,9 +526,13 @@ namespace VMacM.App
                 Actions.Confirm(this, "VMs that start as Windows starts need vMac-M's service. Install it now? Windows asks for administrator rights."))
                 ProgressForm.Run(this, "Installing the service", (p, c) => Actions.Elevated("service", "install"));
             Text = vm.DisplayName + " - Settings";
-            if (vm.IsRunning && (reims.Count > 0))
+            if (vm.IsRunning && (reims.Count > 0 || picture))
                 MessageBox.Show(this, "The hardware changes take effect at the VM's next start.", "vMac-M");
         }
+
+        // The place in the list of what the VM is set to without an adapter: a rule, or none where its adapter is not in this PC now.
+        static int GpuRuleIndex(Vm vm) => HostGpus.Chosen(vm) != null ? -1 :
+            Math.Max(0, Array.FindIndex(GpuRules, r => r.Rule == Picture.GpuRule(vm.Settings.GpuRule)));
 
         static List<string> ShellWords(string text)
         {

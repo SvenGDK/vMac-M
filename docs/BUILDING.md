@@ -36,9 +36,10 @@ Run it again after you changed something. It builds only what changed. After a c
 |---|---|---|---|
 | QEMU 11.1.90, which runs macOS; `qemu-img`, which copies and converts disk images; `qemu-storage-daemon`, which serves drives of the PC to VMs | [qemu-reims-vgpu](https://github.com/steelbrain/qemu-reims-vgpu), commit `445170b5c6f8` | `patches\qemu` | `dist\programs.zip` |
 | Reims, the graphics card that QEMU gives macOS | [reims-vgpu](https://github.com/steelbrain/reims-vgpu), commit `fdc1ecbbb56d` | `patches\reims` | `dist\programs.zip` |
+| metal2vulkan, a part of Reims: it translates Metal's shaders for the graphics card and draws with them | [metal2vulkan](https://github.com/steelbrain/metal2vulkan), commit `14c37cc76d97` | `patches\metal2vulkan` | `dist\programs.zip` |
 | `reims-ctl` and `reims-restore`, which install and start macOS | the same | `patches\reims` | `dist\programs.zip` |
 | Ambrosia 0.1.3+vmac-m.1, the firmware that starts macOS | [ambrosia](https://github.com/steelbrain/ambrosia), commit `1b924d95f077` (release 0.1.3) | `patches\ambrosia` | `dist\programs.zip` |
-| vMac-M's tools for macOS: its agent (`vmac-agent`, in macOS **vMac-M Agent**), Docker's relay (`vmac-docker`, **vMac-M Docker**) the build service of the developer tools (`vmac-xcode`), and the command `vmac-open` with the script of the app **Open in Windows** | `guest` | | `dist\tools.zip` |
+| vMac-M's tools for macOS: its agent (`vmac-agent`, in macOS **vMac-M Agent**), the app that takes the pictures of macOS's windows (`vmac-windows`, **vMac-M Windows**), Docker's relay (`vmac-docker`, **vMac-M Docker**), the build service of the developer tools (`vmac-xcode`), and the command `vmac-open` with the script of the app **Open in Windows** | `guest` | | `dist\tools.zip` |
 | vMac-M's programs for Windows: `vMac-M.exe` (the Control Center, Coherence, the clipboard), `vmacmctl.exe`, `vmacmsrvctl.exe`, `vMacService.exe`, and `MacApp.exe`, which each Mac app under **Open with** gets a copy of | `tools` | | `dist\tools.zip` |
 | The PowerShell module `vMacM` | `tools\PowerShell\vMacM` | | `dist\tools.zip` |
 | The extensions for Visual Studio and Visual Studio Code, and the plugin for JetBrains IDEs | `tools\vMac-M.VisualStudio`, `tools\vMac-M.VSCode`, `tools\vMac-M.JetBrains` | | `dist\tools.zip` |
@@ -96,6 +97,9 @@ These are the steps of `build\build.sh`, to run one at a time.
    git clone --filter=blob:none https://github.com/steelbrain/reims-vgpu $WORK/reims
    git -C $WORK/reims checkout fdc1ecbbb56d438fa5326d4371f287feddca6b04
    git -C $WORK/reims apply --index $VMAC/patches/reims/*.patch
+   git clone --filter=blob:none https://github.com/steelbrain/metal2vulkan $WORK/metal2vulkan
+   git -C $WORK/metal2vulkan checkout 14c37cc76d97467b4ab896cd367cb4c080f404f8
+   git -C $WORK/metal2vulkan apply --index $VMAC/patches/metal2vulkan/*.patch
    git clone --filter=blob:none https://github.com/steelbrain/qemu-reims-vgpu $WORK/qemu
    git -C $WORK/qemu checkout 445170b5c6f8a75815e6b42a18b4ec5657a71fb2
    git -C $WORK/qemu apply --index $VMAC/patches/qemu/*.patch
@@ -229,7 +233,7 @@ vMac-M's programs do all of this in one go with `vmacmctl create`, and put vMac-
 
 ## Change something
 
-After a build, the source code with all patches is in `vmac-build\qemu` and `vmac-build\reims`. Change it there and run `build\Build.cmd` again. Save a change that works as a patch of its own:
+After a build, the source code with all patches is in `vmac-build\qemu`, `vmac-build\reims` and `vmac-build\metal2vulkan`. Change it there and run `build\Build.cmd` again. Save a change that works as a patch of its own:
 
 ```powershell
 git -C D:\vmac-build\qemu diff --output=D:\VM\patches\qemu\0020-my-change.patch

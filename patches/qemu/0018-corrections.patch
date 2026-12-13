@@ -13,6 +13,13 @@ Translated code and its store:
 - The thread that empties the oldest regions queues its work to the vCPUs with the BQL held. A
   vCPU that had just found no work and was about to sleep missed the wake, and the regions stayed
   taken until something else woke it.
+- The start of a TB that is no longer valid is changed while other vCPUs may run it. Its first
+  instruction, the comparison of 7 bytes, became a jump of 5 bytes: processors promise nothing for
+  that where the one that runs the code is not made to wait. One byte changes now, the number in
+  that comparison, after which the TB's own check finds that it is to leave.
+- A fault in translated code is described in the log: the registers, the code around it, its TB,
+  and the tables the code reads. Where a single bit of the code is not what QEMU writes, the PC's
+  memory changed it, as in the one VM that ended by such a fault with this log.
 
 The TLB:
 
@@ -113,6 +120,9 @@ checked by a program that plays the guest's side against the file's own function
 
 Windows:
 
+- A socket that QEMU closed left its handle open: the handle is marked as one not to be closed
+  while its file descriptor goes, and the mark stayed, so closesocket() could not close it either.
+  Each connection to a monitor or the guest agent left two or three, and each `vmacmctl exec` ten.
 - vCPU threads of all Windows sessions share the mutexes of the cores (Global\): a VM that a
   service started and one on the desktop took the same cores.
 - A qcow2 image's cache of L2 tables is 32 MiB at most, as on Linux, for every image. One that
@@ -121,8 +131,26 @@ Windows:
 
 Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
 
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 2ff3365834971215b651d91f381e0134f8bcd9a1..90a500e51be0a440eb751746567ac4a8b2619a08 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1009,9 +1009,12 @@ static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
+          */
+         return;
+     }
++    if (!icount_enabled()) {
++        /* The TB is no longer valid, and tb_target_leave() had it return. */
++        return;
++    }
+ 
+     /* Instruction counter expired.  */
+-    assert(icount_enabled());
+ #ifndef CONFIG_USER_ONLY
+     /* Ensure global icount has gone forward */
+     icount_update(cpu);
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
-index 501e4c2..cc2debe 100644
+index 501e4c230c73ccafe75b1d155e3c070dbde4b406..cc2debe21bad613f585b7f96d9258df3862fb73b 100644
 --- a/accel/tcg/cputlb.c
 +++ b/accel/tcg/cputlb.c
 @@ -1053,7 +1053,10 @@ static bool tlb_flush_range_of_locked(CPUTLBDesc *d, CPUTLBDescFast *f,
@@ -327,10 +355,22 @@ index 501e4c2..cc2debe 100644
              l->page[0].full = &cpu->neg.tlb.d[l->mmu_idx].fulltlb[index];
          }
 diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
-index 40bf965..7ccac6b 100644
+index 40bf9659e863caf96f9751c9600853a531d4322b..4fe87fa89fb1abb5b8f3004eb47352fbf34c9258 100644
 --- a/accel/tcg/internal-common.h
 +++ b/accel/tcg/internal-common.h
-@@ -153,6 +153,8 @@ G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
+@@ -74,6 +74,11 @@ void tlb_destroy(CPUState *cpu);
+  */
+ void tlb_flush_asked(CPUState *cpu);
+ 
++#ifdef _WIN32
++/* Have faults in generated code described in the log (stderr). */
++void tcg_tell_faults(void);
++#endif
++
+ bool tcg_exec_realizefn(CPUState *cpu, Error **errp);
+ void tcg_exec_unrealizefn(CPUState *cpu);
+ 
+@@ -153,6 +158,8 @@ G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
  bool cpu_io_at_tb_end(CPUState *cpu, uintptr_t retaddr);
  /* Whether the instruction at @addr in RAM accessed a device mid-TB before. */
  bool tb_io_insn(tb_page_addr_t addr);
@@ -340,7 +380,7 @@ index 40bf965..7ccac6b 100644
  
  void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
 diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
-index a358426..ef6a86f 100644
+index a3584265c135ec5e93202dc825ce8970f4dfad69..ef6a86f578e9c351b70df779d48bd7bc742c34cc 100644
 --- a/accel/tcg/tb-maint.c
 +++ b/accel/tcg/tb-maint.c
 @@ -18,6 +18,7 @@
@@ -371,7 +411,7 @@ index a358426..ef6a86f 100644
      qemu_event_wait(&tb_reclaim.left);
      synchronize_rcu();
 diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
-index ba18274..0898590 100644
+index ba18274b7d229bc990486888d30fad897ac841b3..453729f0836dad9d8f2c07c0faf5750d064322a0 100644
 --- a/accel/tcg/tcg-all.c
 +++ b/accel/tcg/tcg-all.c
 @@ -41,6 +41,7 @@
@@ -397,7 +437,17 @@ index ba18274..0898590 100644
  static int tcg_init_machine(AccelState *as, MachineState *ms)
  {
      TCGState *s = TCG_STATE(as);
-@@ -175,6 +184,9 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
+@@ -166,6 +175,9 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
+ 
+     page_init();
+     tcg_init(s->tb_size * MiB, s->splitwx_enabled, max_threads);
++#ifdef _WIN32
++    tcg_tell_faults();
++#endif
+     tb_htable_init();
+ 
+ #if defined(CONFIG_SOFTMMU)
+@@ -175,6 +187,9 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
       */
      tcg_prologue_init();
  #endif
@@ -408,10 +458,129 @@ index ba18274..0898590 100644
  #ifdef CONFIG_USER_ONLY
      qdev_create_fake_machine();
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
-index 9aff274..926c47a 100644
+index 9aff274d9e1e826df2a295b43451ef235628ef96..9f1fc27b2f795d945ba3bf2b2ffdb16bba2140fe 100644
 --- a/accel/tcg/translate-all.c
 +++ b/accel/tcg/translate-all.c
-@@ -664,8 +664,9 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
+@@ -254,6 +254,118 @@ void page_init(void)
+     page_table_config_init();
+ }
+ 
++#ifdef _WIN32
++/*
++ * What there is to say of a fault in generated code, in which none is expected:
++ * the registers, the code around it, the TB, and the tables it reads.  Windows
++ * then goes on to the process's other handlers.
++ *
++ * Read the code first: where it is not what the backend writes, but for a bit,
++ * the host's memory changed it.  That is seen here first, with gigabytes of code
++ * that run all the time.
++ */
++static LONG CALLBACK tcg_tell_fault(EXCEPTION_POINTERS *e)
++{
++    static int told;
++    const CONTEXT *c = e->ContextRecord;
++    const EXCEPTION_RECORD *r = e->ExceptionRecord;
++    const uint8_t *at = (const uint8_t *)c->Rip;
++    MEMORY_BASIC_INFORMATION m;
++    CPUState *cpu = current_cpu;
++    TranslationBlock *tb;
++    uint8_t code[96];
++    SIZE_T n;
++
++    switch (r->ExceptionCode) {
++    case EXCEPTION_ACCESS_VIOLATION:
++    case EXCEPTION_ILLEGAL_INSTRUCTION:
++    case EXCEPTION_PRIV_INSTRUCTION:
++    case EXCEPTION_INT_DIVIDE_BY_ZERO:
++    case EXCEPTION_DATATYPE_MISALIGNMENT:
++        break;
++    default:
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++    if (!in_code_gen_buffer(at) || qatomic_fetch_inc(&told) >= 4) {
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++
++    fprintf(stderr, "qemu: fault %#lx in generated code at %p, %s of %#llx, "
++            "thread %lu, processor %lu\n", (unsigned long)r->ExceptionCode, at,
++            r->NumberParameters > 1 && r->ExceptionInformation[0] ?
++            r->ExceptionInformation[0] == 8 ? "fetch" : "write" : "read",
++            r->NumberParameters > 1 ?
++            (unsigned long long)r->ExceptionInformation[1] : 0ull,
++            (unsigned long)GetCurrentThreadId(),
++            (unsigned long)GetCurrentProcessorNumber());
++    fprintf(stderr, "qemu:  rax %016llx rbx %016llx rcx %016llx rdx %016llx\n"
++            "qemu:  rsi %016llx rdi %016llx rbp %016llx rsp %016llx\n"
++            "qemu:  r8  %016llx r9  %016llx r10 %016llx r11 %016llx\n"
++            "qemu:  r12 %016llx r13 %016llx r14 %016llx r15 %016llx\n",
++            c->Rax, c->Rbx, c->Rcx, c->Rdx, c->Rsi, c->Rdi, c->Rbp, c->Rsp,
++            c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
++    if (ReadProcessMemory(GetCurrentProcess(), at - 48, code, sizeof(code),
++                          &n)) {
++        fprintf(stderr, "qemu:  code from %p:", at - 48);
++        for (SIZE_T i = 0; i < n; i++) {
++            fprintf(stderr, "%s%02x", i == 48 ? " | " : " ", code[i]);
++        }
++        fprintf(stderr, "\n");
++    }
++    if (r->NumberParameters > 1 &&
++        VirtualQuery((void *)r->ExceptionInformation[1], &m, sizeof(m))) {
++        fprintf(stderr, "qemu:  the address: state %#lx, protection %#lx, "
++                "type %#lx, %p and %#llx bytes on, of %p\n",
++                (unsigned long)m.State, (unsigned long)m.Protect,
++                (unsigned long)m.Type, m.BaseAddress,
++                (unsigned long long)m.RegionSize, m.AllocationBase);
++    }
++    tcg_region_tell(stderr, at);
++    tb = tcg_tb_lookup((uintptr_t)at);
++    if (tb) {
++        fprintf(stderr, "qemu:  in a TB of %zu bytes from %p, %#llx into it: "
++                "flags %#x cs_base %#llx cflags %#x context %u, %d insns, "
++                "page %#llx, resets at %#x and %#x, jumps to %#llx and %#llx; "
++                "its start:", tb->tc.size, tb->tc.ptr,
++                (unsigned long long)(at - (const uint8_t *)tb->tc.ptr),
++                tb->flags, (unsigned long long)tb->cs_base, tb_cflags(tb),
++                tb->context, tb->icount,
++                (unsigned long long)tb_page_addr0(tb), tb->jmp_reset_offset[0],
++                tb->jmp_reset_offset[1],
++                (unsigned long long)tb->jmp_target_addr[0],
++                (unsigned long long)tb->jmp_target_addr[1]);
++        for (int i = 0; i < 16; i++) {
++            fprintf(stderr, " %02x", ((const uint8_t *)tb->tc.ptr)[i]);
++        }
++        fprintf(stderr, "\n");
++    }
++    if (cpu) {
++        fprintf(stderr, "qemu:  vCPU %d, env %p, jump cache %p, generations "
++                "%#x %#x, asked to leave %#x, TBs flushed %u times, regions "
++                "emptied %u\n", cpu->cpu_index, cpu_env(cpu),
++                cpu->neg.jmp_cache, cpu->neg.jmp_gen[0], cpu->neg.jmp_gen[1],
++                cpu->neg.icount_decr.u32, tb_ctx.tb_flush_count,
++                tb_ctx.tb_reclaim_count);
++        for (int i = 0; i < NB_MMU_MODES; i++) {
++            const CPUTLBDescFast *f = cpu_tlb_fast(cpu, i);
++
++            if (cpu->neg.tlb.d[i].n_used_entries) {
++                fprintf(stderr, "qemu:  TLB %d: %p to %p, %zu used\n", i,
++                        f->table, (char *)f->table + f->mask + 32,
++                        cpu->neg.tlb.d[i].n_used_entries);
++            }
++        }
++    }
++    fflush(stderr);
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++
++void tcg_tell_faults(void)
++{
++    AddVectoredExceptionHandler(TRUE, tcg_tell_fault);
++}
++#endif
++
+ /*
+  * Isolate the portion of code gen which can setjmp/longjmp.
+  * Return the size of the generated code, or negative on error.
+@@ -664,8 +776,9 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
   * address of their code in RAM.  From then on a TB ends after each of them, so
   * that it accesses the device at once (cpu_io_at_tb_end()) rather than being
   * stopped and run again as a TB of its own: a driver accesses its device
@@ -423,7 +592,7 @@ index 9aff274..926c47a 100644
   * address with bit 0 set, so that 0 is a free one.
   */
  #define TB_IO_INSNS_BITS 13
-@@ -697,7 +698,19 @@ bool tb_io_insn(tb_page_addr_t addr)
+@@ -697,7 +810,19 @@ bool tb_io_insn(tb_page_addr_t addr)
      }
  }
  
@@ -444,7 +613,7 @@ index 9aff274..926c47a 100644
  static bool tb_io_insn_add(tb_page_addr_t addr)
  {
      uint64_t key = addr | 1;
-@@ -713,7 +726,8 @@ static bool tb_io_insn_add(tb_page_addr_t addr)
+@@ -713,7 +838,8 @@ static bool tb_io_insn_add(tb_page_addr_t addr)
              return true;
          }
          if (entry == key) {
@@ -455,7 +624,7 @@ index 9aff274..926c47a 100644
      }
  }
 diff --git a/block/qcow2.h b/block/qcow2.h
-index ba9fe68..e3a4341 100644
+index ba9fe6813086b3038607b31b6c85c714ac360676..e3a43417536fa354a3022d29e560cbfd8507d712 100644
 --- a/block/qcow2.h
 +++ b/block/qcow2.h
 @@ -118,11 +118,17 @@
@@ -479,7 +648,7 @@ index ba9fe68..e3a4341 100644
  #define DEFAULT_CACHE_CLEAN_INTERVAL 0
  #endif
 diff --git a/hw/usb/ccid-card-pcsc.c b/hw/usb/ccid-card-pcsc.c
-index 8a05481..96b2e29 100644
+index 8a054817db2cbee07861fcbaef971d7a8d6bd316..96b2e29d9ed6ae3bc70b317f1b78992ef1ae1b63 100644
 --- a/hw/usb/ccid-card-pcsc.c
 +++ b/hw/usb/ccid-card-pcsc.c
 @@ -12,6 +12,10 @@
@@ -1431,7 +1600,7 @@ index 8a05481..96b2e29 100644
      CloseHandle(s->stop_event);
      qemu_mutex_destroy(&s->io_lock);
 diff --git a/hw/usb/ccid.h b/hw/usb/ccid.h
-index 4959f7e..2b42ec1 100644
+index 4959f7ea0c135e389810d6b8bebf6e042767f595..2b42ec1f823440ce6263d34222af34107162d526 100644
 --- a/hw/usb/ccid.h
 +++ b/hw/usb/ccid.h
 @@ -51,6 +51,11 @@ void ccid_card_send_apdu_to_guest(CCIDCardState *card,
@@ -1447,7 +1616,7 @@ index 4959f7e..2b42ec1 100644
  /*
   * support guest visible insertion/removal of ccid devices based on actual
 diff --git a/hw/usb/dev-smartcard-reader.c b/hw/usb/dev-smartcard-reader.c
-index 7525710..d32ce63 100644
+index 752571043ee658c737714f93373f9173e8b95dc1..d32ce6338869482164fbc882dc48a2278f46710c 100644
 --- a/hw/usb/dev-smartcard-reader.c
 +++ b/hw/usb/dev-smartcard-reader.c
 @@ -922,6 +922,62 @@ static uint8_t atr_get_protocol_num(const uint8_t *atr, uint32_t len)
@@ -1608,7 +1777,7 @@ index 7525710..d32ce63 100644
      s->last_answer_error = error;
      DPRINTF(s, 1, "VSC_Error: %" PRIX64 "\n", s->last_answer_error);
 diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
-index 65b0e7e..49d11ff 100644
+index 65b0e7eea2e5854ebd15d6e9449d995bc5c4cc48..49d11fff2b2866e43d2fa46cc61fd2cbde876243 100644
 --- a/hw/virtio/virtio-fs-local.c
 +++ b/hw/virtio/virtio-fs-local.c
 @@ -70,6 +70,9 @@
@@ -2839,7 +3008,7 @@ index 65b0e7e..49d11ff 100644
      }
      request = g_malloc(in_size);
 diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
-index cfeb2a8..20a1b8e 100644
+index cfeb2a8fe98289c709e8894a41af3f6368ec973c..20a1b8eaaccf111e9bcedacae2832eaea6df9063 100644
 --- a/hw/vmapple/vmapple.c
 +++ b/hw/vmapple/vmapple.c
 @@ -650,8 +650,13 @@ static void mach_vmapple_init(MachineState *machine)
@@ -2873,7 +3042,7 @@ index cfeb2a8..20a1b8e 100644
      mc->minimum_page_bits = 14;
      mc->possible_cpu_arch_ids = vmapple_possible_cpu_arch_ids;
 diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
-index cdb464c..d860508 100644
+index cdb464c8a23144977658f0a9f980ee5c736f625e..d860508d08f52e4babbb9c4277ee1514a1434afd 100644
 --- a/include/hw/core/cpu.h
 +++ b/include/hw/core/cpu.h
 @@ -414,6 +414,12 @@ typedef struct CPUTLBCommon {
@@ -2889,8 +3058,22 @@ index cdb464c..d860508 100644
      uint32_t asid;
      bool asid_known;
      uint32_t asid_clock;
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 9d87e7e7a603fee6056a9707afd46f6440ae72a4..c3f8e6b33e6c58ef05f3275b3095fc36c7aef1a1 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -691,6 +691,9 @@ QEMU_ARG_NONNULL TranslationBlock *tcg_tb_alloc(TCGContext *s);
+ 
+ void tcg_region_reset_all(void);
+ 
++/* Say on @f where the generated code at @p is, for a fault in it. */
++void tcg_region_tell(FILE *f, const void *p);
++
+ /**
+  * tcg_regions_short() - whether few regions are free to generate code into
+  *
 diff --git a/os-win32.c b/os-win32.c
-index ffd59d5..507371f 100644
+index ffd59d5fd35e4372eda47c9732b5d63da214e983..507371f6d223576290e98e166d16b4d213c7b7cc 100644
 --- a/os-win32.c
 +++ b/os-win32.c
 @@ -77,10 +77,19 @@ static void os_raise_priority(void)
@@ -2916,7 +3099,7 @@ index ffd59d5..507371f 100644
  
      if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) {
 diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
-index 6e83e71..8af267c 100644
+index 6e83e71ce9cfec3bbc4babc2dfada91560457b0d..8af267cdca359ec3c306e50acad6df2711a97bca 100644
 --- a/target/arm/tcg/translate-a64.c
 +++ b/target/arm/tcg/translate-a64.c
 @@ -2567,6 +2567,22 @@ static void gen_pauth_data_layout(TCGv_i64 ptr, TCGv_i64 field, TCGv_i64 code)
@@ -2983,10 +3166,27 @@ index 6e83e71..8af267c 100644
              break;
          }
 diff --git a/tcg/region.c b/tcg/region.c
-index a018623..9bc54f2 100644
+index a018623af26c45b0f36128bffae9a759f1a417bc..022bc8eb868bc1d6ebec526ce9c2d043bb713aa4 100644
 --- a/tcg/region.c
 +++ b/tcg/region.c
-@@ -542,6 +542,14 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+@@ -421,6 +421,16 @@ bool tcg_region_alloc(TCGContext *s)
+     return ok;
+ }
+ 
++void tcg_region_tell(FILE *f, const void *p)
++{
++    size_t offset, i = tcg_region_index(tc_ptr_to_region(p, &offset));
++
++    fprintf(f, "qemu:  in region %zu of %zu, the %zuth from the first, with %zu "
++            "TBs; %zu regions free\n", i, region.n,
++            (i + region.n - region.first) % region.n, tcg_region(i)->n_tbs,
++            qatomic_read(&region.n_free));
++}
++
+ bool tcg_regions_short(void)
+ {
+     return qatomic_read(&region.n_free) < region.n_short;
+@@ -542,6 +552,14 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
       * Try to have more regions than threads, with each region being >= 2 MB.
       * If we can't, then just allocate one region per vCPU thread.
       */
@@ -3001,3 +3201,58 @@ index a018623..9bc54f2 100644
      n_regions = tb_size / (2 * MiB);
      if (n_regions <= max_threads) {
          return max_threads;
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index 79aae0e2be4066c3581963d135098eb79e7e9182..19ce333fd2e165449b2c762f1bbcdc790938060c 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -4638,10 +4638,13 @@ static const TCGOutOpCmpxchg outop_host_cmpxchg = {
+ };
+ 
+ /*
+- * A TB starts with one instruction of 5 bytes or more, which tb_target_leave()
+- * replaces: the check whether the vCPU is asked to leave, as gen_tb_start()
+- * has it, or a nop in a TB without the check.
++ * A TB starts with the check whether the vCPU is asked to leave, as
++ * gen_tb_start() has it: tb_target_leave() has it find that it is.  A TB
++ * without the check starts with a nop of 5 bytes, for a jump in its place.
+  */
++#define TB_CHECK_LEN    7   /* of the comparison, its last byte the number */
++#define TB_CHECK_LEAVE  127 /* more than icount_decr.u32 is without icount */
++
+ static void tcg_out_tb_start(TCGContext *s)
+ {
+     if (tb_cflags(s->gen_tb) & (CF_USE_ICOUNT | CF_NOIRQ)) {
+@@ -4758,9 +4761,16 @@ void tb_target_leave(const TranslationBlock *tb)
+     uint32_t disp = (uintptr_t)tcg_code_gen_epilogue - next;
+ 
+     /*
+-     * One instruction replaces another, of 5 bytes or more, with a single
+-     * write: the code is aligned.  What is left of a longer one is not run.
++     * Other vCPUs may run the code now, and nothing has them wait.  So an
++     * instruction stays one of its length, in a single write within 8 aligned
++     * bytes, and whatever a processor has read of it already is right too.
+      */
++    if (!(tb_cflags(tb) & (CF_USE_ICOUNT | CF_NOIRQ))) {
++        /* icount_decr.u32 is 0, or negative: either is less than this */
++        qatomic_set((uint8_t *)code + TB_CHECK_LEN - 1, TB_CHECK_LEAVE);
++        return;
++    }
++    /* jmp for the nop */
+     qatomic_set(code, deposit64(qatomic_read(code), 0, 40,
+                                 OPC_JMP_long | (uint64_t)disp << 8));
+ }
+diff --git a/util/oslib-win32.c b/util/oslib-win32.c
+index 29799270275d7f7d0c12e330c4bd8b79ba455835..6d2d161fc25981767af57702267877ebb9f81c64 100644
+--- a/util/oslib-win32.c
++++ b/util/oslib-win32.c
+@@ -556,7 +556,9 @@ int qemu_close_socket_osfhandle(int fd)
+         return -1;
+     }
+ 
+-    if (!SetHandleInformation((HANDLE)s, flags, flags)) {
++    /* The socket's handle can be closed again: closesocket() is to do so. */
++    if (!SetHandleInformation((HANDLE)s, HANDLE_FLAG_PROTECT_FROM_CLOSE,
++                              flags)) {
+         errno = EACCES;
+         return -1;
+     }

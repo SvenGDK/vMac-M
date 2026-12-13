@@ -376,6 +376,7 @@ namespace VMacM.App
             if (running)
             {
                 Add("Show in its window", () => { host.SetView(vm, "window"); ShowVmWindow(vm); });
+                Add("Show in full screen", () => { host.SetView(vm, "window"); ShowVmWindow(vm); VmWindow.SetFullScreen(vm, true); });
                 Add("Coherence", () => host.SetView(vm, "coherence"), !host.InCoherence(vm));
                 items.Add(new ToolStripSeparator());
                 Add("Shut down", () => Actions.Stop(host, vm, false));

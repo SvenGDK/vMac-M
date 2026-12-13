@@ -21,8 +21,9 @@ namespace VMacM
 
     /// <summary>
     /// The graphics adapters of this PC, and the one a VM uses. With no choice a VM takes the only
-    /// adapter or, of several, a separate graphics card before the processor's own. On a PC with
-    /// both, the choice decides which one draws macOS's screen and codes its video.
+    /// adapter or, of several, a separate graphics card before the processor's own, or as the VM's
+    /// rule says (Picture.GpuRule). On a PC with both, the choice decides which one draws macOS's
+    /// screen and codes its video.
     /// </summary>
     public static class HostGpus
     {
@@ -60,19 +61,15 @@ namespace VMacM
                    ?? all.FirstOrDefault(g => g.Name.IndexOf(chosen, StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
+        /// <summary>What a VM's adapter is set to, as vmacmctl takes it: "auto", a rule, or an adapter's vendor and device.</summary>
+        public static string Setting(Vm vm) => Chosen(vm) ?? Picture.GpuRule(vm.Settings.GpuRule) ?? "auto";
+
         /// <summary>
-        /// Sets a VM's adapter from its next start: "auto", or an adapter by its number, its vendor
-        /// and device, or a part of its name that only one adapter has.
+        /// The one adapter of @all that @text names: by its number, its vendor and device, or a part of its name that only
+        /// one adapter has.
         /// </summary>
-        public static HostGpu Choose(Vm vm, string text)
+        public static HostGpu Find(List<HostGpu> all, string text)
         {
-            text = (text ?? "").Trim();
-            if (text.Length == 0 || text.Equals("auto", StringComparison.OrdinalIgnoreCase))
-            {
-                VmControl.Set(vm, "--gpu", "auto");
-                return null;
-            }
-            List<HostGpu> all = All();
             List<HostGpu> fits = all.Where(g => g.Number.ToString() == text || g.Id.Equals(text, StringComparison.OrdinalIgnoreCase) ||
                                                 g.Name.Equals(text, StringComparison.OrdinalIgnoreCase)).ToList();
             if (fits.Count == 0)
@@ -81,7 +78,6 @@ namespace VMacM
                 throw new VMacException($"This PC has no graphics adapter \"{text}\". It has: {string.Join(", ", all.Select(g => $"{g.Number}: {g.Name}"))}.");
             if (fits.Count > 1)
                 throw new VMacException($"\"{text}\" fits more than one graphics adapter: {string.Join(", ", fits.Select(g => $"{g.Number}: {g.Name}"))}. Give its number.");
-            VmControl.Set(vm, "--gpu", fits[0].Number.ToString());
             return fits[0];
         }
     }

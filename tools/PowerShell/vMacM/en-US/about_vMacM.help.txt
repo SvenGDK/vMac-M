@@ -123,9 +123,11 @@ LONG DESCRIPTION
     The values are the tools' own. State is running, paused, stopped or
     template; View is window, coherence or headless; Autostart is off,
     user-logon or start-host; Notifications is coherence, always or off;
-    Keymap is windows or mac; GraphicsAdapter is auto, or the ID or name of
-    the adapter set for the VM. Sizes come in GB with one decimal (DiskGB)
-    and in bytes (DiskBytes).
+    Keymap is windows or mac; GraphicsAdapter is auto, monitor,
+    power-saving, or the ID or name of the adapter set for the VM;
+    DisplayColors is auto, srgb or p3; VariableRefresh is auto, off or a
+    range of rates such as 48-144. Sizes come in GB with one decimal
+    (DiskGB) and in bytes (DiskBytes).
 
     Format-List * shows every property of an object. A table shows the
     columns that say the most.

@@ -79,15 +79,19 @@ namespace VMacM.Vmacmctl
                 .Opt("memsize", ValueKind.Number, "memory in MB", valueName: "MB")
                 .Opt("displays", ValueKind.Number, "displays, 1 to 4, each in a window", valueName: "N")
                 .Opt("resolution", ValueKind.Text, "the size each window opens at, such as 1920x1080", valueName: "WxH")
-                .Opt("gpu", ValueKind.Text, "the graphics adapter of this PC that draws macOS and codes its video: auto, or its number or name from \"vmacmsrvctl info\"", valueName: "ADAPTER")
+                .Opt("gpu", ValueKind.Text, "the graphics adapter of this PC that draws macOS and codes its video: auto, monitor (the one that drives the screen of its window), power-saving, or its number or name from \"vmacmsrvctl info\"", valueName: "ADAPTER")
+                .Opt("display-colors", help: "the colors of macOS's display: those of the PC's screen, sRGB's, or Display P3's", choices: Picture.Colors)
+                .Opt("variable-refresh", ValueKind.Text, "whether a G-SYNC, FreeSync or Adaptive-Sync screen refreshes as macOS's pictures come: auto, off, or its range of rates such as 48-144", valueName: "SETTING")
                 .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
                 .Opt("display-rest", ValueKind.OnOff, "the display rests at one picture a second while nobody looks at it: with no window, or in Coherence with no window of macOS open")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
+                .Opt("full-screen", ValueKind.OnOff, "its window covers the whole screen as it opens; Ctrl+Alt+Enter in the window changes it at any time")
                 .Opt("autostart", help: "start with Windows: at sign-in (user-logon), as Windows starts (start-host), or not", choices: new[] { "off", "user-logon", "start-host" })
                 .Opt("autostart-delay", ValueKind.Number, "seconds to wait before it starts with Windows", valueName: "SECONDS")
                 .Opt("shared-clipboard", ValueKind.OnOff, "copy and paste between Windows and macOS")
                 .Opt("drag-and-drop", ValueKind.OnOff, "drag files and text between Windows and macOS's windows in Coherence")
+                .Opt("window-surfaces", ValueKind.OnOff, "Coherence shows each macOS window from a picture of its own, whole and with macOS's shadow; off: cut out of the picture of macOS's screen")
                 .Opt("open-in-windows", ValueKind.OnOff, "macOS opens its files in programs of Windows: Open in Windows in Finder, and vmac-open")
                 .Opt("notifications", help: "macOS's notifications in Windows' notification center: in Coherence, always, or not",
                     choices: VmSettings.NotificationModes)
@@ -150,7 +154,9 @@ namespace VMacM.Vmacmctl
 
             p.Add("installtools", "VM", "Puts vMac-M's tools into a running macOS again.", InstallTools, ValueKind.Vm);
             p.Add("coherence", "VM", "Shows a running VM's windows on the Windows desktop, each on its own.", a => View(a, "coherence"), ValueKind.Vm);
-            p.Add("window", "VM", "Shows a running VM in its window again.", a => View(a, "window"), ValueKind.Vm);
+            p.Add("window", "VM [--full-screen on|off]", "Shows a running VM in its window again, or in a window that covers the whole screen.",
+                    a => View(a, "window"), ValueKind.Vm)
+                .Opt("full-screen", ValueKind.OnOff, "the window covers the screen it is on (on), or comes back to its size and place (off)");
 
             UsbCommands.Register(p);
             XcodeCommands.Register(p);
@@ -309,17 +315,21 @@ namespace VMacM.Vmacmctl
                 ["resolution"] = vm.Resolution ?? "",
                 ["displayRefresh"] = s.DisplayRefresh,
                 ["displayRest"] = s.DisplayRest,
-                ["graphicsAdapter"] = HostGpus.Chosen(vm) ?? "auto",
+                ["graphicsAdapter"] = HostGpus.Setting(vm),
+                ["displayColors"] = s.DisplayColors,
+                ["variableRefresh"] = s.VariableRefresh,
                 ["disk"] = vm.DiskFile,
                 ["diskFormat"] = vm.DiskIsQcow2 ? "qcow2" : "raw",
                 ["diskBytesOnWindows"] = DiskBytes(vm),
                 ["sshPort"] = (object)vm.SshPort ?? 0,
                 ["startupView"] = s.StartupView,
+                ["fullScreen"] = s.FullScreen,
                 ["autostart"] = AutostartName(s.Autostart),
                 ["autostartDelay"] = s.StartupDelay,
                 ["rollbackMode"] = s.RollbackMode,
                 ["sharedClipboard"] = s.ShareClipboard,
                 ["dragAndDrop"] = s.DragAndDrop,
+                ["windowSurfaces"] = s.WindowSurfaces,
                 ["openInWindows"] = s.OpenInWindows,
                 ["notifications"] = s.Notifications,
                 ["keymap"] = s.Keymap,
@@ -343,7 +353,12 @@ namespace VMacM.Vmacmctl
         {
             string chosen = HostGpus.Chosen(vm);
             if (chosen == null)
-                return "automatic";
+                switch (Picture.GpuRule(vm.Settings.GpuRule))
+                {
+                    case Picture.MonitorGpu: return "automatic: the one that drives the screen of its window";
+                    case Picture.SavingGpu: return "automatic: the processor's own before a graphics card";
+                    default: return "automatic";
+                }
             try
             {
                 List<HostGpu> all = HostGpus.All();
@@ -377,13 +392,18 @@ namespace VMacM.Vmacmctl
                 (s.DisplayRefresh > 0 ? $", {s.DisplayRefresh} Hz at most" : ", as fast as the PC's screen") +
                 (s.DisplayRest ? "" : ", no rest while nobody looks"));
             Line("Graphics adapter", AdapterText(vm));
+            if (s.DisplayColors != "auto")
+                Line("Display colors", s.DisplayColors == "p3" ? "Display P3" : "sRGB");
+            if (s.VariableRefresh != "auto")
+                Line("Variable refresh", s.VariableRefresh == "off" ? "off" : s.VariableRefresh + " Hz");
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
-            Line("Startup view", s.StartupView);
+            Line("Startup view", s.StartupView + (s.FullScreen ? ", full screen" : ""));
             Line("Autostart", AutostartName(s.Autostart) + (s.Autostart != "off" && s.StartupDelay > 0 ? $", after {s.StartupDelay} seconds" : ""));
             Line("Rollback mode", s.RollbackMode ? "on" : "off");
             Line("Shared clipboard", s.ShareClipboard ? "on" : "off");
             Line("Drag and drop", s.DragAndDrop ? "on" : "off");
+            Line("Window surfaces", s.WindowSurfaces ? "on: in Coherence, each window from a picture of its own" : "off: in Coherence, each window is cut out of macOS's screen");
             Line("Open in Windows", s.OpenInWindows ? "on" : "off: Windows asks at the first file");
             Line("Notifications", s.Notifications == "always" ? "in Windows, always" : s.Notifications == "off" ? "off" : "in Windows, while in Coherence");
             Line("Keymap", s.Keymap == Keymap.Mac ? "mac: the Mac's own shortcuts" : "windows: the shortcuts of Windows");
@@ -467,7 +487,10 @@ namespace VMacM.Vmacmctl
             Vm vm = RunningVm(a);
             if (AppLink.Send(new Dictionary<string, object> { ["command"] = "view", ["vm"] = vm.Name, ["view"] = view }, true) == null)
                 throw new VMacException("The vMac-M app does not run, and cannot start here.");
-            Console.WriteLine($"{vm.DisplayName} shows {(view == "coherence" ? "in Coherence" : "in its window")}.");
+            bool? fullScreen = view == "window" ? a.Switch("full-screen") : null;
+            if (fullScreen is bool on)
+                VmWindow.SetFullScreen(vm, on);
+            Console.WriteLine($"{vm.DisplayName} shows {(view == "coherence" ? "in Coherence" : fullScreen == true ? "in full screen: Ctrl+Alt+Enter brings its window back" : "in its window")}.");
             return 0;
         }
 
@@ -574,22 +597,33 @@ namespace VMacM.Vmacmctl
             }
             if (a.Has("gpu"))
             {
-                // By its number in reims-ctl's list, which the name or the vendor and device lead to.
+                // A rule leaves reims-ctl's own setting at automatic. An adapter goes to it by its number in its list, which
+                // the name or the vendor and device lead to.
                 string gpu = a.Get("gpu").Trim();
-                if (gpu.Length > 0 && !gpu.Equals("auto", StringComparison.OrdinalIgnoreCase))
-                {
-                    List<HostGpu> all = HostGpus.All();
-                    List<HostGpu> fits = all.Where(g => g.Number.ToString() == gpu || g.Id.Equals(gpu, StringComparison.OrdinalIgnoreCase) ||
-                                                        g.Name.Equals(gpu, StringComparison.OrdinalIgnoreCase)).ToList();
-                    if (fits.Count == 0)
-                        fits = all.Where(g => g.Name.IndexOf(gpu, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-                    if (fits.Count != 1)
-                        throw new UsageException(fits.Count == 0
-                            ? $"this PC has no graphics adapter \"{gpu}\". It has: {string.Join(", ", all.Select(g => $"{g.Number}: {g.Name}"))}."
-                            : $"\"{gpu}\" fits more than one graphics adapter: {string.Join(", ", fits.Select(g => $"{g.Number}: {g.Name}"))}. Give its number.");
-                    gpu = fits[0].Number.ToString();
-                }
-                reims.AddRange(new[] { "--gpu", gpu.Length == 0 ? "auto" : gpu });
+                s.GpuRule = Picture.GpuRule(gpu);
+                if (s.GpuRule != null || gpu.Length == 0 || gpu.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                    gpu = "auto";
+                else
+                    try
+                    {
+                        gpu = HostGpus.Find(HostGpus.All(), gpu).Number.ToString(CultureInfo.InvariantCulture);
+                    }
+                    catch (VMacException e)
+                    {
+                        throw new UsageException(e.Message);
+                    }
+                reims.AddRange(new[] { "--gpu", gpu });
+                hardware = true;
+            }
+            if (a.Has("display-colors"))
+            {
+                s.DisplayColors = a.Get("display-colors").ToLowerInvariant();
+                hardware = true;
+            }
+            if (a.Has("variable-refresh"))
+            {
+                s.VariableRefresh = Picture.VariableRefresh(a.Get("variable-refresh")) ??
+                    throw new UsageException("--variable-refresh takes auto, off, or a range of rates such as 48-144.");
                 hardware = true;
             }
             if (a.Has("display-refresh"))
@@ -623,6 +657,8 @@ namespace VMacM.Vmacmctl
             }
             if (a.Has("startup-view"))
                 s.StartupView = a.Get("startup-view").ToLowerInvariant();
+            if (a.Switch("full-screen") is bool fullScreen)
+                s.FullScreen = fullScreen;
             if (a.Has("autostart"))
             {
                 string v = a.Get("autostart").ToLowerInvariant();
@@ -638,6 +674,8 @@ namespace VMacM.Vmacmctl
                 s.ShareClipboard = clip;
             if (a.Switch("drag-and-drop") is bool drag)
                 s.DragAndDrop = drag;
+            if (a.Switch("window-surfaces") is bool surfaces)
+                s.WindowSurfaces = surfaces;
             if (a.Switch("open-in-windows") is bool openInWindows)
                 s.OpenInWindows = openInWindows;
             if (a.Has("notifications"))

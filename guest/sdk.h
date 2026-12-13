@@ -423,4 +423,29 @@ SEL sel_registerName(const char *name);
 - (NSUInteger)hash;
 @end
 
+/* ------------------------------------------------------------------- XPC, as the agent talks to vMac-M Windows */
+
+typedef void *xpc_ref; /* an XPC object, which ARC leaves alone: let go of with xpc_release */
+typedef void *dispatch_queue_ref;
+
+extern struct { char opaque; } _xpc_type_dictionary;
+dispatch_queue_ref dispatch_queue_create(const char *label, void *attr);
+xpc_ref xpc_connection_create_mach_service(const char *name, dispatch_queue_ref q, uint64_t flags);
+void xpc_connection_set_event_handler(xpc_ref c, void (^handler)(xpc_ref event));
+void xpc_connection_resume(xpc_ref c);
+void xpc_connection_cancel(xpc_ref c);
+void xpc_connection_send_message(xpc_ref c, xpc_ref m);
+const void *xpc_get_type(xpc_ref o);
+void xpc_release(xpc_ref o);
+xpc_ref xpc_dictionary_create(const char *const *keys, const xpc_ref *values, size_t n);
+void xpc_dictionary_set_bool(xpc_ref d, const char *key, bool v);
+void xpc_dictionary_set_value(xpc_ref d, const char *key, xpc_ref v);
+bool xpc_dictionary_get_bool(xpc_ref d, const char *key);
+xpc_ref xpc_dictionary_get_value(xpc_ref d, const char *key);
+xpc_ref xpc_array_create(const xpc_ref *values, size_t n);
+void xpc_array_set_uint64(xpc_ref a, size_t i, uint64_t v);
+uint64_t xpc_array_get_uint64(xpc_ref a, size_t i);
+size_t xpc_array_get_count(xpc_ref a);
+#define XPC_ARRAY_APPEND ((size_t)-1)
+
 #endif

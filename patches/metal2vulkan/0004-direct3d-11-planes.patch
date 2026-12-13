@@ -1,0 +1,376 @@
+The importer of Direct3D 11 video planes hears of each as it is imported.
+
+- A consumer whose Direct3D 12 device opens the same textures opens them at that moment: at another
+  Windows leaves the open charged to the process for good, three times the planes' bytes on a GeForce
+  RTX 4080 SUPER.
+- A test writes such a plane by a shader.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 6e4394118f0b01f4fad7d3cba2473da6d2880792..7a57c0fcbb42e4784f72a81e26543f760777a6c4 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -1226,7 +1226,10 @@ may view the plane through (`R8Unorm_sRGB` of an 8-bit luma), where the device h
+ import query takes the list. A 10-bit luma (`R16Unorm`) lists none and is not mutable. A view of
+ any other format has no in-place form on the import: it is `Gap::TextureView` of
+ `TextureViewKind::SurfacePixelFormat`, and the consumer answers it with a counted copy of the
+-plane (Known gaps of memory blocks). The consumer keeps and closes the handles.
++plane (Known gaps of memory blocks). The consumer keeps and closes the handles. A consumer
++whose Direct3D 12 device opens the same textures calls `Device::import_d3d11_surface_telling`
++and opens each texture where it is told of it: at another moment Windows leaves a charge of the
++open on the process's GPU memory counters for good (its doc comment has the measurement).
+ 
+ The import submits nothing and waits for nothing. Vulkan 1.4's section 12.5.2 says "When images
+ created with external memory handle types listed in the external image implied layouts table are
+diff --git a/crates/metal2vulkan-runtime/src/d3d11.rs b/crates/metal2vulkan-runtime/src/d3d11.rs
+index 3f03eb36d3d38dae9618a6fdc710c8e74fc1b836..dad3b3aa103ca977fc2bd3f128151b4d05a8832e 100644
+--- a/crates/metal2vulkan-runtime/src/d3d11.rs
++++ b/crates/metal2vulkan-runtime/src/d3d11.rs
+@@ -175,6 +175,29 @@ impl Device {
+     /// [`Limit::MemoryAllocations`]; [`Error::Vulkan`] where the handle's properties, the image,
+     /// its import or its binding fail; what the texture's index takes; [`Error::Quiesced`].
+     pub fn import_d3d11_surface(&self, planes: &[D3d11Plane<'_>]) -> Result<Surface, Error> {
++        self.import_d3d11_surface_telling(planes, &mut |_| ())
++    }
++
++    /// No Metal counterpart: [`Device::import_d3d11_surface`], which tells `imported` of each
++    /// plane, by its place in `planes`, as soon as its texture's memory is imported, before
++    /// anything else it makes.
++    ///
++    /// It is for a consumer whose Direct3D 12 device, or Direct3D 11 device over one, opens the
++    /// same textures: it opens each where it is told of it. Windows charges a process each open
++    /// of a shared texture in its "GPU Process Memory" counters, and where such a device's open
++    /// comes before the import, or some moments after it, a charge of the texture's bytes stays on
++    /// the process once every open and the texture are gone, with no memory behind it.
++    /// **Measured** (2026-12-13, Windows 11 10.0.26300, GeForce RTX 4080 SUPER and UHD Graphics
++    /// 770): the open first left three times a texture's bytes on the first GPU and once on the
++    /// second; the open 40 ms after the import, once on both; the open right behind the import,
++    /// none of them, but for one texture in 96 at most.
++    ///
++    /// Err: as [`Device::import_d3d11_surface`]; `imported` may have been told of a plane by then.
++    pub fn import_d3d11_surface_telling(
++        &self,
++        planes: &[D3d11Plane<'_>],
++        imported: &mut dyn FnMut(usize),
++    ) -> Result<Surface, Error> {
+         let core = self.core();
+         if core.closed() {
+             return Err(Error::Quiesced);
+@@ -196,9 +219,10 @@ impl Device {
+             .collect::<Result<Vec<_>, Error>>()?;
+         let unit = HeapId::unit(core);
+         // A plane's error drops the textures made before it, which frees their images.
+-        let textures = (planes.iter().zip(forms))
+-            .map(|(plane, (usage, list))| {
+-                self.d3d11_plane_texture(plane, usage, list, Arc::clone(&unit))
++        let textures = (planes.iter().zip(forms).enumerate())
++            .map(|(n, (plane, (usage, list)))| {
++                let unit = Arc::clone(&unit);
++                self.d3d11_plane_texture(plane, usage, list, unit, &mut || imported(n))
+             })
+             .collect::<Result<Vec<_>, Error>>()?;
+         Ok(Surface::imported(self.clone(), textures))
+@@ -319,7 +343,8 @@ impl Device {
+ 
+     /// One plane's texture under its descriptor, at its index: an optimal image of the plane's
+     /// `image_format` and `usage`, mutable over `list` where it is not empty, imported from the
+-    /// plane's handle and bound, in the general layout. It takes `unit`'s id in the hazard sets
++    /// plane's handle and bound, in the general layout, `imported` told once its memory is
++    /// imported. It takes `unit`'s id in the hazard sets
+     /// (the surface's). [`Device::import_d3d11_surface`] calls it with what
+     /// `d3d11_plane_form` gives; a test calls it with other values.
+     ///
+@@ -333,6 +358,7 @@ impl Device {
+         usage: vk::ImageUsageFlags,
+         list: Vec<vk::Format>,
+         unit: Arc<HeapId>,
++        imported: &mut dyn FnMut(),
+     ) -> Result<Texture, Error> {
+         let handle = ImportHandle::D3d11Texture;
+         let core = self.core();
+@@ -430,6 +456,7 @@ impl Device {
+             }
+         };
+         core.counters.surface_imported(needs.size);
++        imported();
+         // SAFETY: the memory is the image's dedicated import, of a type its requirements list.
+         if let Err(result) = unsafe { device.bind_image_memory(image, memory, 0) } {
+             destroy();
+diff --git a/crates/metal2vulkan-runtime/src/tests/d3d11.rs b/crates/metal2vulkan-runtime/src/tests/d3d11.rs
+index 972aea00cee004c0aac2721cbca7697e0de578d8..2f78841167bfe2ad89b7811c4ff84ad3a3961069 100644
+--- a/crates/metal2vulkan-runtime/src/tests/d3d11.rs
++++ b/crates/metal2vulkan-runtime/src/tests/d3d11.rs
+@@ -23,7 +23,10 @@
+ //! no export handle. Each plane's image takes the usage its texture's bind flags give and no
+ //! other: made rendered and sampled, no storage; made sampled alone, not rendered; and a texture
+ //! over a plane whose uses ask storage is `Gap::SurfaceUsage`, where the device stores its
+-//! format. Planes made with `PixelFormatView` usage, an 8-bit luma, a chroma and a 10-bit luma,
++//! format. Planes whose textures were made for unordered access too, asked `ShaderWrite`, take a
++//! kernel's write of picture 3, one thread a texel, which Direct3D 11 reads exactly, where the
++//! device imports them with storage; elsewhere their import is that gap.
++//! Planes made with `PixelFormatView` usage, an 8-bit luma, a chroma and a 10-bit luma,
+ //! list no format past their own, their texture's and that one's sRGB sibling (the 10-bit luma's
+ //! image not mutable), and a swizzled view in a third format of their class (`R8Uint`, `RG8Uint`,
+ //! `R16Uint`) is `Gap::TextureView` of `SurfacePixelFormat`.
+@@ -361,7 +364,7 @@ mod on_device {
+         }
+ 
+         /// The surface of `textures`, imported by their handles, its planes reached through their
+-        /// views alone.
++        /// views alone. The import tells of each plane once, in their order.
+         fn import(name: &str, device: &Device, textures: &[SharedTexture; 2]) -> Surface {
+             let planes: Vec<D3d11Plane<'_>> = (textures.iter().zip(&PLANES))
+                 .map(|(texture, plane)| D3d11Plane {
+@@ -377,8 +380,11 @@ mod on_device {
+                     index: None,
+                 })
+                 .collect();
+-            (device.import_d3d11_surface(&planes))
+-                .unwrap_or_else(|error| panic!("{name}: the import: {error}"))
++            let mut told = Vec::new();
++            let surface = (device.import_d3d11_surface_telling(&planes, &mut |n| told.push(n)))
++                .unwrap_or_else(|error| panic!("{name}: the import: {error}"));
++            assert_eq!(told, [0, 1], "{name}: the planes told of");
++            surface
+         }
+ 
+         /// rt writes `bytes` (packed) into both planes, its submission releasing them to
+@@ -536,6 +542,191 @@ mod on_device {
+             });
+         }
+ 
++        /// `D3D11_BIND_UNORDERED_ACCESS` (`d3d11.h`).
++        const UNORDERED_ACCESS: u32 = 0x80;
++
++        /// An owned kernel that writes [`picture`]'s bytes into a plane's texture at slot 0, a
++        /// texel's first byte as red and its second as green, each over 255: buffer 0 holds
++        /// `uint4 {the texel's bytes, the plane's base, the picture's mask, 0}`.
++        const PLANE_WRITE: &str = r#"; Owned synthetic kernel.
++source_filename = "plane_write.metal"
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64_v28-apple-macosx26.0.0"
++
++define void @plane_write(ptr addrspace(1) %t, ptr addrspace(2) noundef "air-buffer-no-alias" %p, <2 x i32> noundef %g) {
++entry:
++  %k = load <4 x i32>, ptr addrspace(2) %p, align 16
++  %bytes = extractelement <4 x i32> %k, i64 0
++  %base = extractelement <4 x i32> %k, i64 1
++  %mask = extractelement <4 x i32> %k, i64 2
++  %x = extractelement <2 x i32> %g, i64 0
++  %y = extractelement <2 x i32> %g, i64 1
++  %b = mul i32 %x, %bytes
++  %bx = mul i32 %b, 7
++  %by = mul i32 %y, 13
++  %bxy = add i32 %bx, %by
++  %first = add i32 %bxy, %base
++  %second = add i32 %first, 7
++  %low.first = and i32 %first, 255
++  %low.second = and i32 %second, 255
++  %red = xor i32 %low.first, %mask
++  %green = xor i32 %low.second, %mask
++  %red.f = uitofp i32 %red to float
++  %green.f = uitofp i32 %green to float
++  %red.n = fdiv float %red.f, 2.550000e+02
++  %green.n = fdiv float %green.f, 2.550000e+02
++  %one = insertelement <4 x float> <float 0.000000e+00, float 0.000000e+00, float 0.000000e+00, float 1.000000e+00>, float %red.n, i64 0
++  %both = insertelement <4 x float> %one, float %green.n, i64 1
++  tail call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> %g, <4 x float> %both, i32 0, i32 2)
++  ret void
++}
++
++declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
++
++!air.kernel = !{!0}
++!air.version = !{!6}
++!air.language_version = !{!7}
++!0 = !{ptr @plane_write, !1, !2}
++!1 = !{}
++!2 = !{!3, !4, !5}
++!3 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"t"}
++!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"p"}
++!5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"g"}
++!6 = !{i32 2, i32 8, i32 0}
++!7 = !{!"Metal", i32 4, i32 0, i32 0}
++"#;
++
++        /// The planes of a picture whose textures Direct3D 11 made for unordered access too, as a
++        /// consumer whose guest's textures write them asks (`ShaderRead | ShaderWrite |
++        /// RenderTarget | PixelFormatView`): where the device imports them with storage, a kernel's
++        /// write of picture 3 over each plane, drawn as picture 1 before it, is read by Direct3D
++        /// 11 exactly, and picture 2, drawn after it, by rt; where it does not, the import is
++        /// `Gap::SurfaceUsage` of storage, for the consumer to ask its planes without the write.
++        #[test]
++        fn every_device_writes_direct3d_11_planes_made_for_unordered_access_by_a_kernel() {
++            use crate::tests::real_size::on_device::kernel;
++            use crate::{DispatchType, Library};
++            use metal2vulkan_devtools::{llvm_assemble_text, AssembleError};
++            let library = match llvm_assemble_text(PLANE_WRITE) {
++                Ok(bitcode) => Library::from_air(&bitcode).expect("the library"),
++                Err(AssembleError::Missing(why)) => {
++                    eprintln!("SKIPPED: {why}");
++                    return;
++                }
++                Err(error) => panic!("plane_write: {error:?}"),
++            };
++            each_device("import_d3d11_surface_written", |name, _, device| {
++                let luid = luid(&device).unwrap_or_else(|| panic!("{name}: no valid LUID"));
++                let d3d = D3d::on_luid(luid)
++                    .unwrap_or_else(|| panic!("{name}: no DXGI adapter of LUID {luid:02x?}"));
++                let bind = BOUND | UNORDERED_ACCESS;
++                let textures = PLANES
++                    .each_ref()
++                    .map(|p| d3d.shared_texture(p.width, p.height, p.dxgi, bind));
++                let first = IndexClass::Texture.range().start;
++                (device.grant_indices(IndexClass::Texture, first, 2))
++                    .unwrap_or_else(|error| panic!("{name}: a texture grant: {error}"));
++                let planes: Vec<D3d11Plane<'_>> = (textures.iter().zip(&PLANES).zip(first..))
++                    .map(|((texture, plane), index)| {
++                        let mut descriptor = TextureDescriptor::new(
++                            TextureType::Type2D,
++                            plane.view,
++                            plane.width,
++                            plane.height,
++                        );
++                        descriptor.usage = TextureUsage::SHADER_READ
++                            | TextureUsage::SHADER_WRITE
++                            | TextureUsage::RENDER_TARGET
++                            | TextureUsage::PIXEL_FORMAT_VIEW;
++                        D3d11Plane {
++                            handle: texture.handle.as_handle(),
++                            image_format: plane.image,
++                            bind_flags: bind,
++                            descriptor,
++                            index: Some(index),
++                        }
++                    })
++                    .collect();
++                let surface = match device.import_d3d11_surface(&planes) {
++                    Ok(surface) => surface,
++                    Err(error) => {
++                        println!("d3d11-written: {name}: not imported with storage: {error}");
++                        assert!(
++                            matches!(
++                                error,
++                                Error::Unsupported(Gap::SurfaceUsage { missing, .. })
++                                    if missing & vk::ImageUsageFlags::STORAGE.as_raw() != 0
++                            ),
++                            "{name}: {error:?}"
++                        );
++                        return;
++                    }
++                };
++                for texture in surface.planes() {
++                    let usage = texture.object().image_usage();
++                    assert!(
++                        usage.contains(vk::ImageUsageFlags::STORAGE),
++                        "{name}: the image's usage {:#x}",
++                        usage.as_raw()
++                    );
++                }
++                d3d_draw(&d3d, &textures, 1);
++                let state = kernel(name, &device, &library, "plane_write");
++                let queue = device.new_command_queue(1).expect("a queue");
++                let command_buffer = queue.command_buffer().expect("a command buffer");
++                let mut encoder = (command_buffer.compute_command_encoder(DispatchType::Serial))
++                    .expect("an encoder");
++                (encoder.set_compute_pipeline_state(&state)).expect("the state");
++                for (i, (texture, plane)) in surface.planes().iter().zip(&PLANES).enumerate() {
++                    let words = [plane.texel, i as u32 * 101 + 1, u32::from(mask(3)), 0];
++                    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
++                    let block = (device.take_block(MemoryClass::Shared, 16)).expect("a block");
++                    let buffer = (device.new_buffer(block.id, 0, 16, None)).expect("a buffer");
++                    let contents = buffer.contents().expect("Shared");
++                    // SAFETY: the buffer's bytes, which no command reaches yet and nothing else
++                    // borrows.
++                    unsafe { std::slice::from_raw_parts_mut(contents.as_ptr(), 16) }
++                        .copy_from_slice(&bytes);
++                    encoder.set_texture(Some(texture), 0).expect("a texture");
++                    encoder
++                        .set_buffer(Some(&buffer), 0, 0)
++                        .expect("a buffer");
++                    (encoder.dispatch_threadgroups(
++                        [plane.width / 16, plane.height / 16, 1],
++                        [16, 16, 1],
++                    ))
++                    .unwrap_or_else(|error| panic!("{name}: the dispatch: {error}"));
++                }
++                encoder.end_encoding();
++                command_buffer.commit().expect("a commit");
++                finished(name, &command_buffer);
++                assert_eq!(command_buffer.error(), None, "{name}");
++                let read = d3d_read(&d3d, &textures);
++                assert_eq!(
++                    compare(&picture(3), &read).0,
++                    None,
++                    "{name}: the kernel's picture 3 read by D3D11"
++                );
++                assert_eq!(
++                    compare(&picture(1), &read),
++                    (Some(0), 0),
++                    "{name}: D3D11's read against picture 1, drawn before"
++                );
++                d3d_draw(&d3d, &textures, 2);
++                surface.external_writes_done().expect("the acquire");
++                let read = rt_read(name, &device, &surface);
++                assert_eq!(
++                    compare(&picture(2), &read).0,
++                    None,
++                    "{name}: picture 2, drawn after the kernel's write, read by rt"
++                );
++                println!(
++                    "d3d11-written: {name}: a kernel's write of both planes, made for unordered \
++                     access, read exact by D3D11, and D3D11's draw after it exact by rt"
++                );
++            });
++        }
++
+         /// Two reads of the planes Direct3D 11 drew, each a command buffer of a queue of its own,
+         /// so each goes in a submission of its own, the second committed before the first is
+         /// waited for: both read picture 1 exactly, and the two submissions count two in
+@@ -1633,7 +1824,13 @@ mod on_device {
+                                 raw(new_list),
+                             );
+                             let unit = HeapId::unit(device.core());
+-                            let made = device.d3d11_plane_texture(ours, usage, list.clone(), unit);
++                            let made = device.d3d11_plane_texture(
++                                ours,
++                                usage,
++                                list.clone(),
++                                unit,
++                                &mut || (),
++                            );
+                             let line = match made {
+                                 Err(error) => format!("not made: {error} ({error:?})"),
+                                 Ok(texture) => {
+diff --git a/docs/REFUSALS.md b/docs/REFUSALS.md
+index 5a6b8dcc834a9296443914548c4c5e7e5b9c57ba..a815c555dc5fc56c7556d6ab245c62a1316dc816 100644
+--- a/docs/REFUSALS.md
++++ b/docs/REFUSALS.md
+@@ -239,7 +239,7 @@ Columns:
+ | `ZeroRangePastBlock` | A zero fill whose range leaves its block (`Device::zero_block_range`), as a buffer placed there would | every device (a public call's own check of its arguments) | `ours`: the fill stands for the zeroed contents of a buffer placed in the range, and Metal answers nil for a buffer placed past the end of its heap | 1: `crates/metal2vulkan-runtime/src/buffer.rs (zero_block_range)` | `-` |
+ | `ZeroRangeShared` | A zero fill of a Shared block (`Device::zero_block_range`) | every device (a public call's own check of its arguments) | `ours`: the host maps a Shared block, and its bytes are zeroed through the mapping, as a zeroed Shared buffer's are; the fill is for the memory the host does not map | 1: `crates/metal2vulkan-runtime/src/buffer.rs (zero_block_range)` | `-` |
+ | `NotExported` | A call about another API's access of a block that is not exported | every device (a public call's own check of its arguments) | `ours`: only an exported block's memory is another API's to write or read | 2: `crates/metal2vulkan-runtime/src/export.rs (external_writes_done)`, `crates/metal2vulkan-runtime/src/export.rs (wait_until_ready)` | `-` |
+-| `SurfacePlanes` | A surface (`Device::new_exported_surface`) of no plane or of more than four, or whose pitch or start multiple is 0, or whose multiples and texels... | every device (a public call's own check of its arguments) | `ours`: a DRM format has at most four memory planes, and a layout needs a nonzero multiple | 3: `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface)`, `crates/metal2vulkan-runtime/src/surface.rs (new_exported_surface, 2 sites)` | `-` |
++| `SurfacePlanes` | A surface (`Device::new_exported_surface`) of no plane or of more than four, or whose pitch or start multiple is 0, or whose multiples and texels... | every device (a public call's own check of its arguments) | `ours`: a DRM format has at most four memory planes, and a layout needs a nonzero multiple | 3: `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface_telling)`, `crates/metal2vulkan-runtime/src/surface.rs (new_exported_surface, 2 sites)` | `-` |
+ | `ModifiedRange` | A changed range that leaves its buffer (`Buffer::did_modify_range`) | every device (a public call's own check of its arguments) | `ours`: the copy of such a range would write past the buffer's device copy | 1: `crates/metal2vulkan-runtime/src/buffer.rs (did_modify_range)` | `-` |
+ | `Committed` | A call on a command buffer already committed | every device (a public call's own check of its arguments) | `metal-documented`: Metal's validation asserts "commit an already committed command buffer", "Completed handler provided after commit call" and "Scheduled handler provided after commit call" | 1: `crates/metal2vulkan-runtime/src/command.rs (open)` | `-` |
+ | `InScheduledHandler` | A call a scheduled handler may not make (`CommandBuffer::add_scheduled_handler`) | every device (a public call's own check of its arguments) | `ours`: the consumer's scheduled handlers run on the submit thread, and the one consumer's make none of these calls; a guest's scheduled handler runs in the guest | 1: `crates/metal2vulkan-runtime/src/command.rs (not_in_scheduled_handler)` | `-` |
+@@ -547,7 +547,7 @@ Each refusal's sites, with the function that builds it.
+ - `rt:Refusal::ZeroRangePastBlock`: `crates/metal2vulkan-runtime/src/buffer.rs (zero_block_range)`
+ - `rt:Refusal::ZeroRangeShared`: `crates/metal2vulkan-runtime/src/buffer.rs (zero_block_range)`
+ - `rt:Refusal::NotExported`: `crates/metal2vulkan-runtime/src/export.rs (external_writes_done)`; `crates/metal2vulkan-runtime/src/export.rs (wait_until_ready)`
+-- `rt:Refusal::SurfacePlanes`: `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface)`; `crates/metal2vulkan-runtime/src/surface.rs (new_exported_surface, 2 sites)`
++- `rt:Refusal::SurfacePlanes`: `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface_telling)`; `crates/metal2vulkan-runtime/src/surface.rs (new_exported_surface, 2 sites)`
+ - `rt:Refusal::ModifiedRange`: `crates/metal2vulkan-runtime/src/buffer.rs (did_modify_range)`
+ - `rt:Refusal::Committed`: `crates/metal2vulkan-runtime/src/command.rs (open)`
+ - `rt:Refusal::InScheduledHandler`: `crates/metal2vulkan-runtime/src/command.rs (not_in_scheduled_handler)`
+@@ -644,7 +644,7 @@ Each refusal's sites, with the function that builds it.
+ - `rt:Limit::MemoryAllocations`: `crates/metal2vulkan-runtime/src/memory.rs (allocate)`
+ - `rt:Limit::AllocationNotMapped`: `crates/metal2vulkan-runtime/src/memory.rs (own)`
+ - `rt:Limit::AllocationAddress`: `crates/metal2vulkan-runtime/src/memory.rs (make_allocation)`
+-- `rt:Limit::NoImport`: `crates/metal2vulkan-runtime/src/d3d11.rs (d3d11_plane_form, 2 sites)`; `crates/metal2vulkan-runtime/src/d3d11.rs (d3d11_plane_texture)`; `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface)`; `crates/metal2vulkan-runtime/src/import.rs (import_dma_buf)`; `crates/metal2vulkan-runtime/src/import.rs (import_dma_bufs)`; `crates/metal2vulkan-runtime/src/import.rs (import_host_memory)`; `crates/metal2vulkan-runtime/src/import.rs (surface_import)`
++- `rt:Limit::NoImport`: `crates/metal2vulkan-runtime/src/d3d11.rs (d3d11_plane_form, 2 sites)`; `crates/metal2vulkan-runtime/src/d3d11.rs (d3d11_plane_texture)`; `crates/metal2vulkan-runtime/src/d3d11.rs (import_d3d11_surface_telling)`; `crates/metal2vulkan-runtime/src/import.rs (import_dma_buf)`; `crates/metal2vulkan-runtime/src/import.rs (import_dma_bufs)`; `crates/metal2vulkan-runtime/src/import.rs (import_host_memory)`; `crates/metal2vulkan-runtime/src/import.rs (surface_import)`
+ - `rt:Limit::ImportType`: `crates/metal2vulkan-runtime/src/d3d11.rs (d3d11_plane_texture)`; `crates/metal2vulkan-runtime/src/import.rs (dma_buf_type)`; `crates/metal2vulkan-runtime/src/import.rs (import_host_memory)`
+ - `rt:Limit::ImportCoherence`: `crates/metal2vulkan-runtime/src/import.rs (dma_buf_type)`
+ - `rt:Limit::ImportAlignment`: `crates/metal2vulkan-runtime/src/import.rs (check_len)`; `crates/metal2vulkan-runtime/src/import.rs (check_size)`; `crates/metal2vulkan-runtime/src/import.rs (import_dma_bufs)`; `crates/metal2vulkan-runtime/src/import.rs (import_host_memory)`

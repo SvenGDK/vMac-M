@@ -289,12 +289,19 @@ namespace VMacM
             {
                 case AgentMessage.Hello:
                     bool first = Hello == null;
+                    // Another process than before: the agent repeats its hello where it has something new to say in it, too.
+                    bool anew = !first && json.Long("pid") != Hello.Long("pid");
                     Hello = json;
                     SendConfig();
                     if (first)
                     {
                         Log.Info($"{Vm.Name}: agent {json.Str("version")} of {json.Str("user")}");
                         AgentConnected?.Invoke(this);
+                    }
+                    else if (anew)
+                    {
+                        // The agent started anew: who told it anything tells it again.
+                        Message?.Invoke(this, type, json, data);
                     }
                     return;
                 case AgentMessage.Pong:

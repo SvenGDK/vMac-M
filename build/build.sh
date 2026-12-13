@@ -31,10 +31,12 @@ get() {
   git -C "$folder" config core.autocrlf false
   git -C "$folder" cat-file -e "$3^{commit}" 2>/dev/null || git -C "$folder" fetch -q --depth 1 "$2" "$3"
   git -C "$folder" reset -q --hard "$3"
-  git -C "$folder" apply --index "${patches[@]}"
+  git -C "$folder" apply --index --whitespace=nowarn "${patches[@]}"
   echo "$state" >"$folder/.git/vmac-m"
 }
 get reims https://github.com/steelbrain/reims-vgpu fdc1ecbbb56d438fa5326d4371f287feddca6b04
+# Reims' Cargo.toml takes the translator of Metal's shaders, and the runtime that draws with them, from the folder beside it.
+get metal2vulkan https://github.com/steelbrain/metal2vulkan 14c37cc76d97467b4ab896cd367cb4c080f404f8
 get qemu https://github.com/steelbrain/qemu-reims-vgpu 445170b5c6f8a75815e6b42a18b4ec5657a71fb2
 get ambrosia https://github.com/steelbrain/ambrosia 1b924d95f077b6e84f300f40fe1dbd1788772f69
 
