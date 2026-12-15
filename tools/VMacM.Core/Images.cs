@@ -237,7 +237,7 @@ namespace VMacM
         // ------------------------------------------------------------ shared bases
 
         /// <summary>Whether an image is one of the shared bases in data\bases.</summary>
-        static bool IsBase(string image) =>
+        internal static bool IsBase(string image) =>
             string.Equals(Path.GetDirectoryName(Path.GetFullPath(image)), Path.GetFullPath(Paths.Bases), StringComparison.OrdinalIgnoreCase);
 
         /// <summary>The qcow2 disks in a VM's or template's folder, and the disks its snapshots keep.</summary>
@@ -344,6 +344,8 @@ namespace VMacM
                             Log.Info($"deleted {f}, which no VM uses any longer");
                         }
                     }
+                    // What jobs kept of translated code beside a shared disk goes with the disk.
+                    freed += Vm.DeleteSharedCode(true);
                     return freed;
                 });
             }

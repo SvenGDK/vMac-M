@@ -34,7 +34,7 @@ namespace VMacM
             {
                 string name = Path.GetFileName(f);
                 if (skip.Contains(name) || name.EndsWith(".sock", StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || Vm.IsCodeFile(name) ||
                     string.Equals(Path.GetFullPath(Paths.Short(f)), Path.GetFullPath(vm.DiskFile), StringComparison.OrdinalIgnoreCase))
                     continue;
                 yield return name;

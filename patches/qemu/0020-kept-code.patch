@@ -1,0 +1,2645 @@
+Translated code is kept from one run of a VM to the next.
+
+QEMU translates a block of the guest's code before it runs it for the first time, and again when
+the guest reads the same code into another page of its memory or starts anew. A start of macOS
+translates 8 million blocks in 40 seconds of processor time.
+
+Code that is right at any place. A block held addresses of QEMU, which another start of QEMU has
+elsewhere: of the functions it calls, of its own TB, of the place a memory access returns to, of
+a system register's description.
+
+- A block calls a function through a table in the vCPU's state, where each function has a slot:
+  the helpers in the order of their names, behind the backend's own. A call is 6 bytes long
+  where it was 13.
+- A block leaves through two entries of the vCPU's state, and tells its TB and the places it
+  returns to relative to the instruction.
+- A number of the guest's is loaded as a number. The shorter form relative to the instruction is
+  gone: at another place it gave another number.
+- A system register is named by its place in a list of the CPU's registers in the order of their
+  keys, which each vCPU has.
+- A function that is in no list of helpers, as a plugin's, is called by its address as before. A
+  block with such a call is not kept.
+
+A block of 306 bytes on average has 292 with this.
+
+The file (accel/tcg/tb-archive.c). QEMU writes each block it translates into a file: the guest's
+code, the state the block is for, where in its page it begins, the code made of it and the data
+that leads from that code back to the guest's instructions, under a checksum. Before it
+translates a block it looks for one of the same guest code there, compares the code byte for
+byte, and copies the block.
+
+- The file is named by the properties tb-cache, tb-cache-size (MiB, 4096 by default) and
+  tb-cache-mode (rw, ro, check) of -accel tcg, or by QEMU_TB_CACHE, QEMU_TB_CACHE_SIZE and
+  QEMU_TB_CACHE_MODE in the environment, for a program that starts QEMU through another.
+- A file is for one build of QEMU, one host processor as the code generator uses it, and one
+  guest processor as the translator reads it (TCGCPUOps.translation_identity, which Arm has).
+  A file of another is begun anew.
+- A thread of its own reads the file through as QEMU starts, checks every record's checksum and
+  makes the index: 3.1 GiB in 1.4 seconds. Behind a damaged record it finds the next one, so
+  that a page that never reached the disk costs the records in it and no other. A record is
+  checked again as it is taken.
+- One block in 2048 is translated though the file has it, and compared with the file's. A
+  difference ends the use of the file: every block of the run is translated anew, and the next
+  start begins a new file. The mode "check" translates and compares every block.
+- The file takes no more once it reached its size, and grows only while its drive keeps 8 GiB
+  free. A full file of which a run used three quarters at most, and which had no room for a
+  quarter's worth of that run's new blocks, is set aside at the next start: what that start
+  uses of it moves to a new file, and the old one is deleted a start later.
+- One QEMU writes a file, and others read it meanwhile: the VMs of jobs share one.
+- Not kept: blocks in two pages, blocks made for one time (a single step, an instruction that
+  accesses a device), blocks with a plugin's calls, AArch32 code, and all blocks while a log of
+  the translator is on.
+
+Measured in vMac-M's test VM (12 processors): the second start of macOS takes 99 % of its blocks
+from the file and spends 11 seconds of processor time on them, not 40. The start itself takes as
+long as before, 36 seconds until the Dock runs, give or take 3: the processors have other work
+in that time. After a start, the first run of a JavaScript program takes 0.55 s, not 0.68 s. In
+the mode "check", a start of macOS compared 8.2 million blocks with a file that another run of
+QEMU had written, and none differed.
+
+Code that a program makes while it runs is other code each time, and goes into the file as any
+other: loading five websites a second time added 126,000 blocks (50 MiB). A page's permissions
+do not tell such code apart, as its pages are not writable while it runs.
+
+"info jit" tells what the translator did (blocks, guest instructions, host bytes, time) and
+what the file gave.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 90a500e..9224490 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1175,6 +1175,11 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+     /* Pick up one-insn-per-tb and -d nochain from the command line. */
+     tcg_update_cflags(cpu);
+ 
++    /* What generated code calls, and where it leaves. */
++    tcg_helper_slots_fill(cpu->neg.helpers);
++    cpu->neg.tb_leave[0] = tcg_code_gen_tb_ret;
++    cpu->neg.tb_leave[1] = tcg_code_gen_epilogue;
++
+     cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
+     cpu->neg.jmp_cache = cpu->tb_jmp_cache->array;
+     cpu->neg.jmp_gen[0] = tb_jmp_cache_new_gen(cpu->tb_jmp_cache);
+diff --git a/accel/tcg/meson.build b/accel/tcg/meson.build
+index 002aa8f..b45bbb9 100644
+--- a/accel/tcg/meson.build
++++ b/accel/tcg/meson.build
+@@ -29,6 +29,7 @@ user_ss.add(files(
+ 
+ system_ss.add(files(
+   'cputlb.c',
++  'tb-archive.c',
+   'icount-common.c',
+   'monitor.c',
+   'tcg-accel-ops.c',
+diff --git a/accel/tcg/tb-archive.c b/accel/tcg/tb-archive.c
+new file mode 100644
+index 0000000..45f05a0
+--- /dev/null
++++ b/accel/tcg/tb-archive.c
+@@ -0,0 +1,1331 @@
++/*
++ * Translated code that outlives its TB: an archive of TBs by the content of
++ * their guest code.
++ *
++ * A TB belongs to a page of the guest's RAM, and is gone as that page gets
++ * other content.  A guest keeps its programs' code in a cache of file pages:
++ * what it drops from there and reads again later is the same code in another
++ * page, and a restarted guest runs the code of the run before.  Translating
++ * it again takes ten times as long as copying the result.
++ *
++ * So the code of each TB is kept in a file, with the guest code it was made
++ * of, the TB's state (flags, cs_base, cflags), and where in its page it
++ * starts: all that the translator reads besides the CPU's configuration, which
++ * the file is for as a whole (its identity).  Before a TB is translated, the
++ * archive is asked for one of the same guest code, compared byte for byte.
++ *
++ * This takes host code that is right at any address and in any process.  The
++ * x86-64 backend sees to that: calls go through the vCPU's table of helpers, a
++ * TB leaves through the vCPU's state, and what it knows of its own place it
++ * knows relative to the instruction.
++ *
++ * The file is a header and a row of records, each with a checksum; it is read
++ * through once as it is opened, by a thread of its own, which builds the index
++ * (a hash table of the records' places).  Records are only ever added, and a
++ * file that reached its size takes no more.  Where a run could not add a
++ * quarter of the file's size, and used a quarter of it less than all, the next
++ * run begins a new file: it sets the full one aside, takes what it uses of it
++ * over to the new one, and the rest goes with the old file a run later.  The
++ * files grow only while their drive has room to spare (TBA_DISK_RESERVE).
++ *
++ * Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/units.h"
++#include "qemu/thread.h"
++#include "qemu/atomic.h"
++#include "qemu/rcu.h"
++#include "qemu/error-report.h"
++#include "qemu/log.h"
++#include "qemu/host-utils.h"
++#include "qemu/timer.h"
++#include "qemu/plugin.h"
++#include "exec/translation-block.h"
++#include "exec/target_page.h"
++#include "exec/tb-flush.h"
++#include "accel/tcg/cpu-ops.h"
++#include "hw/core/cpu.h"
++#include "tcg/tcg.h"
++#include "host/cpuinfo.h"
++#include "internal-common.h"
++#include "tb-internal.h"
++#include "tb-archive.h"
++
++static char *tba_path;
++static uint64_t tba_max = 4 * GiB;
++static enum { TBA_RW, TBA_RO, TBA_CHECK } tba_mode;
++
++void tb_archive_configure(const char *path, uint32_t max_mib, const char *mode)
++{
++    g_free(tba_path);
++    tba_path = path && *path ? g_strdup(path) : NULL;
++    if (max_mib) {
++        tba_max = (uint64_t)max_mib * MiB;
++    }
++    if (mode) {
++        tba_mode = !strcmp(mode, "ro") ? TBA_RO :
++                   !strcmp(mode, "check") ? TBA_CHECK : TBA_RW;
++    }
++}
++
++#ifdef TB_ARCHIVE
++
++#include <windows.h>
++#include <nmmintrin.h>
++#include <cpuid.h>
++#include "tb-jmp-cache.h"
++
++#define TBA_MAGIC       "vMac-M TBs\r\n\x1a\n\0"
++#define TBA_VERSION     1
++#define TBA_HEADER_SIZE (64 * KiB)
++#define TBA_CHUNK       (64 * MiB)
++/* 16 GiB, which is what a slot of the index has a place in. */
++#define TBA_CHUNKS      256
++#define TBA_ALIGN       16
++#define TBA_KEY_BYTES   16
++#define TBA_FILES       2           /* the one in use, and the one before it */
++/* One TB of each this many is translated all the same, and compared. */
++#define TBA_SAMPLE      2048
++/* TBs made while the file is still read through wait in memory, up to this. */
++#define TBA_PENDING_MAX (256 * MiB)
++/* What the file leaves free of its drive, which the guest's disk is on too. */
++#define TBA_DISK_RESERVE (8 * GiB)
++
++QEMU_BUILD_BUG_ON(TB_ARCHIVE_CONTEXTS != (1 << (TB_JMP_GEN_SHIFT - 1)));
++
++typedef struct TBAHeader {
++    char magic[16];
++    uint32_t version;
++    uint32_t header_size;
++    /* What the code is right for: tba_identity(). */
++    uint64_t identity[2];
++    /* The states that have numbers, of which the first is none. */
++    uint32_t n_contexts;
++    /* A record was found to be wrong: nothing of the file is used again. */
++    uint32_t bad;
++    /*
++     * Of the run that wrote the file last: the bytes of the records it took
++     * or added, each once, and of those it had no room for.
++     */
++    uint64_t run_used;
++    uint64_t run_dropped;
++    struct {
++        uint64_t cs_base;
++        uint32_t flags;
++        uint32_t cflags;
++    } contexts[TB_ARCHIVE_CONTEXTS];
++} TBAHeader;
++
++QEMU_BUILD_BUG_ON(sizeof(TBAHeader) > TBA_HEADER_SIZE);
++
++typedef struct TBARecord {
++    /* The checksum of all that follows, to the record's end. */
++    uint32_t sum;
++    /* The record's length, a multiple of TBA_ALIGN; 0 where a chunk ends. */
++    uint32_t len;
++    uint64_t key;
++    uint64_t cs_base;
++    uint32_t flags;
++    uint32_t cflags;
++    uint32_t code_size;
++    uint16_t page_off;
++    uint16_t size;
++    uint16_t icount;
++    uint16_t context;
++    uint16_t search_size;
++    uint16_t jmp_reset_offset[2];
++    uint16_t jmp_insn_offset[2];
++    uint16_t unused;
++    /*
++     * What the translator looked at of the guest code around the TB's, which
++     * decides nothing but how fast its code is: two TBs of the same code and
++     * the same look are the same byte for byte.
++     */
++    uint64_t looked;
++    /* The guest's code, the host's, and the search data. */
++    uint8_t data[];
++} TBARecord;
++
++QEMU_BUILD_BUG_ON(sizeof(TBARecord) != 64);
++
++typedef struct TBAFile {
++    HANDLE file;
++    bool writable;
++    /* Views of the file, TBA_CHUNK each; set once, and never taken away. */
++    uint8_t *chunk[TBA_CHUNKS];
++    /* How much of the file is mapped (read only), or may be (written). */
++    uint64_t size;
++    /* Where the next record goes: with tba.lock. */
++    uint64_t end;
++    /* A record had no room: the file takes no more. */
++    bool full;
++    TBAHeader *header;
++} TBAFile;
++
++/*
++ * The index: an open-addressed table of the records' places.  A slot has the
++ * upper half of the record's key, never 0, above the file's number and the
++ * place in units of TBA_ALIGN.  Slots are filled with tba.lock and read
++ * without; the table is replaced by a larger one as it fills.
++ */
++typedef struct TBAIndex {
++    struct rcu_head rcu;
++    uint64_t mask;
++    uint64_t slot[];
++} TBAIndex;
++
++#define TBA_SLOT_FILE   ((uint64_t)1 << 31)
++/* The record was taken or added in this run. */
++#define TBA_SLOT_USED   ((uint64_t)1 << 30)
++#define TBA_SLOT_PLACE  (TBA_SLOT_USED - 1)
++
++QEMU_BUILD_BUG_ON((uint64_t)TBA_CHUNKS * TBA_CHUNK / TBA_ALIGN >
++                  TBA_SLOT_PLACE + 1);
++
++typedef struct TBAPending {
++    struct TBAPending *next;
++    /* Of the file before, and not of a TB that was made. */
++    bool moved;
++    TBARecord rec;
++} TBAPending;
++
++static struct {
++    /* 0 not tried, 1 in use, -1 not available */
++    int state;
++    QemuMutex lock;
++    TBAFile file[TBA_FILES];
++    TBAIndex *index;
++    uint64_t count;
++    /* The file is read through: records can be added to it. */
++    bool scanned;
++    /* Loading was given up: a check failed. */
++    bool distrusted;
++    TBAPending *pending, **pending_tail;
++    uint64_t pending_bytes;
++    QemuThread scan_thread;
++    bool has_crc32;
++
++    /* Statistics, read and written atomically. */
++    uint64_t n_asked, n_loaded, n_stored, n_known, n_moved, n_checked;
++    uint64_t n_differ, n_bad_sum, n_full, n_no_room, n_dropped, n_other;
++    uint64_t bytes_loaded, bytes_stored, scan_ms, scan_records;
++    uint64_t bytes_used, bytes_full;
++} tba = {
++    .pending_tail = &tba.pending,
++};
++
++/* The translator's reads of the TB a thread is making. */
++static __thread struct {
++    uint8_t code[TB_ARCHIVE_LOG_SIZE];
++    int len;
++    uint64_t looked;
++    /* The record that the TB is to be compared with: check mode, samples. */
++    const TBARecord *check;
++} tba_thread;
++
++static void tba_stat(uint64_t *n, uint64_t by)
++{
++    qatomic_set(n, qatomic_read(n) + by);
++}
++
++/*
++ * Checksum and hash.
++ */
++
++static uint32_t tba_crc_table[256];
++
++static void tba_crc_init(void)
++{
++    for (uint32_t i = 0; i < 256; i++) {
++        uint32_t c = i;
++
++        for (int k = 0; k < 8; k++) {
++            c = c & 1 ? (c >> 1) ^ 0x82f63b78u : c >> 1;
++        }
++        tba_crc_table[i] = c;
++    }
++    {
++        unsigned a, b, c = 0, d;
++
++        tba.has_crc32 = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSE4_2);
++    }
++}
++
++__attribute__((target("sse4.2")))
++static uint32_t tba_crc_hw(const uint8_t *p, size_t n)
++{
++    uint64_t c = ~0u;
++
++    for (; n >= 8; p += 8, n -= 8) {
++        c = _mm_crc32_u64(c, ldq_le_p(p));
++    }
++    for (; n; p++, n--) {
++        c = _mm_crc32_u8(c, *p);
++    }
++    return ~(uint32_t)c;
++}
++
++/* CRC-32C, which finds every error of a few bits in records of this size. */
++static uint32_t tba_crc(const uint8_t *p, size_t n)
++{
++    uint32_t c = ~0u;
++
++    if (likely(tba.has_crc32)) {
++        return tba_crc_hw(p, n);
++    }
++    for (; n; p++, n--) {
++        c = tba_crc_table[(c ^ *p) & 0xff] ^ (c >> 8);
++    }
++    return ~c;
++}
++
++static uint32_t tba_record_sum(const TBARecord *r)
++{
++    return tba_crc((const uint8_t *)&r->len, r->len - sizeof(r->sum));
++}
++
++static inline uint64_t tba_mix(uint64_t h, uint64_t v)
++{
++    h = (h ^ v) * 0x9e3779b97f4a7c15ull;
++    return h ^ (h >> 32);
++}
++
++/*
++ * Where a TB's record is looked for: its state, its place in the page, and
++ * the first guest code from there, which may be more than the TB's own.
++ */
++static uint64_t tba_key(uint32_t flags, uint64_t cs_base, uint32_t cflags,
++                        uint32_t context, unsigned page_off,
++                        const uint8_t *code, size_t n)
++{
++    uint64_t h = tba_mix(0x243f6a8885a308d3ull, flags | (uint64_t)cflags << 32);
++    uint64_t w[TBA_KEY_BYTES / 8] = { };
++
++    memcpy(w, code, n);
++    h = tba_mix(h, cs_base);
++    h = tba_mix(h, page_off | (uint64_t)context << 16 | (uint64_t)n << 32);
++    for (int i = 0; i < ARRAY_SIZE(w); i++) {
++        h = tba_mix(h, w[i]);
++    }
++    h = tba_mix(h, h >> 29);
++    /* The upper half is a slot's mark, and is never 0. */
++    return h | 1ull << 32;
++}
++
++static size_t tba_key_len(unsigned page_off)
++{
++    return MIN(TBA_KEY_BYTES, TARGET_PAGE_SIZE - page_off);
++}
++
++/*
++ * Files.
++ */
++
++/* Whether the files' drive has @bytes for them, and its reserve beyond. */
++static bool tba_disk_has(uint64_t bytes)
++{
++    g_autofree char *dir = g_path_get_dirname(tba_path);
++    g_autofree wchar_t *wide = g_utf8_to_utf16(dir, -1, NULL, NULL, NULL);
++    ULARGE_INTEGER avail;
++
++    return wide && GetDiskFreeSpaceExW(wide, &avail, NULL, NULL) &&
++           avail.QuadPart >= bytes + TBA_DISK_RESERVE;
++}
++
++static uint8_t *tba_chunk(TBAFile *f, unsigned i)
++{
++    uint64_t start = (uint64_t)i * TBA_CHUNK, len = TBA_CHUNK;
++    uint8_t *p;
++    HANDLE map;
++
++    if (i >= TBA_CHUNKS) {
++        return NULL;
++    }
++    p = qatomic_read(&f->chunk[i]);
++    if (p) {
++        return p;
++    }
++    if (f->writable) {
++        LARGE_INTEGER size;
++
++        if (start + len > f->size || !GetFileSizeEx(f->file, &size) ||
++            (size.QuadPart < start + len &&
++             !tba_disk_has(start + len - size.QuadPart))) {
++            return NULL;
++        }
++        /* This makes the file as long as the chunk's end, where it is not. */
++        map = CreateFileMappingW(f->file, NULL, PAGE_READWRITE,
++                                 (start + len) >> 32, (uint32_t)(start + len),
++                                 NULL);
++    } else {
++        if (start >= f->size) {
++            return NULL;
++        }
++        len = MIN(len, f->size - start);
++        map = CreateFileMappingW(f->file, NULL, PAGE_READONLY,
++                                 (start + len) >> 32, (uint32_t)(start + len),
++                                 NULL);
++    }
++    if (!map) {
++        return NULL;
++    }
++    p = MapViewOfFile(map, f->writable ? FILE_MAP_WRITE : FILE_MAP_READ,
++                      start >> 32, (uint32_t)start, len);
++    CloseHandle(map);
++    qatomic_set(&f->chunk[i], p);
++    return p;
++}
++
++static inline TBARecord *tba_record(TBAFile *f, uint64_t place)
++{
++    return (TBARecord *)(f->chunk[place / TBA_CHUNK] + place % TBA_CHUNK);
++}
++
++static void tba_file_close(TBAFile *f)
++{
++    for (unsigned i = 0; i < TBA_CHUNKS; i++) {
++        if (f->chunk[i]) {
++            UnmapViewOfFile(f->chunk[i]);
++        }
++    }
++    if (f->file && f->file != INVALID_HANDLE_VALUE) {
++        CloseHandle(f->file);
++    }
++    memset(f, 0, sizeof(*f));
++}
++
++static wchar_t *tba_wide(const char *path, const char *suffix)
++{
++    g_autofree char *full = g_strconcat(path, suffix, NULL);
++
++    return g_utf8_to_utf16(full, -1, NULL, NULL, NULL);
++}
++
++/*
++ * Open @path for reading alone, or for writing where @write is set: only one
++ * process writes a file, and others may read it meanwhile.  False where the
++ * file is not there, is another's to write, or is not for @identity.
++ */
++static bool tba_file_open(TBAFile *f, const char *path, const char *suffix,
++                          bool write, const uint64_t identity[2])
++{
++    g_autofree wchar_t *name = tba_wide(path, suffix);
++    LARGE_INTEGER size;
++    bool fresh = true;
++
++    memset(f, 0, sizeof(*f));
++    f->file = CreateFileW(name, write ? GENERIC_READ | GENERIC_WRITE
++                                      : GENERIC_READ,
++                          write ? FILE_SHARE_READ
++                                : FILE_SHARE_READ | FILE_SHARE_WRITE,
++                          NULL, write ? OPEN_ALWAYS : OPEN_EXISTING,
++                          FILE_ATTRIBUTE_NORMAL, NULL);
++    if (f->file == INVALID_HANDLE_VALUE || !GetFileSizeEx(f->file, &size)) {
++        goto fail;
++    }
++    {
++        /* The first of the header says whose file it is. */
++        TBAHeader h = { };
++        DWORD got = 0;
++
++        if (size.QuadPart >= TBA_HEADER_SIZE &&
++            ReadFile(f->file, &h, offsetof(TBAHeader, contexts), &got, NULL) &&
++            got == offsetof(TBAHeader, contexts) &&
++            !memcmp(h.magic, TBA_MAGIC, sizeof(h.magic)) &&
++            h.version == TBA_VERSION && h.header_size == TBA_HEADER_SIZE &&
++            h.identity[0] == identity[0] && h.identity[1] == identity[1] &&
++            h.n_contexts >= 1 && h.n_contexts <= TB_ARCHIVE_CONTEXTS &&
++            !h.bad) {
++            fresh = false;
++        }
++    }
++    if (fresh) {
++        LARGE_INTEGER zero = { };
++
++        /*
++         * A new file, or one of another QEMU, CPU or format, or one that
++         * failed a check: begin anew with an empty file, so that no record
++         * of before is behind the new ones.
++         */
++        if (!write || !SetFilePointerEx(f->file, zero, NULL, FILE_BEGIN) ||
++            !SetEndOfFile(f->file)) {
++            goto fail;
++        }
++    }
++    f->writable = write;
++    f->size = write ? MIN(tba_max, (uint64_t)TBA_CHUNKS * TBA_CHUNK)
++                    : size.QuadPart;
++    f->size = write ? MAX(f->size, TBA_CHUNK) : f->size;
++    f->header = (TBAHeader *)tba_chunk(f, 0);
++    if (!f->header) {
++        goto fail;
++    }
++    if (fresh) {
++        memcpy(f->header->magic, TBA_MAGIC, sizeof(f->header->magic));
++        f->header->version = TBA_VERSION;
++        f->header->header_size = TBA_HEADER_SIZE;
++        f->header->identity[0] = identity[0];
++        f->header->identity[1] = identity[1];
++        f->header->n_contexts = 1;
++    }
++    f->end = TBA_HEADER_SIZE;
++    return true;
++
++ fail:
++    tba_file_close(f);
++    return false;
++}
++
++/*
++ * The index.
++ */
++
++static TBAIndex *tba_index_new(uint64_t slots)
++{
++    TBAIndex *x = g_try_malloc0(sizeof(*x) + slots * sizeof(x->slot[0]));
++
++    if (x) {
++        x->mask = slots - 1;
++    }
++    return x;
++}
++
++/* A slot's value has the upper half of its key, by which it is placed. */
++static void tba_index_put(TBAIndex *x, uint64_t value)
++{
++    for (uint64_t i = (value >> 32) & x->mask;; i = (i + 1) & x->mask) {
++        if (x->slot[i] == 0) {
++            qatomic_set(&x->slot[i], value);
++            return;
++        }
++    }
++}
++
++/*
++ * Add the record at @place of file @n to the index, @used in this run or not
++ * yet; with tba.lock.
++ */
++static void tba_index_add(unsigned n, uint64_t place, uint64_t key, bool used)
++{
++    TBAIndex *x = tba.index;
++
++    /* Three quarters full: the slots after a record's own are next to it. */
++    if ((tba.count + 1) * 4 > (x->mask + 1) * 3) {
++        TBAIndex *larger = tba_index_new((x->mask + 1) * 2);
++
++        if (!larger) {
++            return;
++        }
++        for (uint64_t i = 0; i <= x->mask; i++) {
++            if (x->slot[i]) {
++                tba_index_put(larger, x->slot[i]);
++            }
++        }
++        qatomic_rcu_set(&tba.index, larger);
++        g_free_rcu(x, rcu);
++        x = larger;
++    }
++    tba_index_put(x, (key >> 32) << 32 | (n ? TBA_SLOT_FILE : 0) |
++                     (used ? TBA_SLOT_USED : 0) | place / TBA_ALIGN);
++    tba.count++;
++}
++
++/* @bytes more of the file's records are of use to this run. */
++static void tba_used(uint64_t bytes)
++{
++    TBAFile *f = &tba.file[0];
++
++    tba_stat(&tba.bytes_used, bytes);
++    if (f->writable) {
++        qatomic_set(&f->header->run_used, qatomic_read(&tba.bytes_used));
++    }
++}
++
++/* A record of @bytes had no room in the file. */
++static void tba_full(uint64_t bytes)
++{
++    TBAFile *f = &tba.file[0];
++
++    tba_stat(&tba.n_full, 1);
++    tba_stat(&tba.bytes_full, bytes);
++    qatomic_set(&f->header->run_dropped, qatomic_read(&tba.bytes_full));
++    qatomic_set(&f->full, true);
++}
++
++/*
++ * Records.
++ */
++
++/* The most host code of a TB: what its search data can tell, and more. */
++#define TBA_CODE_MAX    (256 * KiB)
++
++static bool tba_jump_plausible(const TBARecord *r, int n)
++{
++    return (r->jmp_insn_offset[n] == TB_JMP_OFFSET_INVALID &&
++            r->jmp_reset_offset[n] == TB_JMP_OFFSET_INVALID) ||
++           (r->jmp_insn_offset[n] + 4u <= r->code_size &&
++            r->jmp_reset_offset[n] <= r->code_size);
++}
++
++/*
++ * Whether @r, with @room up to its chunk's end, can be a record: nothing in it
++ * leads beyond itself, or beyond the TB that is made of it.
++ */
++static bool tba_record_plausible(const TBARecord *r, uint64_t room)
++{
++    return r->len >= sizeof(*r) && r->len % TBA_ALIGN == 0 && r->len <= room &&
++           (uint64_t)sizeof(*r) + r->size + r->code_size + r->search_size <=
++           r->len && r->size != 0 && r->size <= TB_ARCHIVE_LOG_SIZE &&
++           r->code_size != 0 && r->code_size <= TBA_CODE_MAX &&
++           r->icount != 0 && r->icount <= TCG_MAX_INSNS &&
++           tba_jump_plausible(r, 0) && tba_jump_plausible(r, 1);
++}
++
++static inline const uint8_t *tba_guest(const TBARecord *r)
++{
++    return r->data;
++}
++
++static inline const uint8_t *tba_code(const TBARecord *r)
++{
++    return r->data + r->size;
++}
++
++static bool tba_same_tb(const TBARecord *r, const TBARecord *o)
++{
++    return r->key == o->key && r->flags == o->flags && r->cflags == o->cflags &&
++           r->cs_base == o->cs_base && r->page_off == o->page_off &&
++           r->context == o->context && r->size == o->size &&
++           !memcmp(tba_guest(r), tba_guest(o), r->size);
++}
++
++/*
++ * Whether the archive has a record of the same TB as @r already; called with
++ * tba.lock held or without.
++ */
++static bool tba_known(const TBARecord *r)
++{
++    bool known = false;
++    TBAIndex *x;
++
++    rcu_read_lock();
++    x = qatomic_rcu_read(&tba.index);
++    for (uint64_t i = (r->key >> 32) & x->mask;; i = (i + 1) & x->mask) {
++        uint64_t v = qatomic_read(&x->slot[i]);
++
++        if (v == 0) {
++            break;
++        }
++        if (v >> 32 == r->key >> 32) {
++            unsigned n = v & TBA_SLOT_FILE ? 1 : 0;
++            const TBARecord *o = tba_record(&tba.file[n],
++                                            (v & TBA_SLOT_PLACE) * TBA_ALIGN);
++
++            /* A record of the old file is to be had in the new one too. */
++            if (n == 0 && tba_same_tb(r, o)) {
++                known = true;
++                break;
++            }
++        }
++    }
++    rcu_read_unlock();
++    return known;
++}
++
++/* Keep @r until the file is read through; with tba.lock. */
++static void tba_pend(const TBARecord *r, bool moved)
++{
++    if (tba.pending_bytes + r->len <= TBA_PENDING_MAX) {
++        TBAPending *p = g_malloc(offsetof(TBAPending, rec) + r->len);
++
++        memcpy(&p->rec, r, r->len);
++        p->moved = moved;
++        p->next = NULL;
++        *tba.pending_tail = p;
++        tba.pending_tail = &p->next;
++        tba.pending_bytes += r->len;
++    } else {
++        tba_stat(&tba.n_dropped, 1);
++    }
++}
++
++/*
++ * Put @r at the end of the file in use, and into the index; with tba.lock.
++ * @moved: it is of the file before, and counted as used already.
++ */
++static void tba_append(const TBARecord *r, bool moved)
++{
++    TBAFile *f = &tba.file[0];
++    uint64_t at = f->end;
++    uint8_t *chunk;
++
++    if (!f->writable || f->header->bad) {
++        return;
++    }
++    /* A record lies in one chunk, and leaves room for one of no length. */
++    if (at % TBA_CHUNK + r->len + sizeof(*r) > TBA_CHUNK) {
++        at = ROUND_UP(at, TBA_CHUNK);
++    }
++    if (at + r->len + sizeof(*r) > f->size ||
++        !(chunk = tba_chunk(f, at / TBA_CHUNK))) {
++        tba_full(r->len);
++        return;
++    }
++    memcpy(chunk + at % TBA_CHUNK, r, r->len);
++    /* What follows the last record is one of no length. */
++    memset(chunk + at % TBA_CHUNK + r->len, 0, sizeof(*r));
++    f->end = at + r->len;
++    tba_index_add(0, at, r->key, true);
++    tba_stat(&tba.n_stored, 1);
++    tba_stat(&tba.bytes_stored, r->len);
++    if (!moved) {
++        tba_used(r->len);
++    }
++}
++
++/*
++ * Read file @n through: every record whose checksum is right goes into the
++ * index.  Behind anything else the next record is looked for, at every place
++ * one can begin: a page that never reached the disk, or a bit that turned,
++ * costs the records it is in and no other.
++ */
++static void tba_scan(unsigned n)
++{
++    TBAFile *f = &tba.file[n];
++    uint64_t end = TBA_HEADER_SIZE;
++
++    for (uint64_t at = TBA_HEADER_SIZE; at < f->size; ) {
++        uint64_t in_chunk = at % TBA_CHUNK, room;
++        uint8_t *chunk;
++        TBARecord *r;
++
++        if (in_chunk == 0 || at == TBA_HEADER_SIZE) {
++            WIN32_MEMORY_RANGE_ENTRY range;
++
++            if (f->writable && at / TBA_CHUNK > 0) {
++                /* Beyond what the file has, there is nothing to read. */
++                LARGE_INTEGER size;
++
++                if (!GetFileSizeEx(f->file, &size) || at >= size.QuadPart) {
++                    break;
++                }
++            }
++            chunk = tba_chunk(f, at / TBA_CHUNK);
++            if (!chunk) {
++                break;
++            }
++            /*
++             * Have Windows read the chunk in a few large pieces, behind what
++             * the guest reads of its disk as it starts.  No lock is held.
++             */
++            range.VirtualAddress = chunk;
++            range.NumberOfBytes = MIN(TBA_CHUNK, f->size - at + in_chunk);
++            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
++            PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0);
++            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
++        }
++        chunk = f->chunk[at / TBA_CHUNK];
++        r = (TBARecord *)(chunk + in_chunk);
++        room = MIN(TBA_CHUNK, f->size - at + in_chunk) - in_chunk;
++        if (room < sizeof(*r)) {
++            /* The chunk's end. */
++            at = ROUND_UP(at + 1, TBA_CHUNK);
++            continue;
++        }
++        if (r->len == 0 || !tba_record_plausible(r, room)) {
++            /* Nothing yet, as behind the last record, or no record. */
++            at += TBA_ALIGN;
++            continue;
++        }
++        if (tba_record_sum(r) != r->sum) {
++            tba_stat(&tba.n_bad_sum, 1);
++            at += TBA_ALIGN;
++            continue;
++        }
++        qemu_mutex_lock(&tba.lock);
++        tba_index_add(n, at, r->key, false);
++        qemu_mutex_unlock(&tba.lock);
++        tba_stat(&tba.scan_records, 1);
++        end = at + r->len;
++        at += r->len;
++    }
++    f->end = end;
++}
++
++static void *tba_scan_thread(void *arg)
++{
++    int64_t start = get_clock();
++    TBAPending *p;
++
++    rcu_register_thread();
++    for (int n = TBA_FILES - 1; n >= 0; n--) {
++        if (tba.file[n].header) {
++            tba_scan(n);
++        }
++    }
++    tba_stat(&tba.scan_ms, (get_clock() - start) / 1000000);
++
++    /* What was made meanwhile, and is not in the file after all. */
++    qemu_mutex_lock(&tba.lock);
++    while ((p = tba.pending) != NULL) {
++        tba.pending = p->next;
++        if (tba_known(&p->rec)) {
++            tba_stat(&tba.n_known, !p->moved);
++        } else {
++            tba_append(&p->rec, p->moved);
++        }
++        g_free(p);
++    }
++    tba.pending_tail = &tba.pending;
++    tba.pending_bytes = 0;
++    qatomic_set(&tba.scanned, true);
++    qemu_mutex_unlock(&tba.lock);
++    rcu_unregister_thread();
++    return NULL;
++}
++
++/*
++ * What the files are for: this build of QEMU, the host's processor as the
++ * code generator uses it, and the guest's processor as the translator reads
++ * it.  Code of any other is not used.
++ */
++static bool tba_identity(CPUState *cpu, uint64_t identity[2])
++{
++    const TCGCPUOps *ops = cpu->cc->tcg_ops;
++    const IMAGE_DOS_HEADER *dos = (void *)GetModuleHandleW(NULL);
++    const IMAGE_NT_HEADERS *nt = (void *)((const char *)dos + dos->e_lfanew);
++    const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
++    uint64_t a = 0x13198a2e03707344ull, b = 0xa4093822299f31d0ull;
++    uint64_t guest;
++
++    /*
++     * Code that has the code store's address in it is for this process
++     * alone: the store is not where it is wanted, below 4 GiB.
++     */
++    if (!ops->translation_identity || tcg_code_base) {
++        return false;
++    }
++    guest = ops->translation_identity(cpu);
++
++    a = tba_mix(a, TBA_VERSION | (uint64_t)sizeof(TranslationBlock) << 32);
++    a = tba_mix(a, nt->FileHeader.TimeDateStamp |
++                   (uint64_t)nt->OptionalHeader.SizeOfImage << 32);
++    a = tba_mix(a, nt->OptionalHeader.CheckSum |
++                   (uint64_t)nt->OptionalHeader.AddressOfEntryPoint << 32);
++    /* What the linker made of this build: each section's place and size. */
++    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++) {
++        a = tba_mix(a, section[i].VirtualAddress |
++                       (uint64_t)section[i].Misc.VirtualSize << 32);
++        b = tba_mix(b, section[i].SizeOfRawData |
++                       (uint64_t)section[i].Characteristics << 32);
++    }
++    a = tba_mix(a, cpuinfo);
++    a = tba_mix(a, guest);
++    b = tba_mix(b, guest);
++    b = tba_mix(b, TARGET_PAGE_BITS | (uint64_t)tcg_code_is_far << 8 |
++                   (uint64_t)tcg_helper_slots_used() << 16 |
++                   (uint64_t)sizeof(CPUNegativeOffsetState) << 32);
++    b = tba_mix(b, cpuinfo ^ nt->FileHeader.TimeDateStamp);
++    identity[0] = a;
++    identity[1] = b;
++    return true;
++}
++
++/* Whether the file @name is to be replaced by a new one: see tba_open(). */
++static bool tba_renew(const wchar_t *name, const uint64_t identity[2])
++{
++    HANDLE file = CreateFileW(name, GENERIC_READ,
++                              FILE_SHARE_READ | FILE_SHARE_WRITE |
++                              FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
++                              FILE_ATTRIBUTE_NORMAL, NULL);
++    TBAHeader h = { };
++    DWORD got = 0;
++    bool renew = false;
++
++    if (file == INVALID_HANDLE_VALUE) {
++        return false;
++    }
++    if (ReadFile(file, &h, offsetof(TBAHeader, contexts), &got, NULL) &&
++        got == offsetof(TBAHeader, contexts) &&
++        !memcmp(h.magic, TBA_MAGIC, sizeof(h.magic)) &&
++        h.version == TBA_VERSION && h.header_size == TBA_HEADER_SIZE &&
++        h.identity[0] == identity[0] && h.identity[1] == identity[1] &&
++        !h.bad) {
++        uint64_t size = MAX(MIN(tba_max, (uint64_t)TBA_CHUNKS * TBA_CHUNK),
++                            TBA_CHUNK);
++
++        renew = h.run_dropped >= size / 4 && h.run_used <= size - size / 4 &&
++                tba_disk_has(size);
++    }
++    CloseHandle(file);
++    return renew;
++}
++
++/*
++ * Open the archive, as the first TB is about to be made: the CPUs are as they
++ * will be, and no state of the guest has a number yet.
++ */
++static void tba_open(CPUState *cpu)
++{
++    uint64_t identity[2];
++    TBAFile *f = &tba.file[0], *old = &tba.file[1];
++    bool have_old = false;
++
++    if (!tba_path || !tba_identity(cpu, identity)) {
++        return;
++    }
++    tba_crc_init();
++    qemu_mutex_init(&tba.lock);
++
++    if (tba_mode == TBA_RW) {
++        g_autofree wchar_t *name = tba_wide(tba_path, "");
++        g_autofree wchar_t *old_name = tba_wide(tba_path, ".old");
++
++        /*
++         * A full file of which the run before had no use for a quarter, and
++         * no room in it for as much, is set aside for this one run: its
++         * records that are used move on to the new one, and the others go
++         * with it as the next run starts.
++         */
++        if (tba_renew(name, identity)) {
++            MoveFileExW(name, old_name, MOVEFILE_REPLACE_EXISTING);
++        } else {
++            DeleteFileW(old_name);
++        }
++        if (!tba_file_open(f, tba_path, "", true, identity)) {
++            /* Another QEMU writes it, or it can't be written: read it. */
++            if (!tba_file_open(f, tba_path, "", false, identity)) {
++                return;
++            }
++        }
++        have_old = tba_file_open(old, tba_path, ".old", false, identity);
++    } else if (!tba_file_open(f, tba_path, "", false, identity)) {
++        return;
++    }
++
++    /*
++     * The states have the numbers that the TBs' code has of them.  A new file
++     * goes on with those of the old one.
++     */
++    if (have_old && f->writable && f->header->n_contexts == 1) {
++        memcpy(f->header->contexts, old->header->contexts,
++               sizeof(f->header->contexts));
++        f->header->n_contexts = old->header->n_contexts;
++    } else if (have_old &&
++               (old->header->n_contexts > f->header->n_contexts ||
++                memcmp(old->header->contexts, f->header->contexts,
++                       old->header->n_contexts *
++                       sizeof(f->header->contexts[0])))) {
++        tba_file_close(old);
++        have_old = false;
++    }
++    for (unsigned i = 1; i < f->header->n_contexts; i++) {
++        tb_contexts_set(i, f->header->contexts[i].flags,
++                        f->header->contexts[i].cs_base,
++                        f->header->contexts[i].cflags);
++    }
++    if (f->writable) {
++        /* This run's use of the file is counted from here. */
++        f->header->run_used = 0;
++        f->header->run_dropped = 0;
++    }
++
++    {
++        /* Room for the records the files have, at 256 bytes each or more. */
++        LARGE_INTEGER size = { };
++        uint64_t slots = 1 << 20;
++
++        GetFileSizeEx(f->file, &size);
++        while (slots < 1ull << 28 &&
++               slots * 3 / 4 < (size.QuadPart + old->size) / 256) {
++            slots *= 2;
++        }
++        tba.index = tba_index_new(slots);
++    }
++    if (!tba.index) {
++        tba_file_close(f);
++        tba_file_close(old);
++        return;
++    }
++    tba.state = 1;
++    qemu_thread_create(&tba.scan_thread, "TCG archive", tba_scan_thread, NULL,
++                       QEMU_THREAD_DETACHED);
++}
++
++bool tb_archive_wants(CPUState *cpu, uint32_t cflags)
++{
++    int state = qatomic_read(&tba.state);
++
++    if (unlikely(state == 0)) {
++        static gsize once;
++
++        if (g_once_init_enter(&once)) {
++            tba_open(cpu);
++            if (tba.state == 0) {
++                qatomic_set(&tba.state, -1);
++            }
++            g_once_init_leave(&once, 1);
++        }
++        state = qatomic_read(&tba.state);
++    }
++    /*
++     * TBs of the usual kind alone, as tb_context() has it; none while a log
++     * shows what the translator and the code generator do, and none that a
++     * plugin adds its own code to.
++     */
++    return state > 0 &&
++           (cflags & ~(CF_PARALLEL | CF_CLUSTER_MASK)) == CF_PCREL &&
++#ifdef CONFIG_PLUGIN
++           !test_bit(QEMU_PLUGIN_EV_VCPU_TB_TRANS,
++                     cpu->plugin_state->event_mask) &&
++#endif
++           !qemu_loglevel_mask(CPU_LOG_TB_IN_ASM | CPU_LOG_TB_OUT_ASM |
++                               CPU_LOG_TB_OP | CPU_LOG_TB_OP_OPT |
++                               CPU_LOG_TB_OP_IND);
++}
++
++void tb_archive_context(unsigned i, uint32_t flags, uint64_t cs_base,
++                        uint32_t cflags)
++{
++    TBAFile *f = &tba.file[0];
++
++    /* Called with the lock of the numbers held, in their order. */
++    if (qatomic_read(&tba.state) > 0 && f->writable &&
++        i == f->header->n_contexts && i < TB_ARCHIVE_CONTEXTS) {
++        f->header->contexts[i].flags = flags;
++        f->header->contexts[i].cs_base = cs_base;
++        f->header->contexts[i].cflags = cflags;
++        qatomic_set(&f->header->n_contexts, i + 1);
++    }
++}
++
++uint8_t *tb_archive_log(void)
++{
++    if (qatomic_read(&tba.state) <= 0) {
++        return NULL;
++    }
++    tba_thread.len = -1;
++    return tba_thread.code;
++}
++
++void tb_archive_log_done(int len, uint64_t looked)
++{
++    tba_thread.len = len;
++    tba_thread.looked = looked;
++}
++
++/*
++ * Whether the TB of @r is not what the translator would make now: a device
++ * access in its middle would stop it.
++ */
++static bool tba_has_io_insn(const TBARecord *r, tb_page_addr_t phys_pc)
++{
++    for (unsigned i = 0; i + 4 < r->size; i += 4) {
++        if (tb_io_insn(phys_pc + i)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++int tb_archive_load(TranslationBlock *tb, const TCGTBCPUState *s,
++                    const uint8_t *host, tb_page_addr_t phys_pc,
++                    void *code_buf, const void *room_end, int *search_size)
++{
++    unsigned page_off = s->pc & ~TARGET_PAGE_MASK;
++    size_t in_page = TARGET_PAGE_SIZE - page_off;
++    uint64_t key = tba_key(s->flags, s->cs_base, s->cflags, tb->context,
++                           page_off, host, tba_key_len(page_off));
++    const TBARecord *found = NULL;
++    unsigned found_file = 0;
++    uint64_t *found_slot = NULL;
++    bool first_use = false;
++    TBAIndex *x;
++
++    tba_thread.check = NULL;
++    if (qatomic_read(&tba.distrusted)) {
++        return 0;
++    }
++    tba_stat(&tba.n_asked, 1);
++
++    rcu_read_lock();
++    x = qatomic_rcu_read(&tba.index);
++    for (uint64_t i = (key >> 32) & x->mask;; i = (i + 1) & x->mask) {
++        uint64_t v = qatomic_read(&x->slot[i]);
++        const TBARecord *r;
++        unsigned n;
++
++        if (v == 0) {
++            break;
++        }
++        if (v >> 32 != key >> 32) {
++            continue;
++        }
++        n = v & TBA_SLOT_FILE ? 1 : 0;
++        r = tba_record(&tba.file[n], (v & TBA_SLOT_PLACE) * TBA_ALIGN);
++        if (r->key == key && r->flags == s->flags && r->cflags == s->cflags &&
++            r->cs_base == s->cs_base && r->page_off == page_off &&
++            r->context == tb->context && r->size <= in_page &&
++            !memcmp(tba_guest(r), host, r->size) &&
++            !tba_has_io_insn(r, phys_pc)) {
++            found = r;
++            found_file = n;
++            found_slot = &x->slot[i];
++            if (n == 0) {
++                break;
++            }
++        }
++    }
++    if (found && !(qatomic_read(found_slot) & TBA_SLOT_USED)) {
++        first_use = !(qatomic_fetch_or(found_slot, TBA_SLOT_USED) &
++                      TBA_SLOT_USED);
++    }
++    rcu_read_unlock();
++    if (!found) {
++        return 0;
++    }
++    if (first_use) {
++        tba_used(found->len);
++    }
++
++    /* The record is as it was written: memory and disks are not perfect. */
++    if (unlikely(tba_record_sum(found) != found->sum)) {
++        tba_stat(&tba.n_bad_sum, 1);
++        return 0;
++    }
++    /*
++     * One of many is not taken but compared with what the translator makes
++     * of the same code now: so is every one in check mode.
++     */
++    if (tba_mode == TBA_CHECK ||
++        unlikely((qatomic_read(&tba.n_loaded) + 1) % TBA_SAMPLE == 0)) {
++        tba_thread.check = found;
++        tba_stat(&tba.n_loaded, tba_mode != TBA_CHECK);
++        return 0;
++    }
++    if (code_buf + found->code_size + found->search_size >
++        (void *)room_end) {
++        tba_stat(&tba.n_no_room, 1);
++        return -1;
++    }
++
++    memcpy(code_buf, tba_code(found), found->code_size + found->search_size);
++    tb->size = found->size;
++    tb->icount = found->icount;
++    tb->jmp_reset_offset[0] = found->jmp_reset_offset[0];
++    tb->jmp_reset_offset[1] = found->jmp_reset_offset[1];
++    tb->jmp_insn_offset[0] = found->jmp_insn_offset[0];
++    tb->jmp_insn_offset[1] = found->jmp_insn_offset[1];
++    *search_size = found->search_size;
++    tba_stat(&tba.n_loaded, 1);
++    tba_stat(&tba.bytes_loaded, found->len);
++
++    /* A record of the file before goes on to the one in use, once. */
++    if (found_file == 1 && first_use && tba.file[0].writable) {
++        qemu_mutex_lock(&tba.lock);
++        if (!tba.scanned) {
++            tba_pend(found, true);
++        } else if (!tba_known(found)) {
++            tba_append(found, true);
++        }
++        tba_stat(&tba.n_moved, 1);
++        qemu_mutex_unlock(&tba.lock);
++    }
++    return found->code_size;
++}
++
++/* The TB that was made is not what the archive has of the same guest code. */
++static void tba_differs(const TBARecord *r, const TBARecord *made,
++                        const TCGTBCPUState *s)
++{
++    size_t n = MIN(r->code_size + r->search_size,
++                   made->code_size + made->search_size), at = 0;
++    const uint8_t *a = tba_code(r), *b = tba_code(made);
++
++    while (at < n && a[at] == b[at]) {
++        at++;
++    }
++    if (tba_stat(&tba.n_differ, 1), qatomic_read(&tba.n_differ) <= 8) {
++        g_autoptr(GString) text = g_string_new(NULL);
++
++        for (size_t i = at & ~7; i < MIN(n, (at & ~7) + 24); i++) {
++            g_string_append_printf(text, " %02x/%02x", a[i], b[i]);
++        }
++        warn_report("translated code differs from the archive's: pc %#" PRIx64
++                    " flags %#x cflags %#x, %u bytes of guest code, %u and %u"
++                    " of host code, %u and %u insns, at byte %zu:%s",
++                    (uint64_t)s->pc, s->flags, s->cflags, r->size,
++                    r->code_size, made->code_size, r->icount, made->icount,
++                    at, text->str);
++    }
++    if (tba_mode != TBA_CHECK && !qatomic_xchg(&tba.distrusted, true)) {
++        /*
++         * No more of it in this run, and none of the file in the next; and
++         * every TB there is goes, of which many are the archive's.
++         */
++        if (tba.file[0].writable) {
++            qatomic_set(&tba.file[0].header->bad, 1);
++        }
++        warn_report("the archive of translated code is given up, and all code"
++                    " is translated anew");
++        queue_tb_flush(current_cpu);
++    }
++}
++
++void tb_archive_store(const TranslationBlock *tb, const TCGTBCPUState *s,
++                      const uint8_t *host, const void *code, int search_size)
++{
++    static __thread GByteArray *scratch;
++    unsigned page_off = s->pc & ~TARGET_PAGE_MASK;
++    size_t key_len = tba_key_len(page_off);
++    uint8_t first[TBA_KEY_BYTES];
++    const TBARecord *check = tba_thread.check;
++    TBARecord *r;
++    size_t len;
++
++    tba_thread.check = NULL;
++    /* The guest code as the translator read it, and all of it from RAM. */
++    if (tba_thread.len != tb->size || tb_page_addr1(tb) != -1 ||
++        tb->size > TB_ARCHIVE_LOG_SIZE) {
++        return;
++    }
++    len = ROUND_UP(sizeof(*r) + tb->size + tb->tc.size + search_size,
++                   TBA_ALIGN);
++    if (!check) {
++        if (tba_mode != TBA_RW || !tba.file[0].writable ||
++            qatomic_read(&tba.distrusted)) {
++            return;
++        }
++        if (qatomic_read(&tba.file[0].full)) {
++            /* A TB that is made is one the file has not. */
++            tba_full(len);
++            return;
++        }
++    }
++    if (!scratch) {
++        scratch = g_byte_array_new();
++    }
++    g_byte_array_set_size(scratch, len);
++    r = (TBARecord *)scratch->data;
++    memset(r, 0, sizeof(*r));
++
++    /* The key is of the TB's own code and what follows it in the page. */
++    memcpy(first, host, key_len);
++    memcpy(first, tba_thread.code, MIN(key_len, tb->size));
++
++    r->len = len;
++    r->key = tba_key(s->flags, s->cs_base, s->cflags, tb->context, page_off,
++                     first, key_len);
++    r->cs_base = s->cs_base;
++    r->flags = s->flags;
++    r->cflags = s->cflags;
++    r->code_size = tb->tc.size;
++    r->page_off = page_off;
++    r->size = tb->size;
++    r->icount = tb->icount;
++    r->context = tb->context;
++    r->search_size = search_size;
++    r->jmp_reset_offset[0] = tb->jmp_reset_offset[0];
++    r->jmp_reset_offset[1] = tb->jmp_reset_offset[1];
++    r->jmp_insn_offset[0] = tb->jmp_insn_offset[0];
++    r->jmp_insn_offset[1] = tb->jmp_insn_offset[1];
++    r->looked = tba_thread.looked;
++    memcpy(r->data, tba_thread.code, tb->size);
++    memcpy(r->data + tb->size, code, tb->tc.size + search_size);
++    memset(r->data + tb->size + tb->tc.size + search_size, 0,
++           len - sizeof(*r) - tb->size - tb->tc.size - search_size);
++
++    if (check) {
++        /*
++         * A TB of another length ends at an instruction that accessed a
++         * device, here or there; and one for which the translator looked at
++         * other code around it may set its flags elsewhere.  Both are right.
++         */
++        if (check->size != r->size || check->looked != r->looked ||
++            tba_has_io_insn(check, tb_page_addr0(tb))) {
++            tba_stat(&tba.n_other, 1);
++            return;
++        }
++        tba_stat(&tba.n_checked, 1);
++        if (check->code_size != r->code_size ||
++            check->search_size != r->search_size ||
++            check->icount != r->icount ||
++            memcmp(check->jmp_reset_offset, r->jmp_reset_offset,
++                   sizeof(r->jmp_reset_offset) + sizeof(r->jmp_insn_offset)) ||
++            memcmp(tba_code(check), tba_code(r),
++                   r->code_size + r->search_size)) {
++            tba_differs(check, r, s);
++        }
++        return;
++    }
++    r->sum = tba_record_sum(r);
++
++    qemu_mutex_lock(&tba.lock);
++    if (!tba.scanned) {
++        /* The file is still read through: keep it until then. */
++        tba_pend(r, false);
++    } else if (tba_known(r)) {
++        tba_stat(&tba.n_known, 1);
++    } else {
++        tba_append(r, false);
++    }
++    qemu_mutex_unlock(&tba.lock);
++}
++
++void tb_archive_stats(GString *buf)
++{
++    TBAFile *f = &tba.file[0];
++
++    if (qatomic_read(&tba.state) <= 0) {
++        g_string_append_printf(buf, "TB archive          %s\n",
++                               tba_path ? "not in use" : "none");
++        return;
++    }
++    g_string_append_printf(buf, "TB archive          %" PRIu64 " TBs, %" PRIu64
++                           " MiB of %" PRIu64 "%s%s%s%s\n",
++                           qatomic_read(&tba.count), f->end / MiB,
++                           f->size / MiB,
++                           f->writable ? "" : ", read only",
++                           tba_mode == TBA_CHECK ? ", check" : "",
++                           tba.scanned ? "" : ", being read",
++                           tba.distrusted ? ", given up" : "");
++    if (tba.file[1].header) {
++        g_string_append_printf(buf, "  the file before   %" PRIu64 " MiB\n",
++                               tba.file[1].end / MiB);
++    }
++    g_string_append_printf(buf, "  read at the start %" PRIu64 " TBs in %"
++                           PRIu64 " ms\n", qatomic_read(&tba.scan_records),
++                           qatomic_read(&tba.scan_ms));
++    g_string_append_printf(buf, "  asked for         %" PRIu64 "\n",
++                           qatomic_read(&tba.n_asked));
++    g_string_append_printf(buf, "  taken from it     %" PRIu64 " (%" PRIu64
++                           " MiB)\n", qatomic_read(&tba.n_loaded),
++                           qatomic_read(&tba.bytes_loaded) / MiB);
++    g_string_append_printf(buf, "  added to it       %" PRIu64 " (%" PRIu64
++                           " MiB), %" PRIu64 " from the file before\n",
++                           qatomic_read(&tba.n_stored),
++                           qatomic_read(&tba.bytes_stored) / MiB,
++                           qatomic_read(&tba.n_moved));
++    g_string_append_printf(buf, "  there already     %" PRIu64 "\n",
++                           qatomic_read(&tba.n_known));
++    g_string_append_printf(buf, "  compared          %" PRIu64 ", %" PRIu64
++                           " differ; %" PRIu64 " not comparable\n",
++                           qatomic_read(&tba.n_checked),
++                           qatomic_read(&tba.n_differ),
++                           qatomic_read(&tba.n_other));
++    g_string_append_printf(buf, "  wrong checksums   %" PRIu64 "\n",
++                           qatomic_read(&tba.n_bad_sum));
++    g_string_append_printf(buf, "  not added         %" PRIu64 " file full (%"
++                           PRIu64 " MiB), %" PRIu64 " while read\n",
++                           qatomic_read(&tba.n_full),
++                           qatomic_read(&tba.bytes_full) / MiB,
++                           qatomic_read(&tba.n_dropped));
++    g_string_append_printf(buf, "  of use in this run %" PRIu64 " MiB\n",
++                           qatomic_read(&tba.bytes_used) / MiB);
++    g_string_append_printf(buf, "  no room for one   %" PRIu64 "\n",
++                           qatomic_read(&tba.n_no_room));
++}
++
++#endif /* TB_ARCHIVE */
+diff --git a/accel/tcg/tb-archive.h b/accel/tcg/tb-archive.h
+new file mode 100644
+index 0000000..391b34e
+--- /dev/null
++++ b/accel/tcg/tb-archive.h
+@@ -0,0 +1,97 @@
++/*
++ * Translated code that outlives its TB: an archive of TBs by the content of
++ * their guest code.
++ *
++ * Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef ACCEL_TCG_TB_ARCHIVE_H
++#define ACCEL_TCG_TB_ARCHIVE_H
++
++#include "exec/translation-block.h"
++#include "accel/tcg/tb-cpu-state.h"
++
++/* The most guest code of a TB that the translator's reads are kept of. */
++#define TB_ARCHIVE_LOG_SIZE 4096
++
++/* How many states of the guest have numbers: tb_context(). */
++#define TB_ARCHIVE_CONTEXTS 2048
++
++/*
++ * Where the archive's file is, how large it may become in MiB, and how it is
++ * used: "rw" takes TBs from it and adds new ones, "ro" only takes them, and
++ * "check" translates every TB and compares it with the archive's.  Told before
++ * the first TB is made; with no path there is no archive.
++ */
++void tb_archive_configure(const char *path, uint32_t max_mib, const char *mode);
++
++#if !defined(CONFIG_USER_ONLY) && defined(_WIN32) && defined(__x86_64__)
++#define TB_ARCHIVE 1
++
++/* Whether TBs with @cflags may be taken from the archive or added to it. */
++bool tb_archive_wants(CPUState *cpu, uint32_t cflags);
++
++/*
++ * The code of the TB for @s in @host, the guest's code in RAM, to @code_buf,
++ * which has room up to @room_end, with its search data behind it.  Returns
++ * the code's size and fills @tb in as the translator and the code generator
++ * do; 0 where the archive has no such TB; -1 where there is no room.
++ */
++int tb_archive_load(TranslationBlock *tb, const TCGTBCPUState *s,
++                    const uint8_t *host, tb_page_addr_t phys_pc,
++                    void *code_buf, const void *room_end, int *search_size);
++
++/*
++ * Add the TB that was just made for @s: its guest code as the translator read
++ * it, its code of @tb->tc.size bytes at @code and the @search_size bytes of
++ * search data behind it.  @host is the guest's code in RAM, of which the bytes
++ * behind the TB's are part of its key.
++ */
++void tb_archive_store(const TranslationBlock *tb, const TCGTBCPUState *s,
++                      const uint8_t *host, const void *code, int search_size);
++
++/*
++ * The guest code a TB is translated from, as the translator reads it:
++ * tb_archive_log() gives the buffer for a new TB, and tb_archive_log_done()
++ * says how much of it the TB's code filled, or -1 where it was not all read
++ * from RAM, and what the translator looked at of the code around it, as a
++ * number that is the same for the same look.
++ */
++uint8_t *tb_archive_log(void);
++void tb_archive_log_done(int len, uint64_t looked);
++
++/* A state of the guest got the number @i: tb_context(). */
++void tb_archive_context(unsigned i, uint32_t flags, uint64_t cs_base,
++                        uint32_t cflags);
++
++void tb_archive_stats(GString *buf);
++
++#else
++
++static inline uint8_t *tb_archive_log(void)
++{
++    return NULL;
++}
++
++static inline void tb_archive_log_done(int len, uint64_t looked)
++{
++}
++
++static inline void tb_archive_context(unsigned i, uint32_t flags,
++                                      uint64_t cs_base, uint32_t cflags)
++{
++}
++
++static inline void tb_archive_stats(GString *buf)
++{
++}
++
++#endif
++
++/* translate-all.c: the numbered states, for the archive to bring its own. */
++unsigned tb_contexts_count(void);
++void tb_contexts_set(unsigned i, uint32_t flags, uint64_t cs_base,
++                     uint32_t cflags);
++
++#endif /* ACCEL_TCG_TB_ARCHIVE_H */
+diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
+index 453729f..aa24456 100644
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -47,6 +47,7 @@
+ #include "accel/accel-cpu-ops.h"
+ #include "accel/tcg/cpu-ops.h"
+ #include "internal-common.h"
++#include "tb-archive.h"
+ 
+ 
+ struct TCGState {
+@@ -56,6 +57,10 @@ struct TCGState {
+     bool one_insn_per_tb;
+     int splitwx_enabled;
+     unsigned long tb_size;
++    /* The archive of TBs: its file, its size in MiB and how it is used. */
++    char *tb_cache;
++    uint32_t tb_cache_size;
++    char *tb_cache_mode;
+ };
+ typedef struct TCGState TCGState;
+ 
+@@ -175,6 +180,17 @@ static int tcg_init_machine(AccelState *as, MachineState *ms)
+ 
+     page_init();
+     tcg_init(s->tb_size * MiB, s->splitwx_enabled, max_threads);
++    {
++        /*
++         * The archive of TBs, by the accelerator's properties, or by the
++         * environment where a program that starts QEMU has no say in them.
++         */
++        const char *size = getenv("QEMU_TB_CACHE_SIZE");
++
++        tb_archive_configure(s->tb_cache ?: getenv("QEMU_TB_CACHE"),
++                             s->tb_cache_size ?: (size ? atoi(size) : 0),
++                             s->tb_cache_mode ?: getenv("QEMU_TB_CACHE_MODE"));
++    }
+ #ifdef _WIN32
+     tcg_tell_faults();
+ #endif
+@@ -246,6 +262,54 @@ static void tcg_set_tb_size(Object *obj, Visitor *v,
+     s->tb_size = value;
+ }
+ 
++static char *tcg_get_tb_cache(Object *obj, Error **errp)
++{
++    return g_strdup(TCG_STATE(obj)->tb_cache);
++}
++
++static void tcg_set_tb_cache(Object *obj, const char *value, Error **errp)
++{
++    TCGState *s = TCG_STATE(obj);
++
++    g_free(s->tb_cache);
++    s->tb_cache = g_strdup(value);
++}
++
++static char *tcg_get_tb_cache_mode(Object *obj, Error **errp)
++{
++    return g_strdup(TCG_STATE(obj)->tb_cache_mode);
++}
++
++static void tcg_set_tb_cache_mode(Object *obj, const char *value, Error **errp)
++{
++    TCGState *s = TCG_STATE(obj);
++
++    if (strcmp(value, "rw") && strcmp(value, "ro") && strcmp(value, "check")) {
++        error_setg(errp, "Invalid 'tb-cache-mode' %s: rw, ro or check", value);
++        return;
++    }
++    g_free(s->tb_cache_mode);
++    s->tb_cache_mode = g_strdup(value);
++}
++
++static void tcg_get_tb_cache_size(Object *obj, Visitor *v, const char *name,
++                                  void *opaque, Error **errp)
++{
++    uint32_t value = TCG_STATE(obj)->tb_cache_size;
++
++    visit_type_uint32(v, name, &value, errp);
++}
++
++static void tcg_set_tb_cache_size(Object *obj, Visitor *v, const char *name,
++                                  void *opaque, Error **errp)
++{
++    uint32_t value;
++
++    if (visit_type_uint32(v, name, &value, errp)) {
++        TCG_STATE(obj)->tb_cache_size = value;
++    }
++}
++
+ static bool tcg_get_splitwx(Object *obj, Error **errp)
+ {
+     TCGState *s = TCG_STATE(obj);
+@@ -292,6 +356,20 @@ static void tcg_accel_class_init(ObjectClass *oc, const void *data)
+     object_class_property_set_description(oc, "tb-size",
+         "TCG translation block cache size");
+ 
++    object_class_property_add_str(oc, "tb-cache", tcg_get_tb_cache,
++                                  tcg_set_tb_cache);
++    object_class_property_set_description(oc, "tb-cache",
++        "File that keeps translated code for later runs");
++    object_class_property_add(oc, "tb-cache-size", "uint32", &uint32_type_info,
++                              tcg_get_tb_cache_size, tcg_set_tb_cache_size,
++                              NULL, NULL);
++    object_class_property_set_description(oc, "tb-cache-size",
++        "The most MiB of the tb-cache file (4096)");
++    object_class_property_add_str(oc, "tb-cache-mode", tcg_get_tb_cache_mode,
++                                  tcg_set_tb_cache_mode);
++    object_class_property_set_description(oc, "tb-cache-mode",
++        "rw: use tb-cache and add to it; ro: use it; check: compare with it");
++
+     object_class_property_add_bool(oc, "split-wx",
+         tcg_get_splitwx, tcg_set_splitwx);
+     object_class_property_set_description(oc, "split-wx",
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index 3654e75..6b9a7f5 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -16,6 +16,7 @@
+ #include "tcg/tcg.h"
+ #include "internal-common.h"
+ #include "tb-context.h"
++#include "tb-archive.h"
+ #include <math.h>
+ 
+ static void dump_drift_info(GString *buf)
+@@ -187,6 +188,10 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_IO_ALONE] = "  done again alone",
+             [TLB_STAT_PSCI] = "firmware calls",
+             [TLB_STAT_PSCI_BQL] = "  with the BQL",
++            [TLB_STAT_GEN] = "TBs translated",
++            [TLB_STAT_GEN_INSNS] = "  guest instructions",
++            [TLB_STAT_GEN_BYTES] = "  host code bytes",
++            [TLB_STAT_GEN_NS] = "  time in ns",
+         };
+         size_t n = 0;
+ 
+@@ -279,6 +284,7 @@ static void dump_exec_info(GString *buf)
+ 
+     g_string_append_printf(buf, "\nStatistics:\n");
+     tcg_dump_flush_info(buf);
++    tb_archive_stats(buf);
+ }
+ 
+ void tcg_get_stats(AccelState *accel, GString *buf)
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 9f1fc27..f12036a 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -26,6 +26,7 @@
+ #include "tb-internal.h"
+ #include "exec/tb-flush.h"
+ #include "qemu/cacheinfo.h"
++#include "qemu/timer.h"
+ #include "qemu/target-info.h"
+ #include "exec/log.h"
+ #include "exec/icount.h"
+@@ -37,6 +38,7 @@
+ #include "internal-common.h"
+ #include "tcg/perf.h"
+ #include "tcg/insn-start-words.h"
++#include "tb-archive.h"
+ 
+ TBContext tb_ctx;
+ 
+@@ -449,6 +451,8 @@ uint32_t tb_context(uint32_t flags, uint64_t cs_base, uint32_t cflags,
+         tb_contexts[i].cs_base = cs_base;
+         tb_contexts[i].cflags = cflags;
+         qatomic_store_release(&tb_n_contexts, i + 1);
++        /* TBs in the archive have the number in their code. */
++        tb_archive_context(i, flags, cs_base, cflags);
+     }
+     qemu_spin_unlock(&tb_contexts_lock);
+ 
+@@ -456,8 +460,48 @@ uint32_t tb_context(uint32_t flags, uint64_t cs_base, uint32_t cflags,
+     return i << 1 | high;
+ }
+ 
++static TranslationBlock *tb_gen_code_1(CPUState *cpu, TCGTBCPUState s);
++
++unsigned tb_contexts_count(void)
++{
++    return qatomic_load_acquire(&tb_n_contexts);
++}
++
++/*
++ * Give the state the number @i, which is the next: the archive of TBs brings
++ * the numbers of the run that made it, before the first TB of this one.
++ */
++void tb_contexts_set(unsigned i, uint32_t flags, uint64_t cs_base,
++                     uint32_t cflags)
++{
++    qemu_spin_lock(&tb_contexts_lock);
++    g_assert(i == tb_n_contexts && i < TB_CONTEXTS);
++    tb_contexts[i].flags = flags;
++    tb_contexts[i].cs_base = cs_base;
++    tb_contexts[i].cflags = cflags;
++    qatomic_store_release(&tb_n_contexts, i + 1);
++    qemu_spin_unlock(&tb_contexts_lock);
++}
++
+ /* Called with mmap_lock held for user mode emulation.  */
+ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
++{
++    size_t *stat = cpu->neg.tlb.c.stat;
++    int64_t start = get_clock();
++    TranslationBlock *tb = tb_gen_code_1(cpu, s);
++
++    /* What translation costs, for "info jit". */
++    qatomic_set(&stat[TLB_STAT_GEN], stat[TLB_STAT_GEN] + 1);
++    qatomic_set(&stat[TLB_STAT_GEN_INSNS],
++                stat[TLB_STAT_GEN_INSNS] + tb->icount);
++    qatomic_set(&stat[TLB_STAT_GEN_BYTES],
++                stat[TLB_STAT_GEN_BYTES] + tb->tc.size);
++    qatomic_set(&stat[TLB_STAT_GEN_NS],
++                stat[TLB_STAT_GEN_NS] + (get_clock() - start));
++    return tb;
++}
++
++static TranslationBlock *tb_gen_code_1(CPUState *cpu, TCGTBCPUState s)
+ {
+     CPUArchState *env = cpu_env(cpu);
+     TranslationBlock *tb, *existing_tb;
+@@ -466,10 +510,16 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+     int gen_code_size, search_size, max_insns;
+     int64_t ti;
+     void *host_pc;
++    bool archive = false, archived = false;
+ 
+     assert_memory_lock();
+     qemu_thread_jit_write();
+ 
++#ifdef TB_ARCHIVE
++    /* Before the state gets a number: the archive may bring it. */
++    archive = tb_archive_wants(cpu, s.cflags);
++#endif
++
+     phys_pc = get_page_addr_code_hostp(env, s.pc, &host_pc);
+ 
+     if (phys_pc == -1) {
+@@ -526,6 +576,32 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+  restart_translate:
+     trace_translate_block(tb, s.pc, tb->tc.ptr);
+ 
++#ifdef TB_ARCHIVE
++    /*
++     * A TB of the same guest code that was made before, in this run or
++     * another, need not be made again: tb-archive.c.
++     */
++    if (archive && phys_pc != -1 && host_pc && max_insns == TCG_MAX_INSNS) {
++        gen_code_size = tb_archive_load(tb, &s, host_pc, phys_pc, gen_code_buf,
++                                        tcg_ctx->code_gen_highwater,
++                                        &search_size);
++        if (gen_code_size < 0) {
++            /* No room in this region: the next TB is in a new one. */
++            qatomic_set(&tcg_ctx->code_gen_ptr, tcg_ctx->code_gen_highwater);
++            tb_unlock_pages(tb);
++            tcg_ctx->gen_tb = NULL;
++            goto buffer_overflow;
++        }
++        if (gen_code_size > 0) {
++            archived = true;
++            tcg_ctx->gen_tb = NULL;
++            goto have_code;
++        }
++    } else {
++        archive = false;
++    }
++#endif
++
+     gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
+     if (unlikely(gen_code_size < 0)) {
+         switch (gen_code_size) {
+@@ -599,7 +675,15 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+         tb_unlock_pages(tb);
+         goto buffer_overflow;
+     }
++#ifdef TB_ARCHIVE
++ have_code:
++#endif
+     tb->tc.size = gen_code_size;
++#ifdef TB_ARCHIVE
++    if (archive && !archived && tb_page_addr0(tb) == phys_pc) {
++        tb_archive_store(tb, &s, host_pc, gen_code_buf, search_size);
++    }
++#endif
+ 
+     /*
+      * For CF_PCREL, attribute all executions of the generated code
+@@ -607,7 +691,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+      */
+     perf_report_code(s.pc, tb, tcg_splitwx_to_rx(gen_code_buf));
+ 
+-    if (qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM) &&
++    if (qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM) && !archived &&
+         qemu_log_in_addr_range(s.pc)) {
+         FILE *logfile = qemu_log_trylock();
+         if (logfile) {
+diff --git a/accel/tcg/translator.c b/accel/tcg/translator.c
+index 9ca97c4..1db1cc8 100644
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -25,6 +25,7 @@
+ #include "disas/disas.h"
+ #include "tb-internal.h"
+ #include "tb-hash.h"
++#include "tb-archive.h"
+ 
+ #ifndef CONFIG_USER_ONLY
+ static void set_can_do_io(DisasContextBase *db, bool val)
+@@ -290,6 +291,9 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     db->host_addr[1] = NULL;
+     db->record_start = 0;
+     db->record_len = 0;
++    db->code_log = tb_archive_log();
++    db->code_log_end = 0;
++    db->looked = 0;
+     db->code_mmuidx = cpu_mmu_index(cpu, true);
+ 
+     ops->init_disas_context(db, cpu);
+@@ -302,6 +306,10 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+ 
+     plugin_enabled = plugin_gen_tb_start(cpu, db);
+     db->plugin_enabled = plugin_enabled;
++    if (plugin_enabled) {
++        /* Its code calls the plugin: it is of this run of QEMU alone. */
++        db->code_log = NULL;
++    }
+ 
+     while (true) {
+ #ifndef CONFIG_USER_ONLY
+@@ -401,6 +409,7 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     /* May be used by disas_log or plugin callbacks. */
+     tb->size = db->pc_next - db->pc_first;
+     tb->icount = db->num_insns;
++    tb_archive_log_done(db->code_log ? db->code_log_end : -1, db->looked);
+ 
+     if (plugin_enabled) {
+         plugin_gen_tb_end(cpu, db->num_insns);
+@@ -423,8 +432,36 @@ void translator_loop(CPUState *cpu, TranslationBlock *tb, int *max_insns,
+     }
+ }
+ 
++static bool translator_ld_1(CPUArchState *env, DisasContextBase *db,
++                            void *dest, vaddr pc, size_t len);
++
++/*
++ * Read guest code from RAM, and keep what was read for the archive of TBs:
++ * the TB is the translation of these bytes, whatever the guest writes there
++ * meanwhile.
++ */
+ static bool translator_ld(CPUArchState *env, DisasContextBase *db,
+                           void *dest, vaddr pc, size_t len)
++{
++    bool ok = translator_ld_1(env, db, dest, pc, len);
++
++    if (db->code_log) {
++        vaddr at = pc - db->pc_first;
++
++        /* One read after the other, from RAM, of the first page alone. */
++        if (ok && at == db->code_log_end &&
++            at + len <= TB_ARCHIVE_LOG_SIZE && db->pc_second_page == -1) {
++            memcpy(db->code_log + at, dest, len);
++            db->code_log_end = at + len;
++        } else {
++            db->code_log = NULL;
++        }
++    }
++    return ok;
++}
++
++static bool translator_ld_1(CPUArchState *env, DisasContextBase *db,
++                            void *dest, vaddr pc, size_t len)
+ {
+     TranslationBlock *tb = db->tb;
+     vaddr last = pc + len - 1;
+diff --git a/include/accel/tcg/cpu-ops.h b/include/accel/tcg/cpu-ops.h
+index 98cfc2a..10d4d79 100644
+--- a/include/accel/tcg/cpu-ops.h
++++ b/include/accel/tcg/cpu-ops.h
+@@ -46,6 +46,17 @@ struct TCGCPUOps {
+      */
+     TCGBar guest_default_memory_order;
+ 
++    /**
++     * @translation_identity: A number of all that translate_code() reads of
++     *                        the CPU besides the TB's state and the guest's
++     *                        code: its features and registers as configured.
++     *
++     * Two CPUs for which it is the same, in this run of QEMU or another of
++     * the same build, get the same TCGOps for the same TB.  Where a target
++     * has none, its TBs are not kept beyond their run (accel/tcg/tb-archive.c).
++     */
++    uint64_t (*translation_identity)(CPUState *cpu);
++
+     /**
+      * @initialize: Initialize TCG state
+      *
+diff --git a/include/exec/helper-info.c.inc b/include/exec/helper-info.c.inc
+index 4e1ab61..867af9b 100644
+--- a/include/exec/helper-info.c.inc
++++ b/include/exec/helper-info.c.inc
+@@ -94,3 +94,40 @@
+ #undef DEF_HELPER_FLAGS_5
+ #undef DEF_HELPER_FLAGS_6
+ #undef DEF_HELPER_FLAGS_7
++
++/*
++ * The same list once more, as the helpers this file defines: they are told to
++ * the code generator before main(), which gives each a slot of its own
++ * (tcg_register_helper_infos).
++ */
++#define DEF_HELPER_FLAGS_0(NAME, FLAGS, RET) &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_1(NAME, FLAGS, RET, T1) &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_2(NAME, FLAGS, RET, T1, T2) &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_3(NAME, FLAGS, RET, T1, T2, T3) &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_4(NAME, FLAGS, RET, T1, T2, T3, T4) \
++    &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_5(NAME, FLAGS, RET, T1, T2, T3, T4, T5) \
++    &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_6(NAME, FLAGS, RET, T1, T2, T3, T4, T5, T6) \
++    &HELPER_INFO(NAME),
++#define DEF_HELPER_FLAGS_7(NAME, FLAGS, RET, T1, T2, T3, T4, T5, T6, T7) \
++    &HELPER_INFO(NAME),
++
++static TCGHelperInfo * const helper_infos_of_file[] = {
++#include HELPER_H
++};
++
++static void __attribute__((constructor)) helper_infos_register(void)
++{
++    tcg_register_helper_infos(helper_infos_of_file,
++                              ARRAY_SIZE(helper_infos_of_file));
++}
++
++#undef DEF_HELPER_FLAGS_0
++#undef DEF_HELPER_FLAGS_1
++#undef DEF_HELPER_FLAGS_2
++#undef DEF_HELPER_FLAGS_3
++#undef DEF_HELPER_FLAGS_4
++#undef DEF_HELPER_FLAGS_5
++#undef DEF_HELPER_FLAGS_6
++#undef DEF_HELPER_FLAGS_7
+diff --git a/include/exec/translator.h b/include/exec/translator.h
+index 55c4009..c469594 100644
+--- a/include/exec/translator.h
++++ b/include/exec/translator.h
+@@ -91,6 +91,15 @@ struct DisasContextBase {
+      */
+     int record_start;
+     int record_len;
++    /*
++     * The guest code the TB is made of, as it is read, for the archive of TBs:
++     * where to, or NULL, and how far it is filled.  @looked is what else of
++     * the guest's code a target took into account, which decides nothing but
++     * its code's speed: translator_looked_at() has each such read.
++     */
++    uint8_t *code_log;
++    int code_log_end;
++    uint64_t looked;
+     uint8_t record[32];
+ };
+ 
+@@ -294,4 +303,17 @@ size_t translator_st_len(const DisasContextBase *db);
+  */
+ bool translator_is_same_page(const DisasContextBase *db, vaddr addr);
+ 
++/*
++ * The translator read @insn at @offset from the TB's start to decide how to
++ * translate, though it is not, or not only, part of the TB.
++ */
++static inline void translator_looked_at(DisasContextBase *db, int64_t offset,
++                                        uint64_t insn)
++{
++    uint64_t h = (db->looked ^ (uint64_t)offset ^ insn << 20) *
++                 0x9e3779b97f4a7c15ull;
++
++    db->looked = h ^ (h >> 31);
++}
++
+ #endif /* EXEC__TRANSLATOR_H */
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index d860508..e3129bb 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -344,6 +344,9 @@ typedef struct CPUTLBFlush {
+ /* What a vCPU that runs no guest code can be asked for, until it does. */
+ #define CPU_TLB_FLUSHES 64
+ 
++/* The most functions that generated code can call (CPUNegativeOffsetState). */
++#define CPU_HELPER_SLOTS 8192
++
+ /* What the statistics count, besides the above (info jit). */
+ typedef enum CPUTLBStat {
+     TLB_STAT_PAGES,         /* flushes of a range */
+@@ -367,6 +370,10 @@ typedef enum CPUTLBStat {
+     TLB_STAT_IO_ALONE,      /* those done again as a TB of their own */
+     TLB_STAT_PSCI,          /* calls of the firmware (PSCI), in all */
+     TLB_STAT_PSCI_BQL,      /* those answered with the BQL held */
++    TLB_STAT_GEN,           /* TBs translated */
++    TLB_STAT_GEN_INSNS,     /* the guest's instructions in them */
++    TLB_STAT_GEN_BYTES,     /* the host's code for them, in bytes */
++    TLB_STAT_GEN_NS,        /* the time their translation took, in ns */
+     TLB_STAT_MAX,
+ } CPUTLBStat;
+ 
+@@ -484,6 +491,14 @@ typedef union IcountDecr {
+  * @plugin_mem_value_high: 64 higher bits of latest accessed mem value.
+  */
+ typedef struct CPUNegativeOffsetState {
++#ifdef CONFIG_TCG
++    /*
++     * The functions that generated code calls, by their slots (tcg_helper_slot):
++     * code that calls through here holds no address of QEMU's own, so that it
++     * is right at any place and in any process.
++     */
++    void *helpers[CPU_HELPER_SLOTS];
++#endif
+     CPUTLB tlb;
+ #ifdef CONFIG_PLUGIN
+     /*
+@@ -499,6 +514,11 @@ typedef struct CPUNegativeOffsetState {
+      * those with PCs whose bit 63 is clear and set (accel/tcg/tb-jmp-cache.h).
+      */
+     void *jmp_cache;
++    /*
++     * Where generated code leaves a TB for the epilogue: with a value to
++     * return, and with none (tcg_code_gen_tb_ret, tcg_code_gen_epilogue).
++     */
++    const void *tb_leave[2];
+     uint32_t jmp_gen[2];
+     IcountDecr icount_decr;
+     bool can_do_io;
+diff --git a/include/tcg/helper-info.h b/include/tcg/helper-info.h
+index d5bda83..8478c76 100644
+--- a/include/tcg/helper-info.h
++++ b/include/tcg/helper-info.h
+@@ -72,6 +72,9 @@ struct TCGHelperInfo {
+     unsigned nr_out             : 8;
+     TCGCallReturnKind out_kind  : 8;
+ 
++    /* Its place among the functions of generated code: tcg_helper_slots. */
++    uint16_t slot;
++
+     /* Maximum physical arguments are constrained by TCG_TYPE_I128. */
+     TCGCallArgumentLoc in[MAX_CALL_IARGS * (128 / TCG_TARGET_REG_BITS)];
+ };
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index c3f8e6b..7c216ac 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -474,6 +474,18 @@ static inline bool temp_readonly(TCGTemp *ts)
+ 
+ extern __thread TCGContext *tcg_ctx;
+ extern const void *tcg_code_gen_epilogue;
++/* The epilogue's entry for a TB that returns a value: tcg_out_exit_tb(). */
++extern const void *tcg_code_gen_tb_ret;
++
++/*
++ * The functions that generated code calls have slots in a table, of which each
++ * vCPU has a copy in its state (CPUNegativeOffsetState.helpers): the helpers'
++ * in the order of their names, behind those of the backend's own.  A helper
++ * has the same slot in every run of one build.
++ */
++void tcg_register_helper_infos(TCGHelperInfo * const *infos, size_t n);
++void tcg_helper_slots_fill(void **slots);
++unsigned tcg_helper_slots_used(void);
+ extern ptrdiff_t tcg_splitwx_diff;
+ extern TCGv_env tcg_env;
+ 
+diff --git a/target/arm/cpu.c b/target/arm/cpu.c
+index 5286154..3b8e0c5 100644
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -2733,8 +2733,48 @@ static vaddr aprofile_pointer_wrap(CPUState *cs, int mmu_idx,
+ }
+ #endif /* !CONFIG_USER_ONLY */
+ 
++/*
++ * What the translator reads of the CPU besides a TB's flags: the features,
++ * and each system register as far as its instructions depend on it.  Whatever
++ * a build of QEMU has the same in every run is left out.
++ */
++static uint64_t arm_translation_identity(CPUState *cs)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++    uint64_t h = 0x452821e638d01377ull;
++    const uint8_t *p = (const uint8_t *)&cpu->isar;
++
++#define MIX(V) (h = (h ^ (uint64_t)(V)) * 0x9e3779b97f4a7c15ull, h ^= h >> 32)
++    for (size_t i = 0; i < sizeof(cpu->isar); i++) {
++        MIX(p[i]);
++    }
++    MIX(cpu->env.features);
++    MIX(cpu->sve_max_vq | (uint64_t)cpu->sme_max_vq << 32);
++    MIX(cpu->gm_blocksize);
++    MIX(arm_feature(&cpu->env, ARM_FEATURE_EL2) |
++        arm_feature(&cpu->env, ARM_FEATURE_EL3) << 1);
++
++    arm_cp_reg_lists_init();
++    MIX(cpu->cp_reg_count);
++    for (unsigned i = 0; i < cpu->cp_reg_count; i++) {
++        const ARMCPRegInfo *ri = cpu->cp_reg_list[i];
++
++        MIX(cpu->cp_reg_keys[i]);
++        MIX(ri->type | (uint64_t)ri->access << 32);
++        MIX(ri->fieldoffset);
++        MIX(ri->type & ARM_CP_CONST ? ri->resetvalue : 0);
++        MIX((ri->readfn != NULL) | (ri->writefn != NULL) << 1 |
++            (ri->accessfn != NULL) << 2 | (uint64_t)ri->fgt << 8 |
++            (uint64_t)ri->nv2_redirect_offset << 32);
++        MIX(ri->vhe_redir_to_el2 | (uint64_t)ri->vhe_redir_to_el01 << 32);
++    }
++#undef MIX
++    return h;
++}
++
+ static const TCGCPUOps arm_tcg_ops = {
+     .mttcg_supported = true,
++    .translation_identity = arm_translation_identity,
+     /* ARM processors have a weak memory model */
+     .guest_default_memory_order = 0,
+ 
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index 8842693..0da4d76 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -979,6 +979,14 @@ struct ArchCPU {
+ 
+     /* Coprocessor information */
+     GHashTable *cp_regs;
++    /*
++     * The same registers in the order of their keys, made as the first code is
++     * translated (arm_cp_reg_lists_init).  Generated code names a register by
++     * its place here, which is the same in every run, and not by its address.
++     */
++    const struct ARMCPRegInfo **cp_reg_list;
++    uint32_t *cp_reg_keys;
++    unsigned cp_reg_count;
+     /* For marshalling (mostly coprocessor) register state between the
+      * kernel and QEMU (for KVM) and between two QEMUs (for migration),
+      * we use these arrays.
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 460897c..5f25bc9 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -62,6 +62,50 @@ int compare_u64(const void *a, const void *b)
+ #define CPREG_FIELD64(env, ri) \
+     (*(uint64_t *)((char *)(env) + (ri)->fieldoffset))
+ 
++static gint cp_reg_key_cmp(gconstpointer a, gconstpointer b)
++{
++    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
++
++    return x < y ? -1 : x > y;
++}
++
++/*
++ * Make the list of registers of every CPU that has none.  The machine's
++ * devices have added theirs by the time code is translated; a CPU that comes
++ * later gets its list as it translates for the first time.
++ */
++void arm_cp_reg_lists_init(void)
++{
++    static GMutex lock;
++    CPUState *cs;
++
++    g_mutex_lock(&lock);
++    CPU_FOREACH(cs) {
++        ARMCPU *cpu = (ARMCPU *)object_dynamic_cast(OBJECT(cs), TYPE_ARM_CPU);
++        GHashTableIter iter;
++        gpointer key;
++        unsigned n = 0;
++
++        if (!cpu || cpu->cp_reg_list) {
++            continue;
++        }
++        cpu->cp_reg_count = g_hash_table_size(cpu->cp_regs);
++        cpu->cp_reg_keys = g_new(uint32_t, cpu->cp_reg_count + 1);
++        g_hash_table_iter_init(&iter, cpu->cp_regs);
++        while (g_hash_table_iter_next(&iter, &key, NULL)) {
++            cpu->cp_reg_keys[n++] = (uintptr_t)key;
++        }
++        qsort(cpu->cp_reg_keys, n, sizeof(uint32_t), cp_reg_key_cmp);
++
++        const ARMCPRegInfo **list = g_new(const ARMCPRegInfo *, n + 1);
++        for (unsigned i = 0; i < n; i++) {
++            list[i] = get_arm_cp_reginfo(cpu->cp_regs, cpu->cp_reg_keys[i]);
++        }
++        qatomic_set(&cpu->cp_reg_list, list);
++    }
++    g_mutex_unlock(&lock);
++}
++
+ uint64_t raw_read(CPUARMState *env, const ARMCPRegInfo *ri)
+ {
+     assert(ri->fieldoffset);
+diff --git a/target/arm/internals.h b/target/arm/internals.h
+index 2f18504..2ca6a69 100644
+--- a/target/arm/internals.h
++++ b/target/arm/internals.h
+@@ -713,6 +713,9 @@ static inline bool arm_is_psci_call(ARMCPU *cpu, int excp_type)
+ #else
+ /* Return true if the r0/x0 value indicates that this SMC/HVC is a PSCI call. */
+ bool arm_is_psci_call(ARMCPU *cpu, int excp_type);
++
++/* Make the list of registers of every CPU that has none (ARMCPU.cp_reg_list). */
++void arm_cp_reg_lists_init(void);
+ /*
+  * Whether the PSCI call the CPU makes needs the BQL: those that start, stop or
+  * look at a CPU or the machine.  The vCPU answers the others on its own.
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 8af267c..eaf2cc1 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1360,6 +1360,7 @@ static bool cc_scan(DisasContext *s, uint64_t pc, bool crossed, int depth,
+         uint32_t insn = ldl_le_p(host + (intptr_t)(pc - s->base.pc_first));
+         uint64_t target;
+ 
++        translator_looked_at(&s->base, pc - s->base.pc_first, insn);
+         if ((insn & 0xfc000000) == 0x14000000) {            /* B */
+             pc += sextract32(insn, 0, 26) * 4LL;
+             crossed = true;
+@@ -3795,6 +3796,35 @@ redirect_cpreg(DisasContext *s, uint32_t key, bool isread)
+  * These are all essentially the same insn in 'read' and 'write'
+  * versions, with varying op0 fields.
+  */
++/*
++ * The register @ri, whose key is @key, for a helper: read from the vCPU's
++ * list by its place there.  The code holds no address, so that it is right in
++ * another run of QEMU too, and each vCPU gets its own register.
++ */
++static TCGv_ptr gen_cp_reg_ptr(DisasContext *s, const ARMCPRegInfo *ri,
++                               uint32_t key)
++{
++    TCGv_ptr p = tcg_temp_new_ptr();
++    unsigned lo = 0, hi = s->cp_reg_count;
++
++    while (lo < hi) {
++        unsigned mid = lo + (hi - lo) / 2;
++
++        if (s->cp_reg_keys[mid] < key) {
++            lo = mid + 1;
++        } else {
++            hi = mid;
++        }
++    }
++    g_assert(lo < s->cp_reg_count && s->cp_reg_keys[lo] == key &&
++             get_arm_cp_reginfo(s->cp_regs, key) == ri);
++
++    tcg_gen_ld_ptr(p, tcg_env,
++                   offsetof(ARMCPU, cp_reg_list) - offsetof(ARMCPU, env));
++    tcg_gen_ld_ptr(p, p, lo * sizeof(void *));
++    return p;
++}
++
+ static void handle_sys(DisasContext *s, bool isread,
+                        unsigned int op0, unsigned int op1, unsigned int op2,
+                        unsigned int crn, unsigned int crm, unsigned int rt)
+@@ -3948,7 +3978,7 @@ static void handle_sys(DisasContext *s, bool isread,
+         gen_a64_update_pc(s, 0);
+         tcg_ri = tcg_temp_new_ptr();
+         gen_helper_access_check_cp_reg(tcg_ri, tcg_env,
+-                                       tcg_constant_ptr(ri),
++                                       gen_cp_reg_ptr(s, ri, key),
+                                        tcg_constant_i32(syndrome),
+                                        tcg_constant_i32(isread));
+     } else if (ri->type & ARM_CP_RAISES_EXC) {
+@@ -4178,7 +4208,7 @@ static void handle_sys(DisasContext *s, bool isread,
+             tcg_gen_movi_i64(tcg_rt, ri->resetvalue);
+         } else if (ri->readfn) {
+             if (!tcg_ri) {
+-                tcg_ri = tcg_constant_ptr(ri);
++                tcg_ri = gen_cp_reg_ptr(s, ri, key);
+             }
+             gen_helper_get_cp_reg64(tcg_rt, tcg_env, tcg_ri);
+             /* It may have set the flags, as RNDR's does. */
+@@ -4192,7 +4222,7 @@ static void handle_sys(DisasContext *s, bool isread,
+             return;
+         } else if (ri->writefn) {
+             if (!tcg_ri) {
+-                tcg_ri = tcg_constant_ptr(ri);
++                tcg_ri = gen_cp_reg_ptr(s, ri, key);
+             }
+             gen_helper_set_cp_reg64(tcg_env, tcg_ri, tcg_rt);
+             s->cc_op = -1;
+@@ -12049,6 +12079,11 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
+     dc->vec_len = 0;
+     dc->vec_stride = 0;
+     dc->cp_regs = arm_cpu->cp_regs;
++    if (unlikely(!qatomic_read(&arm_cpu->cp_reg_list))) {
++        arm_cp_reg_lists_init();
++    }
++    dc->cp_reg_keys = arm_cpu->cp_reg_keys;
++    dc->cp_reg_count = arm_cpu->cp_reg_count;
+     dc->features = env->features;
+     dc->dcz_blocksize = get_dczid_bs(arm_cpu);
+     dc->gm_blocksize = arm_cpu->gm_blocksize;
+diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
+index c559ce2..9ca87e0 100644
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -6397,6 +6397,11 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+     dc->condjmp = 0;
+     dc->pc_save = dc->base.pc_first;
+     dc->aarch64 = false;
++    /*
++     * Code of AArch32 stays out of the archive of TBs: only the A64
++     * translator was gone through for what its code holds of this process.
++     */
++    dcbase->code_log = NULL;
+     dc->thumb = EX_TBFLAG_AM32(tb_flags, THUMB);
+     dc->be_data = EX_TBFLAG_ANY(tb_flags, BE_DATA) ? MO_BE : MO_LE;
+     condexec = EX_TBFLAG_AM32(tb_flags, CONDEXEC);
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+index 37fa39e..07bf033 100644
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -110,6 +110,9 @@ typedef struct DisasContext {
+     uint32_t svc_imm;
+     int current_el;
+     GHashTable *cp_regs;
++    /* The registers' keys in order: ARMCPU.cp_reg_keys. */
++    const uint32_t *cp_reg_keys;
++    unsigned cp_reg_count;
+     uint64_t features; /* CPU features bits */
+     bool aarch64;
+     bool thumb;
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index e3a3ceb..f042f08 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -239,6 +239,14 @@ static void * const qemu_st_helpers[MO_SIZE + 1] __attribute__((unused)) = {
+     [MO_128] = helper_st16_mmu,
+ };
+ 
++/*
++ * The slots of the functions that generated code calls: those the backend
++ * calls for a memory access that the TLB does not have, then the helpers.
++ */
++#define TCG_SLOT_LD         0
++#define TCG_SLOT_ST         (TCG_SLOT_LD + MO_SSIZE + 1)
++#define TCG_SLOT_HELPERS    (TCG_SLOT_ST + MO_SIZE + 1)
++
+ typedef struct {
+     MemOp atom;   /* lg2 bits of atomicity required */
+     MemOp align;  /* lg2 bits of alignment to use */
+@@ -248,6 +256,81 @@ static TCGAtomAlign atom_and_align_for_opc(TCGContext *s, MemOp opc,
+                                            MemOp host_atom, bool allow_two_ops)
+     __attribute__((unused));
+ 
++/* The lists of helpers that files have registered, and all of them sorted. */
++static struct {
++    TCGHelperInfo * const *infos;
++    size_t n;
++} tcg_helper_sets[64];
++static unsigned tcg_n_helper_sets;
++static void *tcg_helper_slots[CPU_HELPER_SLOTS];
++static unsigned tcg_n_helper_slots;
++
++void tcg_register_helper_infos(TCGHelperInfo * const *infos, size_t n)
++{
++    /* Before main(): nothing else of QEMU is ready. */
++    if (tcg_n_helper_sets == ARRAY_SIZE(tcg_helper_sets)) {
++        abort();
++    }
++    tcg_helper_sets[tcg_n_helper_sets].infos = infos;
++    tcg_helper_sets[tcg_n_helper_sets].n = n;
++    tcg_n_helper_sets++;
++}
++
++static int tcg_helper_info_cmp(const void *a, const void *b)
++{
++    const TCGHelperInfo *x = *(TCGHelperInfo * const *)a;
++    const TCGHelperInfo *y = *(TCGHelperInfo * const *)b;
++
++    return strcmp(x->name, y->name);
++}
++
++/*
++ * Give every function a slot.  The helpers' follow their names, not the order
++ * in which files registered them or in which the guest came to use them: a TB
++ * made in one run calls the same functions in the next.
++ */
++static void tcg_helper_slots_init(void)
++{
++    g_autofree TCGHelperInfo **all = NULL;
++    size_t n = 0, k = 0;
++
++    for (unsigned i = 0; i < tcg_n_helper_sets; i++) {
++        n += tcg_helper_sets[i].n;
++    }
++    g_assert(TCG_SLOT_HELPERS + n <= CPU_HELPER_SLOTS);
++    all = g_new(TCGHelperInfo *, n + 1);
++    for (unsigned i = 0; i < tcg_n_helper_sets; i++) {
++        for (size_t j = 0; j < tcg_helper_sets[i].n; j++) {
++            all[k++] = tcg_helper_sets[i].infos[j];
++        }
++    }
++    qsort(all, n, sizeof(all[0]), tcg_helper_info_cmp);
++
++    for (int i = 0; i <= MO_SSIZE; i++) {
++        tcg_helper_slots[TCG_SLOT_LD + i] = qemu_ld_helpers[i];
++    }
++    for (int i = 0; i <= MO_SIZE; i++) {
++        tcg_helper_slots[TCG_SLOT_ST + i] = qemu_st_helpers[i];
++    }
++    for (size_t i = 0; i < n; i++) {
++        /* Two helpers of one name would share a slot's number in two runs. */
++        g_assert(i == 0 || strcmp(all[i - 1]->name, all[i]->name) != 0);
++        all[i]->slot = TCG_SLOT_HELPERS + i;
++        tcg_helper_slots[TCG_SLOT_HELPERS + i] = all[i]->func;
++    }
++    tcg_n_helper_slots = TCG_SLOT_HELPERS + n;
++}
++
++void tcg_helper_slots_fill(void **slots)
++{
++    memcpy(slots, tcg_helper_slots, sizeof(tcg_helper_slots));
++}
++
++unsigned tcg_helper_slots_used(void)
++{
++    return tcg_n_helper_slots;
++}
++
+ TCGContext tcg_init_ctx;
+ __thread TCGContext *tcg_ctx;
+ 
+@@ -256,6 +339,7 @@ unsigned int tcg_cur_ctxs;
+ unsigned int tcg_max_ctxs;
+ TCGv_env tcg_env;
+ const void *tcg_code_gen_epilogue;
++const void *tcg_code_gen_tb_ret;
+ ptrdiff_t tcg_splitwx_diff;
+ 
+ #ifndef CONFIG_TCG_INTERPRETER
+@@ -1821,6 +1905,7 @@ static void tcg_context_init(unsigned max_threads)
+     init_call_layout(&info_helper_st32_mmu);
+     init_call_layout(&info_helper_st64_mmu);
+     init_call_layout(&info_helper_st128_mmu);
++    tcg_helper_slots_init();
+ 
+     tcg_target_init(s);
+     process_constraint_sets();
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index 19ce333..e3e0a92 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -140,7 +140,6 @@ static TCGReg tcg_target_call_oarg_reg(TCGCallReturnKind kind, int slot)
+ #define have_bmi2       (cpuinfo & CPUINFO_BMI2)
+ #define have_lzcnt      (cpuinfo & CPUINFO_LZCNT)
+ 
+-static const tcg_insn_unit *tb_ret_addr;
+ 
+ static bool patch_reloc(tcg_insn_unit *code_ptr, int type,
+                         intptr_t value, intptr_t addend)
+@@ -1004,8 +1003,6 @@ static void tcg_out_movi_vec(TCGContext *s, TCGType type,
+ static void tcg_out_movi_int(TCGContext *s, TCGType type,
+                              TCGReg ret, tcg_target_long arg)
+ {
+-    tcg_target_long diff;
+-
+     if (arg == 0 && !s->carry_live) {
+         tgen_arithr(s, ARITH_XOR, ret, ret);
+         return;
+@@ -1021,19 +1018,29 @@ static void tcg_out_movi_int(TCGContext *s, TCGType type,
+         return;
+     }
+ 
+-    /* Try a 7 byte pc-relative lea before the 10 byte movq.  */
+-    diff = tcg_pcrel_diff(s, (const void *)arg) - 7;
+-    if (diff == (int32_t)diff) {
+-        tcg_out_opc(s, OPC_LEA | P_REXW, ret, 0, 0);
+-        tcg_out8(s, (LOWREGMASK(ret) << 3) | 5);
+-        tcg_out32(s, diff);
+-        return;
+-    }
+-
++    /*
++     * No lea relative to this instruction, though it is shorter: a number
++     * of the guest's stays the same number wherever the TB's code is put.
++     * Addresses of the TB's own are tcg_out_lea_code()'s.
++     */
+     tcg_out_opc(s, OPC_MOVL_Iv + P_REXW + LOWREGMASK(ret), 0, ret, 0);
+     tcg_out64(s, arg);
+ }
+ 
++/*
++ * The address @code, of the TB being made or of its code, relative to this
++ * instruction: the TB is right wherever it is put as a whole.
++ */
++static void tcg_out_lea_code(TCGContext *s, TCGReg ret, const void *code)
++{
++    intptr_t diff = tcg_pcrel_diff(s, code) - 7;
++
++    tcg_debug_assert(diff == (int32_t)diff);
++    tcg_out_opc(s, OPC_LEA | P_REXW, ret, 0, 0);
++    tcg_out8(s, (LOWREGMASK(ret) << 3) | 5);
++    tcg_out32(s, diff);
++}
++
+ static void tcg_out_movi(TCGContext *s, TCGType type,
+                          TCGReg ret, tcg_target_long arg)
+ {
+@@ -1752,10 +1759,31 @@ static void tcg_out_branch(TCGContext *s, int call, const tcg_insn_unit *dest)
+     }
+ }
+ 
++/*
++ * A call of the function in @slot of the vCPU's table, so that the TB holds no
++ * address of QEMU's own: call *helpers[slot](%rbp).
++ */
++static void tcg_out_call_slot(TCGContext *s, unsigned slot)
++{
++    tcg_out_modrm_offset(s, OPC_GRP5, EXT5_CALLN_Ev, TCG_AREG0,
++                         (int)offsetof(CPUNegativeOffsetState, helpers) +
++                         (int)(slot * sizeof(void *)) -
++                         (int)sizeof(CPUNegativeOffsetState));
++}
++
+ static void tcg_out_call(TCGContext *s, const tcg_insn_unit *dest,
+                          const TCGHelperInfo *info)
+ {
+-    tcg_out_branch(s, 1, dest);
++    if (likely(info->slot >= TCG_SLOT_HELPERS)) {
++        tcg_out_call_slot(s, info->slot);
++    } else {
++        /*
++         * A function that is no helper of the lists, as a plugin's: by its
++         * address, which is right in this process alone.  A TB with such a
++         * call is in no archive (tb_archive_wants).
++         */
++        tcg_out_branch(s, 1, dest);
++    }
+ }
+ 
+ static void tcg_out_jmp(TCGContext *s, const tcg_insn_unit *dest)
+@@ -1818,7 +1846,7 @@ static TCGReg ldst_ra_gen(TCGContext *s, const TCGLabelQemuLdst *l, int arg)
+     if (arg < 0) {
+         arg = TCG_REG_RAX;
+     }
+-    tcg_out_movi(s, TCG_TYPE_PTR, arg, (uintptr_t)l->raddr);
++    tcg_out_lea_code(s, arg, l->raddr);
+     return arg;
+ }
+ 
+@@ -1865,7 +1893,7 @@ static bool tcg_out_qemu_ld_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     }
+ 
+     tcg_out_ld_helper_args(s, l, &ldst_helper_param);
+-    tcg_out_branch(s, 1, qemu_ld_helpers[opc & MO_SIZE]);
++    tcg_out_call_slot(s, TCG_SLOT_LD + (opc & MO_SIZE));
+     tcg_out_ld_helper_ret(s, l, false, &ldst_helper_param);
+ 
+     tcg_out_jmp(s, l->raddr);
+@@ -1887,7 +1915,7 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     }
+ 
+     tcg_out_st_helper_args(s, l, &ldst_helper_param);
+-    tcg_out_branch(s, 1, qemu_st_helpers[opc & MO_SIZE]);
++    tcg_out_call_slot(s, TCG_SLOT_ST + (opc & MO_SIZE));
+ 
+     tcg_out_jmp(s, l->raddr);
+     return true;
+@@ -2360,15 +2388,25 @@ static const TCGOutOpQemuLdSt2 outop_qemu_st2 = {
+     .out = tgen_qemu_st2,
+ };
+ 
++/*
++ * A TB leaves for the epilogue through the vCPU's state, which has the
++ * epilogue's two entries (CPUNegativeOffsetState.tb_leave), and tells its own
++ * address with the number of its exit (@a0) relative to this instruction: no
++ * address is in the code, which is right wherever it is put.
++ */
+ static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
+ {
+-    /* Reuse the zeroing that exists for goto_ptr.  */
+-    if (a0 == 0) {
+-        tcg_out_jmp(s, tcg_code_gen_epilogue);
+-    } else {
+-        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+-        tcg_out_jmp(s, tb_ret_addr);
++    int leave = (int)offsetof(CPUNegativeOffsetState, tb_leave) -
++                (int)sizeof(CPUNegativeOffsetState);
++
++    if (a0 != 0) {
++        tcg_debug_assert(a0 - (uintptr_t)tcg_splitwx_to_rx(s->gen_tb) <=
++                         TB_EXIT_MASK);
++        tcg_out_lea_code(s, TCG_REG_RAX, (const void *)a0);
+     }
++    /* jmp *tb_leave[a0 == 0](%rbp) */
++    tcg_out_modrm_offset(s, OPC_GRP5, EXT5_JMPN_Ev, TCG_AREG0,
++                         leave + (a0 == 0) * (int)sizeof(void *));
+ }
+ 
+ static void tcg_out_goto_tb(TCGContext *s, int which)
+@@ -4581,7 +4619,7 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     tcg_out_movi(s, TCG_TYPE_REG, TCG_REG_EAX, 0);
+ 
+     /* TB epilogue */
+-    tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
++    tcg_code_gen_tb_ret = tcg_splitwx_to_rx(s->code_ptr);
+ 
+     tcg_out_addi(s, TCG_REG_CALL_STACK, stack_addend);
+ 

@@ -151,6 +151,11 @@ namespace VMacM
         /// </summary>
         public bool DisplayRest { get; set; } = true;
         /// <summary>
+        /// Whether QEMU keeps the code it translated in a file of the VM's folder (Vm.CodeFile), and takes it from
+        /// there at the next start and whenever macOS loads the same code again, instead of translating it anew.
+        /// </summary>
+        public bool KeepCode { get; set; } = true;
+        /// <summary>
         /// Which adapter draws macOS where the VM names none (Picture.cs): "monitor", the one that drives the screen its
         /// window opens on, or "power-saving", the processor's own before a graphics card. Null: a graphics card first.
         /// </summary>
@@ -223,6 +228,122 @@ namespace VMacM
         public int Displays => (int)(Config.GetInt("display", "displays") ?? 1);
         public string Resolution => Config.GetString("display", "resolution");
         public string IconFile => Settings.CustomIcon && File.Exists(Path.Combine(Dir, "icon.ico")) ? Path.Combine(Dir, "icon.ico") : null;
+
+        /// <summary>
+        /// The file of translated code that QEMU keeps for the VM (VmSettings.KeepCode). A full one of which a run
+        /// used little QEMU sets aside under this name with ".old" for one more run, and fills a new one with what
+        /// is still used.
+        /// </summary>
+        public string CodeFile => Path.Combine(Dir, CodeFileName);
+        public const string CodeFileName = "code.tbs";
+        /// <summary>The most a code file grows to, in MiB.</summary>
+        public const int CodeFileMiB = 4096;
+
+        /// <summary>Whether a file of a VM's folder is translated code: QEMU makes it again, and no copy of a VM takes it along.</summary>
+        public static bool IsCodeFile(string name) =>
+            string.Equals(name, CodeFileName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, CodeFileName + ".old", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Deletes the VM's translated code, which must be off; the bytes this freed.</summary>
+        public long DeleteCode()
+        {
+            long freed = 0;
+            foreach (string f in new[] { CodeFile, CodeFile + ".old" })
+            {
+                try
+                {
+                    var info = new FileInfo(f);
+                    if (info.Exists)
+                    {
+                        long length = info.Length;
+                        info.Delete();
+                        freed += length;
+                    }
+                }
+                catch (IOException e)
+                {
+                    Log.Warn($"{f}: {e.Message}");
+                }
+                catch (UnauthorizedAccessException e)
+                {
+                    Log.Warn($"{f}: {e.Message}");
+                }
+            }
+            return freed;
+        }
+
+        /// <summary>
+        /// Where the VMs of jobs keep their translated code. Such a VM is gone with its job, so what QEMU translated
+        /// for it stays beside the shared disk that it and its template's other clones read through, for the next job.
+        /// </summary>
+        public static string SharedCodeFolder => Path.Combine(Paths.Bases, "code");
+
+        /// <summary>The translated code of the VMs that read through the shared disk @baseImage.</summary>
+        public static string SharedCodeFile(string baseImage) => Path.Combine(SharedCodeFolder, Path.GetFileName(baseImage) + ".tbs");
+
+        /// <summary>The files of jobs' translated code: all of them, or those whose shared disk is gone.</summary>
+        public static List<string> SharedCodeFiles(bool leftOver = false)
+        {
+            var list = new List<string>();
+            if (!Directory.Exists(SharedCodeFolder))
+                return list;
+            foreach (string f in Directory.GetFiles(SharedCodeFolder))
+            {
+                string name = Path.GetFileName(f);
+                string disk = name.EndsWith(".tbs.old", StringComparison.OrdinalIgnoreCase) ? name.Substring(0, name.Length - 8)
+                    : name.EndsWith(".tbs", StringComparison.OrdinalIgnoreCase) ? name.Substring(0, name.Length - 4) : null;
+                if (disk != null && !(leftOver && File.Exists(Path.Combine(Paths.Bases, disk))))
+                    list.Add(f);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Deletes jobs' translated code, all of it or what is left of shared disks that are gone; the bytes this
+        /// freed. A file that a running VM has open stays.
+        /// </summary>
+        public static long DeleteSharedCode(bool leftOver = false)
+        {
+            long freed = 0;
+            foreach (string f in SharedCodeFiles(leftOver))
+            {
+                try
+                {
+                    long length = new FileInfo(f).Length;
+                    File.Delete(f);
+                    freed += length;
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+            return freed;
+        }
+
+        /// <summary>The bytes the VM's translated code takes on Windows.</summary>
+        public long CodeBytes()
+        {
+            long bytes = 0;
+            foreach (string f in new[] { CodeFile, CodeFile + ".old" })
+            {
+                try
+                {
+                    var info = new FileInfo(f);
+                    if (info.Exists)
+                        bytes += info.Length;
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+            return bytes;
+        }
 
         /// <summary>Whether Install.cmd finished, or vMac-M made the VM from another one.</summary>
         public bool IsReady => File.Exists(Path.Combine(Dir, "ready.txt"));

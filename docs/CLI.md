@@ -196,6 +196,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--resolution WxH` | the size each window opens at, such as `1920x1080` |
 | `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
 | `--display-rest on\|off` | the display runs at one picture a second while nobody looks at it: the VM has no window, or Coherence shows no window of macOS (on). Off for a VM whose jobs test Mac apps by their windows. |
+| `--keep-code on\|off` | QEMU keeps the code it translated for macOS's programs in a file of the VM, up to 4 GB, and takes it from there at the next start (on). `off` also deletes the file of a VM that is shut down. |
 | `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, `monitor`, `power-saving`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own; `monitor` takes the one that drives the screen the VM's window opens on; `power-saving` takes the processor's own first. |
 | `--display-colors auto\|srgb\|p3` | the colors of macOS's display. `auto`: Display P3 on a screen whose colors Windows manages (HDR or automatic color management is on), else sRGB. `p3` suits a wide color screen that Windows does not manage. |
 | `--variable-refresh auto\|off\|LOW-HIGH` | whether a G-SYNC, FreeSync or Adaptive-Sync screen that the VM's window covers refreshes as macOS's pictures come (`auto`). A range such as `48-144` names the rates of a screen that Windows does not tell them of. |
@@ -737,6 +738,7 @@ Disk cleanup: what vMac-M leaves on Windows, and caches, logs and build data in 
 | `partial` | Windows: unfinished downloads | no |
 | `installers` | Windows: downloaded macOS installers | no |
 | `cache` | Windows: graphics caches | no |
+| `code` | Windows: the translated code of the VMs that are shut down, and of jobs while none runs | no |
 | `caches` | macOS: caches of apps and of macOS | yes |
 | `logs` | macOS: logs and crash reports | yes |
 | `xcode` | macOS: Xcode's build data and simulator caches | yes |

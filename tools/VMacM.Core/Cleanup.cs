@@ -85,6 +85,12 @@ namespace VMacM
                 Id = "cache", Title = "Graphics caches", Recommended = false,
                 Detail = "macOS's shaders as the graphics driver compiled them: each is compiled again at its next use", Bytes = CacheFiles().Sum(Size),
             });
+            items.Add(new CleanupItem
+            {
+                Id = "code", Title = "Translated code", Recommended = false,
+                Detail = "What QEMU translated of macOS's programs, kept for VMs that are off and for jobs: translated again as they next run, so each program's first run takes longer once",
+                Bytes = Vm.All(true).Where(v => !v.IsRunning).Sum(v => v.CodeBytes()) + SharedCode().Sum(Size),
+            });
             return items;
         }
 
@@ -155,6 +161,13 @@ namespace VMacM
                         break;
                     case "cache":
                         freed += Delete(CacheFiles());
+                        break;
+                    case "code":
+                        // A VM that runs has its file open, and goes on with it.
+                        foreach (Vm vm in Vm.All(true).Where(v => !v.IsRunning))
+                            freed += vm.DeleteCode();
+                        if (SharedCode().Any())
+                            freed += Vm.DeleteSharedCode();
                         break;
                     default:
                         throw new VMacException($"Disk cleanup has nothing named {id}.");
@@ -312,6 +325,10 @@ namespace VMacM
                     if (!f.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
                         yield return f;
         }
+
+        /// <summary>The translated code that jobs share, while no VM of a job runs: such a VM has one of the files open.</summary>
+        static IEnumerable<string> SharedCode() =>
+            Vm.All(true).Any(v => v.IsRunning && v.Settings.Job != null) ? Enumerable.Empty<string>() : Vm.SharedCodeFiles();
 
         static IEnumerable<string> CacheFiles()
         {

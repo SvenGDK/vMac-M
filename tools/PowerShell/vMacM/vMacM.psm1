@@ -689,6 +689,8 @@ function ConvertTo-VMacVM {
         Disk               = Get-Text $Json 'disk'
         DiskFormat         = Get-Text $Json 'diskFormat'
         DiskBytes          = $bytes
+        KeepCode           = [bool](Get-Field $Json 'keepCode' $false)
+        CodeBytes          = [long](Get-Field $Json 'codeBytesOnWindows' 0)
         SshPort            = [int](Get-Field $Json 'sshPort' 0)
         AutostartDelay     = [int](Get-Field $Json 'autostartDelay' 0)
         SharedClipboard    = [bool](Get-Field $Json 'sharedClipboard' $false)
@@ -2283,6 +2285,10 @@ function Set-VMac {
     processors and the graphics adapter to builds: with no window, or in Coherence with no window
     of macOS open. $true or $false; $false keeps the display at its rate, as tests that drive a
     Mac app by its windows need it in a VM with no window.
+    .PARAMETER KeepCode
+    QEMU keeps the code it translated of macOS's programs in the VM's folder, up to 4 GB, and
+    takes it from there instead of translating it again: a program's first run after a start of
+    the VM takes less time. $true or $false; $false deletes what was kept.
     .PARAMETER Gpu
     The graphics adapter of this PC that draws macOS's screen and decodes and encodes its video:
     auto, monitor, power-saving, or its number or name, as Get-VMacHost shows them in
@@ -2395,6 +2401,8 @@ function Set-VMac {
 
         [bool]$DisplayRest,
 
+        [bool]$KeepCode,
+
         [Alias('GraphicsAdapter')]
         [string]$Gpu,
 
@@ -2463,6 +2471,7 @@ function Set-VMac {
             SharedClipboard = '--shared-clipboard'; DragAndDrop = '--drag-and-drop'; WindowSurfaces = '--window-surfaces'
             OpenInWindows = '--open-in-windows'; Docker = '--docker'
             RollbackMode = '--rollback-mode'; FileHistory = '--file-history'; Template = '--template'; SmartCardExclusive = '--smart-card-exclusive'
+            KeepCode = '--keep-code'
         }
         foreach ($parameter in $texts.Keys) {
             if ($PSBoundParameters.ContainsKey($parameter)) { Add-VMacOption $options $texts[$parameter] ([string]$PSBoundParameters[$parameter]); $changed.Add($parameter) }
@@ -4982,8 +4991,8 @@ function Clear-VMacDisk {
     .PARAMETER Include
     What to delete beyond the parts it deletes by itself: trash (the Trash of every macOS user),
     installers (downloaded macOS installers), partial (unfinished downloads), cache (graphics
-    caches), or all. It takes jobs (what jobs left behind) too, which it deletes by itself in
-    any case.
+    caches), code (the translated code kept for VMs that are off), or all. It takes jobs (what
+    jobs left behind) too, which it deletes by itself in any case.
     .EXAMPLE
     Clear-VMacDisk -Measure | Format-Table Place, Id, Selected, Size, Title
 
@@ -5012,7 +5021,7 @@ function Clear-VMacDisk {
 
         [switch]$Measure,
 
-        [ValidateSet('all', 'trash', 'installers', 'partial', 'cache', 'jobs')]
+        [ValidateSet('all', 'trash', 'installers', 'partial', 'cache', 'code', 'jobs')]
         [string[]]$Include
     )
     process {

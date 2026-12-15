@@ -41,6 +41,8 @@ A template for jobs has vMac-M's tools in it and, for most builds, an account th
 
 On a PC that does nothing else, macOS answers about half a minute after a clone starts, and its user is signed in half a minute after that: a job that printed macOS's version ended 97 seconds after its command. While other VMs work, a start took two to five minutes on the test PC: an emulated processor shares the PC's with them. A job that must begin at once takes a VM that [stands by](#simulators-that-are-ready).
 
+QEMU keeps the code it translates for macOS's programs, so that a program's first run takes less time. The clones of a template share one file of it (`data\bases\code`): each job starts with what the jobs before it translated, and the first job after a new template translates everything itself. `vmacmctl set TEMPLATE --keep-code off` leaves it out for a template's jobs; [GUIDE.md](GUIDE.md#translated-code) has the details.
+
 A job whose program is cut off, by a restart of Windows or a build agent that kills it, leaves its clone behind. The next `run-job` deletes such clones, and so do vMac-M's service at its start and `vmacmsrvctl cleanup`.
 
 ## Signing certificates for one build

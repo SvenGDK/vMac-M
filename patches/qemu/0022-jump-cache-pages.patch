@@ -1,0 +1,34 @@
+The flush of a page forgets the jump targets of that page alone.
+
+The jump cache keeps the entries of a page next to each other, in a block of 1024 entries that
+all pages with the same address bits above the cache's size share: 128 blocks in all. A flush of
+one page cleared its whole block, and with it the jump targets of a 128th of all pages, each of
+which the slow path then looked up again. A start of macOS flushes single pages with code
+270,000 times. The flush now clears the entries whose PC lies in the flushed page.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 26c4825..6f162ce 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -286,9 +286,16 @@ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page, unsigned i)
+ 
+     tlb_stat(cpu, TLB_STAT_CODE_PAGE);
+     for (unsigned k = 0; k < n; k++) {
+-        /* Of no generation, for tb_lookup_again() */
+-        qatomic_set(&jc->array[first + k].tag,
+-                    TB_JMP_CONTEXT(jc->array[first + k].tag));
++        CPUJumpCacheEntry *e = &jc->array[first + k];
++
++        /*
++         * The page's entries are among these, with those of every other page
++         * whose PCs are the same above the cache's size: the others stay.
++         * Of no generation, for tb_lookup_again().
++         */
++        if ((e->pc & TARGET_PAGE_MASK) == page) {
++            qatomic_set(&e->tag, TB_JMP_CONTEXT(e->tag));
++        }
+     }
+     jc->pages[i] = TB_JMP_PAGE_GONE;
+     jc->last_page = -1;

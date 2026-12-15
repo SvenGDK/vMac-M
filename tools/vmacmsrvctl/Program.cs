@@ -336,7 +336,7 @@ namespace VMacM.Vmacmsrvctl
 
         // ------------------------------------------------------------ cleanup
 
-        static readonly string[] Optional = { "trash", "installers", "partial", "cache" };
+        static readonly string[] Optional = { "trash", "installers", "partial", "cache", "code" };
 
         static int Cleanup(Args a)
         {

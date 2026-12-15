@@ -1,0 +1,721 @@
+Vector arithmetic without a call.
+
+Since patch 0004 the PC's vector unit computes what macOS computes with vectors of
+floating-point numbers, inside the helper function of each instruction. The call and the
+helper's work around the one instruction that computes took 3 ns, where translated code adds
+vectors of integers by itself in a quarter of a nanosecond. Machine learning code consists of
+these instructions: text recognition spent 40 % of QEMU's time in the helper of one of them,
+FMLA by element.
+
+- The new op host_vec_fp (x86-64 with FMA) has the translated code itself compute FADD, FSUB,
+  FMUL, FMLA and FMLS on vectors of four single or two double numbers in the vCPU's vector
+  registers, also where one element of the second vector serves for all (FMUL, FMLA and FMLS
+  by element).
+- It computes where the guest's status asks for what the host does anyway (rounding to
+  nearest, nothing flushed to zero) and has an inexact result noted already: one comparison.
+- The result tells whether the guest would compute the same and note nothing more: no NaN and
+  no infinity in it, and for a product no number as small as the smallest normal one unless a
+  factor is zero. A sum or difference that small is always exact. A first version read the
+  host's exception flags after each instruction, as the helper does; that read (stmxcsr) waits
+  for all computing before it and took 0.6 of 1.1 ns.
+- In every other case the code calls the helper as before, which computes all of it anew.
+
+Measured: FADD 2.9 ns to 0.5 ns, FMUL 3.2 to 0.8, FMLA whose result feeds the next 3.1 to 1.7.
+Recognizing what a page shows takes 1.5 s, not 1.9 s. A test program feeds 22 instructions with
+random and special numbers under changing rounding modes and hashes every result and every
+flag: the hashes of 8 seeds, 300,000 rounds each, are those of the helpers.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index f7bbd4f..d86a3eb 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1184,6 +1184,14 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+     tcg_helper_slots_fill(cpu->neg.helpers);
+     cpu->neg.tb_leave[0] = tcg_code_gen_tb_ret;
+     cpu->neg.tb_leave[1] = tcg_code_gen_epilogue;
++    for (int i = 0; i < 4; i++) {
++        cpu->neg.f32_abs[i] = INT32_MAX;
++        cpu->neg.f32_min[i] = 0x00800000;
++        cpu->neg.f32_inf[i] = 0x7f800000;
++        cpu->neg.f64_abs[i / 2] = INT64_MAX;
++        cpu->neg.f64_min[i / 2] = 0x0010000000000000ull;
++        cpu->neg.f64_inf[i / 2] = 0x7ff0000000000000ull;
++    }
+ 
+     cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
+     cpu->neg.jmp_cache = cpu->tb_jmp_cache->array;
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 11b928c..8c88b88 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -524,6 +524,13 @@ typedef struct CPUNegativeOffsetState {
+      */
+     const void *tb_leave[2];
+     uint32_t jmp_gen[2];
++    /*
++     * For generated code that computes with the host's vector unit: the bits
++     * of a number without its sign, the smallest normal number and infinity,
++     * of 32 bits four times and of 64 bits twice (the op host_vec_fp).
++     */
++    uint32_t f32_abs[4], f32_min[4], f32_inf[4];
++    uint64_t f64_abs[2], f64_min[2], f64_inf[2];
+     IcountDecr icount_decr;
+     bool can_do_io;
+ } CPUNegativeOffsetState;
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index 3aa83b2..0438275 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -151,6 +151,33 @@ static inline bool tcg_has_qemu_probe(void)
+ #endif
+ }
+ 
++/**
++ * tcg_gen_host_vec_fp() - arithmetic on vectors of floating-point numbers
++ * @kind: what is computed
++ * @is_double: on two numbers of 64 bits; else on four of 32
++ * @index: the element of the vector at @m_ofs to use for all, or -1
++ * @d_ofs, @n_ofs, @m_ofs: the offsets from env of the vectors of 16 bytes
++ * @status_ofs: the offset from env of the float_status
++ * @helper: the instruction's helper
++ * @four: the helper takes the address of d a second time, behind m's
++ * @desc: the helper's last argument
++ * @mask, @want: the first 8 bytes of the float_status under @mask are @want
++ *               where the host computes as the guest does
++ *
++ * The host's vector unit rounds to nearest and flushes nothing.  Where the
++ * guest's status is the same and has an inexact result noted already (@mask,
++ * @want), the generated code computes with it, and stores the result where
++ * that shows that the guest has nothing else to note and would compute the
++ * same.  In every other case it calls @helper, which computes all of it anew.
++ * Only where tcg_has_host_vec_fp().
++ */
++void tcg_gen_host_vec_fp(TCGVecFPKind kind, bool is_double, int index,
++                         intptr_t d_ofs, intptr_t n_ofs, intptr_t m_ofs,
++                         intptr_t status_ofs, const TCGHelperInfo *helper,
++                         bool four, uint32_t desc, uint64_t mask,
++                         uint64_t want);
++bool tcg_has_host_vec_fp(void);
++
+ void tcg_gen_goto_cached(TCGv_i64 pc, uint32_t context, intptr_t gen_ofs,
+                          intptr_t cache_ofs, unsigned bits);
+ 
+diff --git a/include/tcg/tcg-opc.h b/include/tcg/tcg-opc.h
+index 46d1db6..ff897c2 100644
+--- a/include/tcg/tcg-opc.h
++++ b/include/tcg/tcg-opc.h
+@@ -142,6 +142,13 @@ DEF(host_cmpxchg, 1, 3, 0, TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+  */
+ DEF(goto_cached, 0, 1, 4, TCG_OPF_BB_END)
+ 
++/*
++ * Arithmetic on vectors of floating-point numbers in the CPU's state: by the
++ * host's vector unit where that gives the guest's result and flags, and by
++ * the helper of the same instruction elsewhere (tcg_gen_host_vec_fp).
++ */
++DEF(host_vec_fp, 0, 0, 8, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
++
+ /* The host's address of guest memory that the ops after it access directly. */
+ DEF(qemu_probe, 1, 1, 2, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
+ DEF(qemu_ld, 1, 1, 1, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 9a7c25f..8bcfb7c 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -483,6 +483,27 @@ extern __thread TCGContext *tcg_ctx;
+ #define TCG_PROBE_MMU_SHIFT     24
+ #define TCG_PROBE_STORE         0x80000000u
+ 
++/*
++ * The op host_vec_fp: what it computes, and its first argument, which has
++ * that with the size of the numbers, the element of the second vector to use
++ * for all (one more than its index, or 0 for each its own), whether the helper
++ * takes the vector that is added to as an argument of its own, and the
++ * helper's slot.
++ */
++typedef enum TCGVecFPKind {
++    TCG_VEC_FP_ADD,         /* d = n + m */
++    TCG_VEC_FP_SUB,         /* d = n - m */
++    TCG_VEC_FP_MUL,         /* d = n * m */
++    TCG_VEC_FP_MULADD,      /* d = d + n * m, rounded once */
++    TCG_VEC_FP_MULSUB,      /* d = d - n * m, rounded once */
++} TCGVecFPKind;
++
++#define TCG_VEC_FP_KIND_MASK    0xf
++#define TCG_VEC_FP_DOUBLE       0x10
++#define TCG_VEC_FP_FOUR         0x20
++#define TCG_VEC_FP_INDEX_SHIFT  8
++#define TCG_VEC_FP_SLOT_SHIFT   16
++
+ extern const void *tcg_code_gen_epilogue;
+ /* The epilogue's entry for a TB that returns a value: tcg_out_exit_tb(). */
+ extern const void *tcg_code_gen_tb_ret;
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 12ff6a9..ddb2250 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -86,6 +86,42 @@ static TCGv_i32 cpu_cc_op;
+ static TCGv_i64 cpu_cc_a, cpu_cc_b, cpu_cc_c;
+ 
+ /* initialize TCG globals.  */
++/*
++ * Vector arithmetic with the host's vector unit (the op host_vec_fp): what
++ * of a float_status must be how, for the host to compute as the guest does.
++ * That is what vec_fp_accel_start() asks of it for the helpers (rounding to
++ * nearest, nothing flushed, tininess before rounding), and an inexact result
++ * noted already, so that the generated code never has one to note.  Both are
++ * 0 where this is not all in the status' first 8 bytes.
++ */
++static uint64_t vec_fp_mask, vec_fp_want;
++
++static void vec_fp_status_init(void)
++{
++    float_status all = { }, want = { };
++    uint8_t bytes[sizeof(float_status)];
++
++    all.float_exception_flags = float_flag_inexact;
++    all.float_rounding_mode = float_round_nearest_even_max;
++    all.flush_to_zero = true;
++    all.flush_inputs_to_zero = true;
++    all.tininess_before_rounding = true;
++    QEMU_BUILD_BUG_ON(float_round_nearest_even_max != 7);
++
++    want.float_exception_flags = float_flag_inexact;
++    want.float_rounding_mode = float_round_nearest_even;
++    want.tininess_before_rounding = true;
++
++    memcpy(bytes, &all, sizeof(all));
++    for (size_t i = 8; i < sizeof(bytes); i++) {
++        if (bytes[i]) {
++            return;
++        }
++    }
++    memcpy(&vec_fp_mask, &all, MIN(8, sizeof(all)));
++    memcpy(&vec_fp_want, &want, MIN(8, sizeof(want)));
++}
++
+ void a64_translate_init(void)
+ {
+     static const char gcspr_names[4][12] = {
+@@ -94,6 +130,8 @@ void a64_translate_init(void)
+ 
+     int i;
+ 
++    vec_fp_status_init();
++
+     cpu_pc = tcg_global_mem_new_i64(tcg_env,
+                                     offsetof(CPUARMState, pc),
+                                     "pc");
+@@ -7833,6 +7871,33 @@ TRANS(CMHS_s, do_cmop_d, a, TCG_COND_GEU)
+ TRANS(CMEQ_s, do_cmop_d, a, TCG_COND_EQ)
+ TRANS(CMTST_s, do_cmop_d, a, TCG_COND_TSTNE)
+ 
++/*
++ * An instruction on vectors of floating-point numbers that the host computes
++ * as the guest does, in a row of host instructions instead of a helper's
++ * call: where the vectors have 16 bytes of single or double numbers, and
++ * nothing behind them that the instruction clears.  False elsewhere, and for
++ * the alternate behaviours of FPCR.AH: the caller has the helper called.
++ * @index: the element of the second vector to use for all, or -1.
++ * @four: @helper takes the vector that is added to a second time.
++ */
++static bool gen_host_vec_fp(DisasContext *s, TCGVecFPKind kind, MemOp esz,
++                            bool q, int rd, int rn, int rm, int index,
++                            const TCGHelperInfo *helper, bool four)
++{
++    if (!vec_fp_mask || !q || esz < MO_32 || s->fpcr_ah ||
++        vec_full_reg_size(s) != 16 || !tcg_has_host_vec_fp()) {
++        return false;
++    }
++    tcg_gen_host_vec_fp(kind, esz == MO_64, index,
++                        vec_full_reg_offset(s, rd),
++                        vec_full_reg_offset(s, rn),
++                        vec_full_reg_offset(s, rm),
++                        offsetof(CPUARMState, vfp.fp_status[FPST_A64]),
++                        helper, four, simd_desc(16, 16, MAX(index, 0)),
++                        vec_fp_mask, vec_fp_want);
++    return true;
++}
++
+ static bool do_fp3_vector_with_fpsttype(DisasContext *s, arg_qrrr_e *a,
+                                         int data,
+                                         gen_helper_gvec_3_ptr * const fns[3],
+@@ -7865,6 +7930,31 @@ static bool do_fp3_vector_2fn(DisasContext *s, arg_qrrr_e *a, int data,
+     return do_fp3_vector(s, a, data, s->fpcr_ah ? fah : fnormal);
+ }
+ 
++/*
++ * As do_fp3_vector(), for what the host's vector unit computes too:
++ * @single and @dbl are the helpers of @fns for these two sizes.
++ */
++static bool do_fp3_vector_host(DisasContext *s, arg_qrrr_e *a,
++                               TCGVecFPKind kind,
++                               gen_helper_gvec_3_ptr * const fns[3],
++                               const TCGHelperInfo *single,
++                               const TCGHelperInfo *dbl)
++{
++    MemOp esz = a->esz;
++    int check = fp_access_check_vector_hsd(s, a->q, esz);
++
++    if (check <= 0) {
++        return check == 0;
++    }
++    if (!gen_host_vec_fp(s, kind, esz, a->q, a->rd, a->rn, a->rm, -1,
++                         esz == MO_64 ? dbl : single, false)) {
++        gen_gvec_op3_fpst(s, a->q, a->rd, a->rn, a->rm,
++                          esz == MO_16 ? FPST_A64_F16 : FPST_A64,
++                          0, fns[esz - 1]);
++    }
++    return true;
++}
++
+ static bool do_fp3_vector_ah_2fn(DisasContext *s, arg_qrrr_e *a, int data,
+                                  gen_helper_gvec_3_ptr * const fnormal[3],
+                                  gen_helper_gvec_3_ptr * const fah[3])
+@@ -7878,14 +7968,16 @@ static gen_helper_gvec_3_ptr * const f_vector_fadd[3] = {
+     gen_helper_gvec_fadd_s,
+     gen_helper_gvec_fadd_d,
+ };
+-TRANS(FADD_v, do_fp3_vector, a, 0, f_vector_fadd)
++TRANS(FADD_v, do_fp3_vector_host, a, TCG_VEC_FP_ADD, f_vector_fadd,
++      &HELPER_INFO(gvec_fadd_s), &HELPER_INFO(gvec_fadd_d))
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_fsub[3] = {
+     gen_helper_gvec_fsub_h,
+     gen_helper_gvec_fsub_s,
+     gen_helper_gvec_fsub_d,
+ };
+-TRANS(FSUB_v, do_fp3_vector, a, 0, f_vector_fsub)
++TRANS(FSUB_v, do_fp3_vector_host, a, TCG_VEC_FP_SUB, f_vector_fsub,
++      &HELPER_INFO(gvec_fsub_s), &HELPER_INFO(gvec_fsub_d))
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_fdiv[3] = {
+     gen_helper_gvec_fdiv_h,
+@@ -7899,7 +7991,8 @@ static gen_helper_gvec_3_ptr * const f_vector_fmul[3] = {
+     gen_helper_gvec_fmul_s,
+     gen_helper_gvec_fmul_d,
+ };
+-TRANS(FMUL_v, do_fp3_vector, a, 0, f_vector_fmul)
++TRANS(FMUL_v, do_fp3_vector_host, a, TCG_VEC_FP_MUL, f_vector_fmul,
++      &HELPER_INFO(gvec_fmul_s), &HELPER_INFO(gvec_fmul_d))
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_fmax[3] = {
+     gen_helper_gvec_fmax_h,
+@@ -7951,7 +8044,8 @@ static gen_helper_gvec_3_ptr * const f_vector_fmla[3] = {
+     gen_helper_gvec_vfma_s,
+     gen_helper_gvec_vfma_d,
+ };
+-TRANS(FMLA_v, do_fp3_vector, a, 0, f_vector_fmla)
++TRANS(FMLA_v, do_fp3_vector_host, a, TCG_VEC_FP_MULADD, f_vector_fmla,
++      &HELPER_INFO(gvec_vfma_s), &HELPER_INFO(gvec_vfma_d))
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_fmls[3] = {
+     gen_helper_gvec_vfms_h,
+@@ -7963,7 +8057,18 @@ static gen_helper_gvec_3_ptr * const f_vector_fmls_ah[3] = {
+     gen_helper_gvec_ah_vfms_s,
+     gen_helper_gvec_ah_vfms_d,
+ };
+-TRANS(FMLS_v, do_fp3_vector_2fn, a, 0, f_vector_fmls, f_vector_fmls_ah)
++
++static bool do_fmls_vector(DisasContext *s, arg_qrrr_e *a)
++{
++    if (s->fpcr_ah) {
++        return do_fp3_vector(s, a, 0, f_vector_fmls_ah);
++    }
++    return do_fp3_vector_host(s, a, TCG_VEC_FP_MULSUB, f_vector_fmls,
++                              &HELPER_INFO(gvec_vfms_s),
++                              &HELPER_INFO(gvec_vfms_d));
++}
++
++TRANS(FMLS_v, do_fmls_vector, a)
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_fcmeq[3] = {
+     gen_helper_gvec_fceq_h,
+@@ -8870,7 +8975,27 @@ static gen_helper_gvec_3_ptr * const f_vector_idx_fmul[3] = {
+     gen_helper_gvec_fmul_idx_s,
+     gen_helper_gvec_fmul_idx_d,
+ };
+-TRANS(FMUL_vi, do_fp3_vector_idx, a, f_vector_idx_fmul)
++
++static bool do_fmul_vector_idx(DisasContext *s, arg_qrrx_e *a)
++{
++    MemOp esz = a->esz;
++    int check = fp_access_check_vector_hsd(s, a->q, esz);
++
++    if (check <= 0) {
++        return check == 0;
++    }
++    if (!gen_host_vec_fp(s, TCG_VEC_FP_MUL, esz, a->q, a->rd, a->rn, a->rm,
++                         a->idx, esz == MO_64 ? &HELPER_INFO(gvec_fmul_idx_d)
++                                              : &HELPER_INFO(gvec_fmul_idx_s),
++                         false)) {
++        gen_gvec_op3_fpst(s, a->q, a->rd, a->rn, a->rm,
++                          esz == MO_16 ? FPST_A64_F16 : FPST_A64,
++                          a->idx, f_vector_idx_fmul[esz - 1]);
++    }
++    return true;
++}
++
++TRANS(FMUL_vi, do_fmul_vector_idx, a)
+ 
+ static gen_helper_gvec_3_ptr * const f_vector_idx_fmulx[3] = {
+     gen_helper_gvec_fmulx_idx_h,
+@@ -8892,6 +9017,10 @@ static bool do_fmla_vector_idx(DisasContext *s, arg_qrrx_e *a, bool neg)
+           gen_helper_gvec_ah_fmls_idx_s,
+           gen_helper_gvec_ah_fmls_idx_d },
+     };
++    static const TCGHelperInfo * const infos[2][2] = {
++        { &HELPER_INFO(gvec_fmla_idx_s), &HELPER_INFO(gvec_fmla_idx_d) },
++        { &HELPER_INFO(gvec_fmls_idx_s), &HELPER_INFO(gvec_fmls_idx_d) },
++    };
+     MemOp esz = a->esz;
+     int check = fp_access_check_vector_hsd(s, a->q, esz);
+ 
+@@ -8899,6 +9028,12 @@ static bool do_fmla_vector_idx(DisasContext *s, arg_qrrx_e *a, bool neg)
+         return check == 0;
+     }
+ 
++    if (esz >= MO_32 &&
++        gen_host_vec_fp(s, neg ? TCG_VEC_FP_MULSUB : TCG_VEC_FP_MULADD, esz,
++                        a->q, a->rd, a->rn, a->rm, a->idx,
++                        infos[neg][esz - MO_32], true)) {
++        return true;
++    }
+     gen_gvec_op4_fpst(s, a->q, a->rd, a->rn, a->rm, a->rd,
+                       esz == MO_16 ? FPST_A64_F16 : FPST_A64,
+                       a->idx, fns[neg ? 1 + s->fpcr_ah : 0][esz - 1]);
+diff --git a/tcg/optimize.c b/tcg/optimize.c
+index 5bed130..8377958 100644
+--- a/tcg/optimize.c
++++ b/tcg/optimize.c
+@@ -3413,6 +3413,11 @@ void tcg_optimize(TCGContext *s)
+             finish_ebb(&ctx);
+             done = true;
+             break;
++        case INDEX_op_host_vec_fp:
++            /* As a helper's call: it writes a vector, and may the status. */
++            remove_mem_copy_all(&ctx);
++            done = finish_folding(&ctx, op);
++            break;
+         case INDEX_op_qemu_probe:
+             /* The ops after it touch guest memory: no barrier is merged. */
+             ctx.prev_mb = NULL;
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index a88c103..4228c98 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -1854,6 +1854,30 @@ void tcg_gen_qemu_probe(TCGv_ptr host, TCGv_i64 addr, unsigned span,
+                 mmu_idx << TCG_PROBE_MMU_SHIFT | (store ? TCG_PROBE_STORE : 0));
+ }
+ 
++void tcg_gen_host_vec_fp(TCGVecFPKind kind, bool is_double, int index,
++                         intptr_t d_ofs, intptr_t n_ofs, intptr_t m_ofs,
++                         intptr_t status_ofs, const TCGHelperInfo *helper,
++                         bool four, uint32_t desc, uint64_t mask,
++                         uint64_t want)
++{
++    TCGOp *op = tcg_emit_op(INDEX_op_host_vec_fp, 8);
++
++    tcg_debug_assert(index >= -1 && index < (is_double ? 2 : 4) &&
++                     helper->slot != 0);
++    TCGOP_TYPE(op) = TCG_TYPE_I64;
++    op->args[0] = kind | (is_double ? TCG_VEC_FP_DOUBLE : 0) |
++                  (four ? TCG_VEC_FP_FOUR : 0) |
++                  (index + 1) << TCG_VEC_FP_INDEX_SHIFT |
++                  (TCGArg)helper->slot << TCG_VEC_FP_SLOT_SHIFT;
++    op->args[1] = d_ofs;
++    op->args[2] = n_ofs;
++    op->args[3] = m_ofs;
++    op->args[4] = status_ofs;
++    op->args[5] = desc;
++    op->args[6] = mask;
++    op->args[7] = want;
++}
++
+ void tcg_gen_goto_cached(TCGv_i64 pc, uint32_t context, intptr_t gen_ofs,
+                          intptr_t cache_ofs, unsigned bits)
+ {
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index ad4383e..6b2d738 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -148,6 +148,10 @@ static void tcg_out_goto_cached(TCGContext *s, TCGReg pc, uint32_t context,
+                                 intptr_t gen_ofs, intptr_t cache_ofs,
+                                 unsigned bits);
+ #endif
++#ifdef TCG_TARGET_HAS_HOST_VEC_FP
++static bool tcg_target_has_host_vec_fp(void);
++static void tcg_out_host_vec_fp(TCGContext *s, const TCGArg *args);
++#endif
+ static void tcg_out_mb(TCGContext *s, unsigned bar);
+ static void tcg_out_br(TCGContext *s, TCGLabel *l);
+ static void tcg_out_set_carry(TCGContext *s);
+@@ -326,6 +330,15 @@ static void tcg_helper_slots_init(void)
+     tcg_n_helper_slots = TCG_SLOT_HELPERS + n;
+ }
+ 
++bool tcg_has_host_vec_fp(void)
++{
++#ifdef TCG_TARGET_HAS_HOST_VEC_FP
++    return tcg_target_has_host_vec_fp();
++#else
++    return false;
++#endif
++}
++
+ void tcg_helper_slots_fill(void **slots)
+ {
+     memcpy(slots, tcg_helper_slots, sizeof(tcg_helper_slots));
+@@ -2522,6 +2535,9 @@ bool tcg_op_supported(TCGOpcode op, TCGType type, unsigned flags)
+         return false;
+ #endif
+ 
++    case INDEX_op_host_vec_fp:
++        return tcg_has_host_vec_fp();
++
+     case INDEX_op_qemu_ld:
+     case INDEX_op_qemu_st:
+         tcg_debug_assert(type <= TCG_TYPE_REG);
+@@ -6987,6 +7003,22 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+         case INDEX_op_mb:
+             tcg_out_mb(s, op->args[0]);
+             break;
++#ifdef TCG_TARGET_HAS_HOST_VEC_FP
++        case INDEX_op_host_vec_fp:
++            /*
++             * As an op that calls a helper: nothing lives in a register
++             * that a call may change, and the globals are in memory.
++             */
++            assert_carry_dead(s);
++            for (i = 0; i < TCG_TARGET_NB_REGS; i++) {
++                if (tcg_regset_test_reg(tcg_target_call_clobber_regs, i)) {
++                    tcg_reg_free(s, i, s->reserved_regs);
++                }
++            }
++            sync_globals(s, s->reserved_regs);
++            tcg_out_host_vec_fp(s, op->args);
++            break;
++#endif
+         default:
+         do_default:
+             /* Sanity check that we've not introduced any unhandled opcodes. */
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index 1393e9a..050bfa0 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -401,6 +401,23 @@ static bool tcg_target_const_match(int64_t val, int ct,
+ #define OPC_VPINSRB     (0x20 | P_EXT3A | P_DATA16)
+ #define OPC_VPINSRW     (0xc4 | P_EXT | P_DATA16)
+ #define OPC_VBROADCASTSS (0x18 | P_EXT38 | P_DATA16)
++/* Floating point on vectors, for tcg_out_host_vec_fp(): add P_DATA16 for pd */
++#define OPC_ADDPS       (0x58 | P_EXT)
++#define OPC_MULPS       (0x59 | P_EXT)
++#define OPC_SUBPS       (0x5c | P_EXT)
++#define OPC_ANDPS       (0x54 | P_EXT)
++#define OPC_ANDNPS      (0x55 | P_EXT)
++#define OPC_ORPS        (0x56 | P_EXT)
++#define OPC_XORPS       (0x57 | P_EXT)
++#define OPC_CMPPS       (0xc2 | P_EXT)
++#define OPC_MOVMSKPS    (0x50 | P_EXT)
++/* add P_VEXW for pd */
++#define OPC_VFMADD231PS (0xb8 | P_EXT38 | P_DATA16)
++#define OPC_VFNMADD231PS (0xbc | P_EXT38 | P_DATA16)
++/* What CMPPS compares for: equal, less or equal, not less; none signals */
++#define CMPPS_EQ        0x00
++#define CMPPS_LE        0x12
++#define CMPPS_NLT       0x15
+ #define OPC_VBROADCASTSD (0x19 | P_EXT38 | P_DATA16)
+ #define OPC_VPBROADCASTB (0x78 | P_EXT38 | P_DATA16)
+ #define OPC_VPBROADCASTW (0x79 | P_EXT38 | P_DATA16)
+@@ -2450,6 +2467,177 @@ static void tcg_out_qemu_probe_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     tcg_out_jmp(s, l->raddr);
+ }
+ 
++static bool tcg_target_has_host_vec_fp(void)
++{
++    /* The multiply-add that rounds once; every processor with it has AVX. */
++    return (cpuinfo & CPUINFO_FMA) != 0;
++}
++
++/* The @i-th argument of a helper's call: the address @ofs from env. */
++static void tcg_out_arg_env_addr(TCGContext *s, int i, intptr_t ofs)
++{
++    if (i < ARRAY_SIZE(tcg_target_call_iarg_regs)) {
++        tcg_out_modrm_offset(s, OPC_LEA | P_REXW,
++                             tcg_target_call_iarg_regs[i], TCG_AREG0, ofs);
++    } else {
++        tcg_out_modrm_offset(s, OPC_LEA | P_REXW, TCG_REG_RAX, TCG_AREG0, ofs);
++        tcg_out_st(s, TCG_TYPE_I64, TCG_REG_RAX, TCG_REG_CALL_STACK,
++                   TCG_TARGET_CALL_STACK_OFFSET +
++                   (i - (int)ARRAY_SIZE(tcg_target_call_iarg_regs)) * 8);
++    }
++}
++
++/* The same for the number @value. */
++static void tcg_out_arg_number(TCGContext *s, int i, uint32_t value)
++{
++    if (i < ARRAY_SIZE(tcg_target_call_iarg_regs)) {
++        tcg_out_movi(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[i], value);
++    } else {
++        tcg_out_movi(s, TCG_TYPE_I32, TCG_REG_RAX, value);
++        tcg_out_st(s, TCG_TYPE_I64, TCG_REG_RAX, TCG_REG_CALL_STACK,
++                   TCG_TARGET_CALL_STACK_OFFSET +
++                   (i - (int)ARRAY_SIZE(tcg_target_call_iarg_regs)) * 8);
++    }
++}
++
++/*
++ * host_vec_fp (tcg_gen_host_vec_fp): arithmetic on vectors of floating-point
++ * numbers in the CPU's state, with the host's vector unit and without a call.
++ * Every register a call may change is free.
++ *
++ * The guest's status is as the host's (rounding to nearest, nothing flushed)
++ * and has an inexact result noted.  What else the guest could have to note,
++ * and where its result could differ from the host's, shows in the result:
++ *
++ * - A NaN: the guest chooses among NaNs in its own way, and an operation
++ *   that is not valid gives one.
++ * - An infinity: one that came of finite numbers is an overflow.
++ * - Of a product, or a product added to a number: a result no larger than
++ *   the smallest normal number may be an underflow, which the guest sees
++ *   before the result is rounded and the host after.  It is none where a
++ *   factor is zero: the result is then the number added, as it is.
++ *   A sum or difference that small is always exact.
++ *
++ * With none of these in any element the result is stored.  Else the helper
++ * computes all of it anew, by softfloat where it has to.
++ */
++static void tcg_out_host_vec_fp(TCGContext *s, const TCGArg *args)
++{
++    const TCGReg x = TCG_REG_XMM0, y = TCG_REG_XMM1, r = TCG_REG_XMM2;
++    const TCGReg t = TCG_REG_XMM3, u = TCG_REG_XMM4, z = TCG_REG_XMM5;
++    const int neg = -(int)sizeof(CPUNegativeOffsetState);
++    TCGVecFPKind kind = args[0] & TCG_VEC_FP_KIND_MASK;
++    bool dbl = args[0] & TCG_VEC_FP_DOUBLE;
++    int index = (int)((args[0] >> TCG_VEC_FP_INDEX_SHIFT) & 0xff) - 1;
++    unsigned slot = args[0] >> TCG_VEC_FP_SLOT_SHIFT;
++    intptr_t d = args[1], n = args[2], m = args[3], status = args[4];
++    uint64_t mask = args[6], want = args[7];
++    int pd = dbl ? P_DATA16 : 0, w = dbl ? P_VEXW : 0;
++    int abs_ofs = neg + (dbl ? offsetof(CPUNegativeOffsetState, f64_abs)
++                             : offsetof(CPUNegativeOffsetState, f32_abs));
++    int min_ofs = neg + (dbl ? offsetof(CPUNegativeOffsetState, f64_min)
++                             : offsetof(CPUNegativeOffsetState, f32_min));
++    int inf_ofs = neg + (dbl ? offsetof(CPUNegativeOffsetState, f64_inf)
++                             : offsetof(CPUNegativeOffsetState, f32_inf));
++    tcg_insn_unit *slow_status, *slow_result, *done;
++    int i = 0;
++
++    /* The guest's status: as the host's, with an inexact result noted. */
++    if (mask == (uint32_t)mask) {
++        tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_RAX, TCG_AREG0, status);
++        tgen_arithi(s, ARITH_AND, TCG_REG_RAX, (int32_t)mask, 0);
++        tgen_arithi(s, ARITH_CMP, TCG_REG_RAX, (int32_t)want, 0);
++    } else {
++        tcg_out_ld(s, TCG_TYPE_I64, TCG_REG_RAX, TCG_AREG0, status);
++        tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_RCX, mask);
++        tgen_arithr(s, ARITH_AND + P_REXW, TCG_REG_RAX, TCG_REG_RCX);
++        tcg_out_movi(s, TCG_TYPE_I64, TCG_REG_RCX, want);
++        tgen_arithr(s, ARITH_CMP + P_REXW, TCG_REG_RAX, TCG_REG_RCX);
++    }
++    tcg_out_opc(s, OPC_JCC_long + JCC_JNE, 0, 0, 0);
++    slow_status = s->code_ptr;
++    s->code_ptr += 4;
++
++    /* The operands */
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, x, 0, TCG_AREG0, n);
++    if (index < 0) {
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, y, 0, TCG_AREG0, m);
++    } else if (dbl) {
++        tcg_out_vex_modrm_offset(s, OPC_MOVDDUP, y, 0, TCG_AREG0,
++                                 m + index * 8);
++    } else {
++        tcg_out_vex_modrm_offset(s, OPC_VBROADCASTSS, y, 0, TCG_AREG0,
++                                 m + index * 4);
++    }
++
++    /* The result in r, of x and y in this order */
++    switch (kind) {
++    case TCG_VEC_FP_ADD:
++        tcg_out_vex_modrm(s, OPC_ADDPS + pd, r, x, y);
++        break;
++    case TCG_VEC_FP_SUB:
++        tcg_out_vex_modrm(s, OPC_SUBPS + pd, r, x, y);
++        break;
++    case TCG_VEC_FP_MUL:
++        tcg_out_vex_modrm(s, OPC_MULPS + pd, r, x, y);
++        break;
++    case TCG_VEC_FP_MULADD:
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, r, 0, TCG_AREG0, d);
++        tcg_out_vex_modrm(s, OPC_VFMADD231PS + w, r, x, y);
++        break;
++    case TCG_VEC_FP_MULSUB:
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQU_VxWx, r, 0, TCG_AREG0, d);
++        tcg_out_vex_modrm(s, OPC_VFNMADD231PS + w, r, x, y);
++        break;
++    default:
++        g_assert_not_reached();
++    }
++
++    /* t: the elements that are a NaN or an infinity */
++    tcg_out_vex_modrm_offset(s, OPC_ANDPS + pd, u, r, TCG_AREG0, abs_ofs);
++    tcg_out_vex_modrm_offset(s, OPC_CMPPS + pd, t, u, TCG_AREG0, inf_ofs);
++    tcg_out8(s, CMPPS_NLT);
++    if (kind != TCG_VEC_FP_ADD && kind != TCG_VEC_FP_SUB) {
++        /* and those no larger than the smallest normal number ... */
++        tcg_out_vex_modrm_offset(s, OPC_CMPPS + pd, u, u, TCG_AREG0, min_ofs);
++        tcg_out8(s, CMPPS_LE);
++        /* ... where no factor is zero */
++        tcg_out_vex_modrm(s, OPC_XORPS + pd, z, z, z);
++        tcg_out_vex_modrm(s, OPC_CMPPS + pd, x, x, z);
++        tcg_out8(s, CMPPS_EQ);
++        tcg_out_vex_modrm(s, OPC_CMPPS + pd, y, y, z);
++        tcg_out8(s, CMPPS_EQ);
++        tcg_out_vex_modrm(s, OPC_ORPS + pd, x, x, y);
++        tcg_out_vex_modrm(s, OPC_ANDNPS + pd, u, x, u);
++        tcg_out_vex_modrm(s, OPC_ORPS + pd, t, t, u);
++    }
++    tcg_out_vex_modrm(s, OPC_MOVMSKPS + pd, TCG_REG_RAX, 0, t);
++    tcg_out_modrm(s, OPC_TESTL, TCG_REG_RAX, TCG_REG_RAX);
++    tcg_out_opc(s, OPC_JCC_long + JCC_JNE, 0, 0, 0);
++    slow_result = s->code_ptr;
++    s->code_ptr += 4;
++
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, r, 0, TCG_AREG0, d);
++    tcg_out8(s, OPC_JMP_short);
++    done = s->code_ptr++;
++
++    /* The helper, which begins anew and looks at everything. */
++    tcg_patch32(slow_status, s->code_ptr - slow_status - 4);
++    tcg_patch32(slow_result, s->code_ptr - slow_result - 4);
++    tcg_out_arg_env_addr(s, i++, d);
++    tcg_out_arg_env_addr(s, i++, n);
++    tcg_out_arg_env_addr(s, i++, m);
++    if (args[0] & TCG_VEC_FP_FOUR) {
++        tcg_out_arg_env_addr(s, i++, d);
++    }
++    tcg_out_arg_env_addr(s, i++, status);
++    tcg_out_arg_number(s, i++, args[5]);
++    tcg_out_call_slot(s, slot);
++
++    tcg_debug_assert(s->code_ptr - (done + 1) < 128);
++    *done = s->code_ptr - (done + 1);
++}
++
+ /*
+  * A TB leaves for the epilogue through the vCPU's state, which has the
+  * epilogue's two entries (CPUNegativeOffsetState.tb_leave), and tells its own
+diff --git a/tcg/x86_64/tcg-target.h b/tcg/x86_64/tcg-target.h
+index c70e53f..9b4bfc8 100644
+--- a/tcg/x86_64/tcg-target.h
++++ b/tcg/x86_64/tcg-target.h
+@@ -108,4 +108,7 @@ typedef enum {
+ /* The op qemu_probe: one TLB lookup for the memory accesses of a run. */
+ #define TCG_TARGET_HAS_QEMU_PROBE 1
+ 
++/* The op host_vec_fp, where the processor has FMA: tcg_has_host_vec_fp(). */
++#define TCG_TARGET_HAS_HOST_VEC_FP 1
++
+ #endif

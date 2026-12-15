@@ -38,6 +38,7 @@ namespace VMacM.App
         readonly TextBox resolution = new TextBox { Width = 160 };
         readonly ComboBox refresh = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly CheckBox displayRest = new CheckBox { Text = "One picture a second while nobody looks at the screen", AutoSize = true };
+        readonly CheckBox keepCode = new CheckBox { Text = "Keep it for the next start", AutoSize = true };
         // The rates the list offers, in hertz: 0 is the PC's screen's. A rate set by vmacmctl joins them.
         readonly List<int> refreshRates = new List<int> { 60, 120, 0 };
         readonly NumericUpDown ssh = new NumericUpDown { Width = 100, Minimum = 0, Maximum = 65535 };
@@ -180,6 +181,8 @@ namespace VMacM.App
             memory.Maximum = Math.Max(4096, (long)(Native.Memory().TotalPhys / (1024 * 1024)) - 2048);
             Row(g, "Processors", cpus);
             Row(g, "Memory (MB)", memory);
+            Row(g, "Translated code", keepCode, "QEMU translates macOS's programs for the PC's processor as they run. Kept in the VM's folder, up to 4 GB, " +
+                                                "a program's first run after a start of the VM takes less time.");
             Row(g, "Displays", displays, "Each display has a window of its own; Coherence shows the first.");
             Row(g, "Window size", resolution, "WIDTHxHEIGHT in points, such as 1920x1080; macOS follows the window's size.");
             Row(g, "Pictures a second", refresh, "macOS draws one for each while anything on its screen moves. More than 60 take its emulated processor longer than there is time: windows then follow the mouse later.");
@@ -352,6 +355,7 @@ namespace VMacM.App
                 refresh.Items.Add(hz == 0 ? "As many as the PC's screen shows" : hz == VmSettings.DefaultDisplayRefresh ? $"{hz} (recommended)" : hz.ToString(CultureInfo.InvariantCulture));
             refresh.SelectedIndex = refreshRates.IndexOf(s.DisplayRefresh);
             displayRest.Checked = s.DisplayRest;
+            keepCode.Checked = s.KeepCode;
             ssh.Value = vm.SshPort ?? 0;
             gpu.Items.Clear();
             gpu.Items.AddRange(GpuRules.Select(r => (object)r.Text).ToArray());
@@ -500,6 +504,10 @@ namespace VMacM.App
             if (refresh.SelectedIndex >= 0)
                 s.DisplayRefresh = refreshRates[refresh.SelectedIndex];
             s.DisplayRest = displayRest.Checked;
+            // What was kept goes at once where the VM is off; QEMU has the file open while it runs.
+            if (s.KeepCode && !keepCode.Checked && !vm.IsRunning)
+                vm.DeleteCode();
+            s.KeepCode = keepCode.Checked;
             s.Autostart = autostart.SelectedIndex == 1 ? "logon" : autostart.SelectedIndex == 2 ? "service" : "off";
             s.StartupDelay = (int)delay.Value;
             s.ShareClipboard = clipboard.Checked;

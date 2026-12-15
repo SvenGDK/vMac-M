@@ -136,7 +136,7 @@ namespace VMacM
             foreach (string f in Directory.GetFiles(Paths.Long(vm.Dir)))
             {
                 string n = Path.GetFileName(f);
-                if (n.EndsWith(".sock", StringComparison.OrdinalIgnoreCase) || n == "qemu.pid" ||
+                if (n.EndsWith(".sock", StringComparison.OrdinalIgnoreCase) || n == "qemu.pid" || Vm.IsCodeFile(n) ||
                     string.Equals(Path.GetFullPath(Paths.Short(f)), Path.GetFullPath(vm.DiskFile), StringComparison.OrdinalIgnoreCase))
                     continue;
                 string target = Path.Combine(files, n);

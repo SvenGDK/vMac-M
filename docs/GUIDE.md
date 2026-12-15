@@ -78,7 +78,7 @@ At each start, macOS waits at its login window until you sign in. vMac-M's agent
 
 **Colors and HDR.** macOS draws in Display P3 on most Macs, which holds more colors than sRGB. On a screen whose colors Windows manages (**Use HDR** or **Automatically manage color for apps** in Windows' Settings > System > Display), macOS's display is a Display P3 one and its colors reach the screen whole. With **Use HDR** on, macOS's display is an HDR one too: photos, videos and apps draw brighter than white, and white is as bright as Windows' own (**SDR content brightness** in Windows' settings). macOS draws for a screen five times as bright as white. Where yours gives less, vMac-M fits the brightest parts to it, so that nothing is cut off. HDR can be switched on and off while macOS runs. Elsewhere the display stays sRGB, as the screen shows every picture as sRGB. **Settings > Hardware > Colors**, or `vmacmctl set VM --display-colors p3`, gives a wide color screen that Windows does not manage the same colors. In Coherence, each window of macOS shows in the colors of the screen it is on. Pictures you take of macOS's screen are sRGB in any case.
 
-<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, displays, window size, pictures a second, the display at rest, variable refresh and colors; the graphics adapter and SSH from Windows follow below"></p>
+<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, translated code, displays, window size, pictures a second, the display at rest and variable refresh; colors, the graphics adapter and SSH from Windows follow below"></p>
 
 **Shaders.** Each Metal shader of macOS and its apps is translated and compiled for your graphics adapter the first time it draws. vMac-M keeps the results in `cache\graphics` of its data folder and has those of earlier starts ready in the background as a VM starts, so that windows and animations do not wait for them a second time. A new graphics driver compiles them anew.
 
@@ -446,11 +446,23 @@ Eight encoders run at once on an adapter; a ninth gets the software encoder. NVI
 | Earlier logs | Time Machine's local snapshots |
 | VMs of jobs that were cut off, and what the control plane's jobs left over 30 days ago | |
 
-Unchecked by default: unfinished downloads, downloaded macOS installers, graphics caches, and the Trash of each user in macOS.
+Unchecked by default: unfinished downloads, downloaded macOS installers, graphics caches, translated code, and the Trash of each user in macOS.
 
 macOS's part reaches the running VMs. What macOS deletes, Windows gets back: macOS tells its disk which parts are free, and the disk's file on Windows shrinks. A shared disk, which linked clones and snapshots read through, keeps its size: only the VM's own disk on top of it shrinks, until the VM's disk merges into it. The list shows **?** for the merge: what it gives back shows once it is done.
 
 <p align="center"><img src="images/disk-cleanup.png" width="560" alt="Disk cleanup: what there is to delete on Windows and in macOS, with sizes"></p>
+
+## Translated code
+
+macOS's programs are code for Apple's processor. QEMU translates each piece into code for your PC's processor before it runs it for the first time: 8 million pieces while macOS starts, and more as each app opens. That is why an app's first opening after a start takes longest.
+
+QEMU keeps what it translated in a file of the VM, `code.tbs` in the VM's folder, and takes it from there the next time: at the VM's next start, and whenever macOS reads the same code into its memory again. On the test PC a start of macOS then spends 11 seconds of processor time on translation, not 40, and the first run of a program after a start takes about a fifth less time; the start itself takes as long as before. QEMU compares macOS's code byte for byte before it takes a piece, checks each piece's checksum, and translates one piece in 2048 anew to compare the two. Where they differ, it drops the file and translates everything itself.
+
+The file grows to 4 GB, and only while its drive keeps 8 GB free; a drive with less than 16 GB free gets no new one. An update of vMac-M, or another processor in the PC, begins the file anew. Code that a program makes as it runs, as a browser does of a website's script, is other code each time and goes into the file all the same: five websites add about 50 MB. When the file is full and a quarter of it is code that macOS no longer runs, QEMU begins a new file at the VM's next start, takes over what is still in use, and deletes the old one, `code.tbs.old`, a start later.
+
+Clones, snapshots, archives and backups leave the file out: each VM builds its own. The VMs of jobs, which go with their jobs, share one file for each template, so that a job starts with what the jobs before it translated.
+
+**Settings > Hardware > Translated code**, or `vmacmctl set VM --keep-code off`, turns it off and deletes the file. **Disk cleanup** deletes the files of the VMs that are shut down where you check **Translated code**: QEMU then translates everything again, once.
 
 ## Free memory
 
@@ -541,9 +553,9 @@ In the data folder: `data` in vMac-M's folder, or the folder that `data.txt` nam
 
 | Folder | |
 |---|---|
-| `vms` | A folder for each VM: its disk, its settings (`vm.toml` for QEMU, `vmac.json` for vMac-M), its logs, and `transfer`, which drag and drop, `vmacmctl copy`, the files of Windows open in Mac apps and the files of macOS open in programs of Windows pass through. It empties at each start of the VM, but for the copies programs of Windows have open, which go three days after their last use. |
+| `vms` | A folder for each VM: its disk, its settings (`vm.toml` for QEMU, `vmac.json` for vMac-M), its logs, its [translated code](#translated-code) (`code.tbs`), and `transfer`, which drag and drop, `vmacmctl copy`, the files of Windows open in Mac apps and the files of macOS open in programs of Windows pass through. It empties at each start of the VM, but for the copies programs of Windows have open, which go three days after their last use. |
 | `templates` | The templates, as the VMs |
-| `bases` | Shared disks of linked clones and snapshots |
+| `bases` | Shared disks of linked clones and snapshots, and in `code` the translated code of jobs |
 | `archives` | Archived VMs |
 | `programs` | QEMU, Reims, reims-ctl |
 | `bin` | vMac-M's programs for Windows, its PowerShell module, the extensions for the editors, and its tools for macOS |

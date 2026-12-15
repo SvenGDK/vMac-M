@@ -84,6 +84,7 @@ namespace VMacM.Vmacmctl
                 .Opt("variable-refresh", ValueKind.Text, "whether a G-SYNC, FreeSync or Adaptive-Sync screen refreshes as macOS's pictures come: auto, off, or its range of rates such as 48-144", valueName: "SETTING")
                 .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
                 .Opt("display-rest", ValueKind.OnOff, "the display rests at one picture a second while nobody looks at it: with no window, or in Coherence with no window of macOS open")
+                .Opt("keep-code", ValueKind.OnOff, "the code QEMU translated stays in the VM's folder (up to 4 GB), so that a program's first run after a start of the VM takes less time; off deletes it")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
                 .Opt("full-screen", ValueKind.OnOff, "its window covers the whole screen as it opens; Ctrl+Alt+Enter in the window changes it at any time")
@@ -315,6 +316,8 @@ namespace VMacM.Vmacmctl
                 ["resolution"] = vm.Resolution ?? "",
                 ["displayRefresh"] = s.DisplayRefresh,
                 ["displayRest"] = s.DisplayRest,
+                ["keepCode"] = s.KeepCode,
+                ["codeBytesOnWindows"] = vm.CodeBytes(),
                 ["graphicsAdapter"] = HostGpus.Setting(vm),
                 ["displayColors"] = s.DisplayColors,
                 ["variableRefresh"] = s.VariableRefresh,
@@ -397,6 +400,7 @@ namespace VMacM.Vmacmctl
             if (s.VariableRefresh != "auto")
                 Line("Variable refresh", s.VariableRefresh == "off" ? "off" : s.VariableRefresh + " Hz");
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
+            Line("Translated code", s.KeepCode ? $"kept, {Output.Bytes(vm.CodeBytes())} on Windows' drive" : "not kept");
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
             Line("Startup view", s.StartupView + (s.FullScreen ? ", full screen" : ""));
             Line("Autostart", AutostartName(s.Autostart) + (s.Autostart != "off" && s.StartupDelay > 0 ? $", after {s.StartupDelay} seconds" : ""));
@@ -644,6 +648,14 @@ namespace VMacM.Vmacmctl
             {
                 s.DisplayRest = rest;
                 hardware = true;
+            }
+            if (a.Switch("keep-code") is bool keep)
+            {
+                s.KeepCode = keep;
+                hardware = true;
+                // What was kept goes at once where the VM is off, and as it next starts otherwise: QEMU has the file open.
+                if (!keep && !vm.IsRunning)
+                    vm.DeleteCode();
             }
             if (a.Has("ssh-port"))
             {

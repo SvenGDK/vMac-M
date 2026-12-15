@@ -402,14 +402,16 @@ Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in the same V
 |---|---:|---:|---:|
 | Start macOS, until its first screen shows | 161 s | 44 s | 3.7 |
 | Load five websites at once | 57 s | 9.8 s | 5.8 |
-| Run a JavaScript program | 1.2 s | 0.37 s | 3.2 |
-| Run it 24 times at once | 6.3 s | 1.2 s | 5.3 |
-| Start 3000 small programs | 74 s | 5.4 s | 14 |
+| Run a JavaScript program | 1.2 s | 0.34 s | 3.5 |
+| Run it 24 times at once | 6.3 s | 1.1 s | 5.7 |
+| Start 3000 small programs | 74 s | 4.9 s | 15 |
 | Unpack 24 archives at once | 26 s | 12 s | 2.2 |
-| Copy a folder and compare it | 7.7 s | 1.7 s | 4.5 |
-| Find out what a picture shows (machine learning) | 4.7 s | 1.9 s | 2.5 |
+| Copy a folder and compare it | 7.7 s | 1.4 s | 5.5 |
+| Find out what a picture shows (machine learning) | 4.7 s | 1.5 s | 3.1 |
 
 Safari opens in about 5 seconds, and a new window of a running Safari in 2. So when you're done in Safari, close its window but don't quit it.
+
+A program takes longest the first time it runs after a start of the VM, because QEMU translates its code first. vMac-M keeps the translated code of each VM on the drive, up to 4 GB, and takes it from there the next time. A start of macOS then spends 11 seconds of processor time on translation, not 40, and the first run of a JavaScript program takes 0.55 seconds, not 0.68. The start itself takes as long as before, 36 seconds until the Dock: macOS's processors have other work in that time ([Translated code](docs/GUIDE.md#translated-code)).
 
 **Video encoding.** macOS's encoders for H.264 and HEVC run on the PC's graphics adapter. Measured in the same VM with macOS's own encoder (VideoToolbox), 150 frames each, every picture decoded again and compared with its source:
 
@@ -442,10 +444,10 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 
 | Patch | What it changes | Test | Before | Now |
 |---|---|---|---:|---:|
-| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.37 s |
+| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.34 s |
 | `0002-memory-and-processors` | The processors no longer all stop when one of them changes the memory map. Switching between programs keeps what QEMU knows about their memory. | Wake another thread and wait for it | 235 µs | 22 µs |
 | `0003-apple-processor` | Signed pointers, system calls and interrupts work without a detour through QEMU. | Start a program | 71 ms | 16 ms |
-| `0004-vector-arithmetic` | The vector unit of your PC computes what macOS computes with vectors. | Multiply and add four numbers | 16 to 61 ns | 3.2 ns |
+| `0004-vector-arithmetic` | The vector unit of your PC computes what macOS computes with vectors. | Multiply and add four numbers | 16 to 61 ns | 1.7 ns |
 | `0005-virtual-mac` | The processor offers what an M1 has, with memory pages of 16 KB. macOS no longer hangs at the start with sound devices. | Start macOS | 161 s | 44 s |
 | `0006-mouse` | macOS gets the next movement of the mouse once it followed the one before. Fast mice used to leave the pointer seconds behind. | Longest stop of the pointer while websites load | Seconds | 0.06 s |
 | `0007-windows` | Each processor of macOS has a core of its own, the fast cores first. Windows no longer slows QEMU down to save power. Sound starts without a pause, and the microphone can change while macOS runs. | How late a short sleep ends | Up to 2 ms | 0.03 ms |
@@ -453,14 +455,18 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 | `0009-shared-folders` | Folders of Windows in macOS, through virtio-fs, which macOS supports itself: owners, permissions, links, extended attributes, and files mapped to memory. | Read a large file | | 55 MB/s |
 | `0010-disks-and-smart-cards` | macOS 27 sees disks given to it as internal ones. The card of a reader of the PC goes into macOS's smart card reader. | | | |
 | `0011-storage-daemon` | qemu-storage-daemon starts Windows' sockets, so that it can serve a drive of the PC to a VM. | | | |
-| `0012-processor-speed` | The SHA-1 and SHA-256 instructions, with which macOS checks code signatures, run on your PC's SHA instructions. The timers macOS sets at each switch between programs no longer wait for QEMU's global lock where the timer's interrupt stays as it is. *Before* is with patches 0001 to 0011. | Hash 256 MB with SHA-256 | 1.33 s | 0.78 s |
+| `0012-processor-speed` | The SHA-1 and SHA-256 instructions, with which macOS checks code signatures, run on your PC's SHA instructions. The timers macOS sets at each switch between programs no longer wait for QEMU's global lock where the timer's interrupt stays as it is. *Before* is with patches 0001 to 0011. | Hash 256 MB with SHA-256 | 1.33 s | 0.73 s |
 | `0013-project-folders` | The shared folder of projects holds links to project folders anywhere on Windows, which macOS sees as folders of one volume: Xcode opens a project of Visual Studio where it lies on Windows. | | | |
-| `0014-fewer-exits` | An instruction that reads or writes a device in the middle of translated code used to stop it there, each time, and run again on its own. QEMU now remembers such an instruction and ends its translated code after it. Calls of the firmware that only get an answer, and the registers of the graphics card, no longer wait for QEMU's global lock. Each processor remembers four times as many jump targets. *Before* is with patches 0001 to 0013. | Run a database program (SQLite) | 3.03 s | 2.27 s |
-| `0015-shorter-code` | Translated code does its routine steps in fewer instructions: the check at the start of each piece, the search for the next piece after a jump, the address check of each memory access, and the step to the next instruction. *Before* is with patches 0001 to 0014. | Run a JavaScript program 24 times at once | 1.5 s | 1.2 s |
+| `0014-fewer-exits` | An instruction that reads or writes a device in the middle of translated code used to stop it there, each time, and run again on its own. QEMU now remembers such an instruction and ends its translated code after it. Calls of the firmware that only get an answer, and the registers of the graphics card, no longer wait for QEMU's global lock. Each processor remembers four times as many jump targets. *Before* is with patches 0001 to 0013. | Run a database program (SQLite) | 3.03 s | 2.2 s |
+| `0015-shorter-code` | Translated code does its routine steps in fewer instructions: the check at the start of each piece, the search for the next piece after a jump, the address check of each memory access, and the step to the next instruction. *Before* is with patches 0001 to 0014. | Run a JavaScript program 24 times at once | 1.5 s | 1.1 s |
 | `0016-flags` | QEMU worked out the four condition flags of the processor after every comparison, and tested them again for the branch that follows. It now keeps what was compared, and works the flags out only where something reads them: a comparison and its branch are one comparison and one branch of your PC. *Before* is with patches 0001 to 0015. | Unpack 24 archives at once | 14 s | 12 s |
 | `0017-halted-processors` | A processor of macOS with nothing to do sleeps, and Windows took up to half a millisecond to wake it. It now watches for new work for a moment before it sleeps, and wakes by itself for a timer that is due within 2 ms. It does so only where it has a processor core of its own. *Before* is with patches 0001 to 0016. | How late a sleep of a tenth of a millisecond ends | 0.48 ms | 0.03 ms |
 | `0018-corrections` | Fixes. In a shared folder, a program no longer loses the folder it works in a second after something in it changed ("No such file or directory"); links that Windows made read and delete as links; names with accents delete and rename in either spelling; and a link made in macOS can no longer lead Windows out of the shared folder. The smart card reader also speaks the T=1 protocol, which most security keys use, and has macOS wait while a card takes long over a command. Programs with memory pages of 4 KB reach the right memory. VMs that a service starts and VMs on the desktop no longer take the same processor cores. QEMU gives back what each connection to it took: every `vmacmctl exec` left ten handles of Windows open. Translated code that goes out of use while another processor runs it leaves in a way processors guarantee, and a fault in translated code is described in the VM's log. | | | |
 | `0019-viewer-size` | A program that shows a VM's screen through QEMU's own display server can ask for another size and scale, and macOS's display takes them: the viewer of `vmacmctl launch-app` gives a VM with no window the size and the scale of the PC's screen. That server carries a screen of up to 8192 by 4320 pixels, where it cut one off at 5120 by 2160. | | | |
+| `0020-kept-code` | QEMU keeps the code it translated in a file of the VM, and takes it from there when the VM starts again or macOS reads the same program into its memory again: it translates nothing twice. For that, translated code no longer holds addresses that change with each start of QEMU. Before QEMU takes a piece from the file, it compares macOS's code byte for byte and checks the piece's checksum, and it translates one piece in 2048 anew to compare the two. *Before* is with patches 0001 to 0019. | Run a JavaScript program for the first time after a start of the VM | 0.68 s | 0.55 s |
+| `0021-runs-of-accesses` | A function saves and restores its registers with rows of memory accesses through one register, and each access had an address check of eight instructions. The first access now checks for the whole row, and each one is a single instruction of your PC. *Before* is with patches 0001 to 0020. | Start 3000 small programs | 5.4 s | 4.9 s |
+| `0022-jump-cache-pages` | When macOS maps one memory page anew, QEMU forgets the jump targets in that page alone. It used to forget those of every 128th page with it, and looked each of them up again. | | | |
+| `0023-vector-arithmetic-inline` | Translated code computes with vectors of floating-point numbers itself: additions, multiplications and multiply-adds, which machine learning consists of. Before, it called a function of QEMU for each such instruction. A result that could differ from an Apple processor's still takes that way. *Before* is with patches 0001 to 0022. | Find out what a picture shows (machine learning) | 1.9 s | 1.5 s |
 
 The compiler also optimizes QEMU as a whole, and with a profile recorded while macOS ran (`qemu.profdata`).
 

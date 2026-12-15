@@ -312,6 +312,11 @@ namespace VMacM
             foreach (string variable in Picture.Variables(vm.Settings, vm.Dir))
                 args.AddRange(new[] { "--env", variable });
             args.AddRange(new[] { "--env", "REIMS_VGPU_REST_REFRESH=" + (vm.Settings.DisplayRest ? Environment.GetEnvironmentVariable("VMACM_DISPLAY_REST_HZ") ?? "" : "0") });
+            // Turned off while the VM ran, when QEMU had the file open: it goes now.
+            if (!vm.Settings.KeepCode)
+                vm.DeleteCode();
+            foreach (string variable in CodeVariables(vm))
+                args.AddRange(new[] { "--env", variable });
             Reims.Must(args.ToArray());
             status?.Invoke($"Starting {vm.DisplayName}");
             var start = new List<string> { "start", vm.Name };
@@ -322,6 +327,54 @@ namespace VMacM
                 throw new VMacException($"{vm.DisplayName} did not start: {Reims.Clean(r.All)}");
             WriteStartedShares(vm, ShareTags(vm));
             Log.Info($"{vm.Name}: started{(o.Headless ? " with no window" : "")}{(vm.Settings.RollbackMode ? " in rollback mode" : "")}");
+        }
+
+        /// <summary>
+        /// The translated code that QEMU keeps from one run of the VM to the next, and takes instead of translating
+        /// again: the file in the VM's folder. The VM of a job is gone with the job: its file lies beside the shared
+        /// disk that its template's clones read through, and serves them all. The first of them that runs adds to
+        /// it, and the others read it meanwhile. A drive with little room left gets no new file.
+        /// </summary>
+        static IEnumerable<string> CodeVariables(Vm vm) => CodeVariables(vm, SharedDisk(vm));
+
+        /// <summary>The same, for a VM whose disk reads through the shared disk @sharedDisk, or through none.</summary>
+        static IEnumerable<string> CodeVariables(Vm vm, string sharedDisk)
+        {
+            string file = "";
+            if (vm.Settings.KeepCode)
+            {
+                JobMark job = vm.Settings.Job;
+                if (job == null || job.Kind == "build")
+                    file = vm.CodeFile;
+                else if (sharedDisk != null)
+                    file = Vm.SharedCodeFile(sharedDisk);
+                if (file.Length > 0 && !File.Exists(file) &&
+                    Native.FreeSpace(Path.GetDirectoryName(Path.GetDirectoryName(file))) <= 4L * Vm.CodeFileMiB * 1024 * 1024)
+                    file = "";
+            }
+            if (file.Length > 0)
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+            yield return "QEMU_TB_CACHE=" + file;
+            yield return "QEMU_TB_CACHE_MODE=" + (file.Length > 0 ? "rw" : "");
+            yield return "QEMU_TB_CACHE_SIZE=" + (file.Length > 0 ? Vm.CodeFileMiB.ToString(CultureInfo.InvariantCulture) : "");
+        }
+
+        /// <summary>The shared disk in data\bases that the disk of a job's VM reads through, or null.</summary>
+        static string SharedDisk(Vm vm)
+        {
+            JobMark job = vm.Settings.Job;
+            if (job == null || job.Kind == "build" || !vm.Settings.KeepCode || !vm.DiskIsQcow2 || !File.Exists(Paths.QemuImg))
+                return null;
+            try
+            {
+                string under = Images.BackingFile(vm.DiskFile);
+                return under != null && Images.IsBase(under) ? under : null;
+            }
+            catch (VMacException e)
+            {
+                Log.Warn($"{vm.Name}: {e.Message}");
+                return null;
+            }
         }
 
         static string DefaultIcon()
