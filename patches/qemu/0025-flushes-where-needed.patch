@@ -1,0 +1,576 @@
+Flushes of the TLB that stop only the vCPUs they concern.
+
+A guest's kernel flushes translations on all of its processors at once. Each vCPU flushes its own
+TLB, so the vCPU of the instruction asks the others, which leave the code they run for it, and
+waits for them. A profile of the VM while macOS started programs put 19 % of QEMU's time there
+(tlb_flush_ask_all 10 %, tlb_flush_range 9 %), and a start of macOS stopped vCPUs 26.7
+million times for it. Nearly every flush went to every vCPU, for three reasons:
+
+- A page that every address space has is flushed with the pages of any. A vCPU with such a page
+  in the lower half of the addresses was therefore asked about every flush there, of whatever
+  address space. macOS maps its libraries to all processes at once, in such pages, so that was
+  every vCPU at all times. Each MMU mode now notes where its pages of every address space are, by
+  parts of 32 MiB (CPUTLBCommon.global_parts), and only a flush within such a part is taken for
+  every address space's. Four of five flushes of a start of macOS are of addresses with no such
+  page near them.
+- A vCPU keeps the TLB of an address space it left, for when it enters it again. A flush of that
+  address space made the vCPU leave its code to flush the kept TLB. Nothing uses a kept TLB until
+  tlb_set_asid() has the TLB's lock: the asking vCPU takes the lock and flushes it there and then
+  (tlb_flush_kept).
+- A vCPU in user code uses none of the kernel's translations. The target says which MMU modes its
+  code uses none of (tlb_set_unused_modes; Arm at EL0, for the modes of EL1, in a CPU with EL1 and
+  EL0 alone). A flush in such modes alone is noted for the vCPU, which goes on with its code and
+  flushes before one of the modes comes into use again. Where more than 64 flushes wait, those of
+  the upper half of the addresses become one of that whole half, not one of every mode.
+
+A start of macOS now stops vCPUs 1.3 million times for a flush. Measured in one run of
+macOS with the behaviour before and this one in turn, twice each: 3000 programs start in
+4.3 s, not 4.75; 24 JavaScript programs at once take 1.13 s, not 1.27;
+twelve compilers at once compile 9 % more files in the same time. A program on its own takes as
+long as before. The whole build with its compiler profile starts the 3000 programs in 4.2 s, where
+the build before took 4.7 to 5.5, and compiles 288 files in 30 seconds, where it compiled 252 to
+264.
+
+"info jit" counts the flushes done in a kept TLB and those left for later.
+
+Checked in the guest by a program whose threads and processes map, replace, protect and unmap
+pages at one address while others read and write them. Every access between two changes must see
+what the mapping says: its value, or a fault. 15.3 billion accesses in 240 seconds were as
+they must be. With the stop of the address space's own vCPUs taken out of QEMU, the same program
+counts 218 million wrong accesses in 15 seconds, and with the flush of the kept TLB taken out
+1.7 million.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 6f162ce..42cbd42 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -637,6 +637,15 @@ void tlb_destroy(CPUState *cpu)
+  * at the time: it flushes before it does again.  Meanwhile the vCPU does what
+  * the others ask of it, as two could wait for each other.
+  *
++ * Most flushes are of one address space's pages, and most vCPUs run another
++ * one at the time.  A vCPU that never had the address space is left alone
++ * (tlb_flush_concerns).  One that keeps the address space's TLB for later has
++ * that TLB flushed by the asking vCPU (tlb_flush_kept).  One whose code is in
++ * a mode that uses none of the translations, as a guest's user code uses none
++ * of its kernel's, is asked and goes on: it flushes before such a mode comes
++ * into use (tlb_flush_can_wait).  Only the others leave their code and are
++ * waited for.
++ *
+  * Stopping every vCPU (async_safe_run_on_cpu) promises the same, and is what
+  * the instruction did before.  It makes each thread go to sleep and wake up,
+  * which takes a multiple of the time, and the guest's kernel flushes a lot.
+@@ -700,19 +709,42 @@ void tlb_flush_asked(CPUState *cpu)
+     qatomic_store_release(&c->flush_done, asked);
+ }
+ 
++/* The upper half of the addresses, as tlb_half() has it: a guest's kernel. */
++#define TLB_HIGH_HALF       ((vaddr)-1 << 55)
++#define TLB_HIGH_HALF_LEN   ((vaddr)1 << 55)
++
++/*
++ * Note what @cpu is to flush before it uses such translations again.  It goes
++ * on with the generated code it runs: see tlb_flush_ask_all().
++ */
+ static void tlb_flush_ask(CPUState *cpu, const CPUTLBFlush *flush)
+ {
+     CPUTLBCommon *c = &cpu->neg.tlb.c;
+ 
+     qemu_spin_lock(&c->flush_lock);
+     if (c->flush_n == CPU_TLB_FLUSHES) {
+-        /* There are too many to keep apart: flush all of their MMU modes. */
++        /*
++         * There are too many to keep apart.  Ranges in the upper half alone,
++         * as wait for a vCPU in user code, become all of that half.  Else all
++         * of their MMU modes are flushed.
++         */
+         MMUIdxMap idxmap = flush->idxmap;
++        bool high = flush->len && tlb_half(flush->addr);
+ 
+         for (unsigned i = 0; i < CPU_TLB_FLUSHES; i++) {
+             idxmap |= c->flush[i].idxmap;
++            high &= c->flush[i].len && tlb_half(c->flush[i].addr);
++        }
++        if (high) {
++            c->flush[0] = (CPUTLBFlush) {
++                .addr = TLB_HIGH_HALF,
++                .len = TLB_HIGH_HALF_LEN,
++                .idxmap = idxmap,
++                .bits = 64,
++            };
++        } else {
++            c->flush[0] = (CPUTLBFlush) { .idxmap = idxmap };
+         }
+-        c->flush[0] = (CPUTLBFlush) { .idxmap = idxmap };
+         qatomic_set(&c->flush_n, 1);
+     } else {
+         c->flush[c->flush_n] = *flush;
+@@ -720,23 +752,56 @@ static void tlb_flush_ask(CPUState *cpu, const CPUTLBFlush *flush)
+     }
+     qatomic_set(&c->flush_asked, c->flush_asked + 1);
+     qemu_spin_unlock(&c->flush_lock);
++}
+ 
+-    /* Make it leave the generated code it runs, as tcg_kick_vcpu_thread(). */
+-    qatomic_store_release(&cpu->neg.icount_decr.u16.high, -1);
++/* The part of global_parts for @addr, which is in the lower half. */
++static inline unsigned tlb_global_part(vaddr addr)
++{
++    return MIN(addr >> CPU_TLB_GLOBAL_SHIFT, CPU_TLB_GLOBAL_PARTS - 1);
++}
++
++/*
++ * Whether a mode of @idxmap may have a page of every address space in the
++ * @len bytes from @addr, which are in the lower half: global_parts tells.
++ */
++static bool tlb_global_within(const CPUTLBCommon *c, MMUIdxMap idxmap,
++                              vaddr addr, vaddr len)
++{
++    unsigned first = tlb_global_part(addr);
++    unsigned last = tlb_global_part(addr + len - 1);
++
++    for (MMUIdxMap work = idxmap & ALL_MMUIDX_BITS; work; work &= work - 1) {
++        const uint64_t *parts = c->global_parts[ctz32(work)];
++
++        for (unsigned i = first; i <= last; i++) {
++            if (qatomic_read(&parts[i / 64]) >> (i % 64) & 1) {
++                return true;
++            }
++        }
++    }
++    return false;
+ }
+ 
+ /*
+  * Whether only the address space @flush->asid has translations to flush.  A
+- * page that every address space has is flushed with the pages of any: such are
+- * in the upper half of the address space, and the vCPU's global_low has the
+- * MMU modes with some in the lower half.
++ * page that every address space has is flushed with the pages of any.  Such
++ * are in the upper half of the address space, and in the lower half where the
++ * vCPU's global_low and global_parts say: a guest that maps its libraries to
++ * every process at once has them there.
+  */
+ static bool tlb_flush_of_asid(const CPUTLBCommon *c, const CPUTLBFlush *flush)
+ {
+-    return flush->by_asid &&
+-           (flush->len == 0 ||
+-            !(tlb_half(flush->addr) ||
+-              (qatomic_read(&c->global_low) & flush->idxmap)));
++    if (!flush->by_asid) {
++        return false;
++    }
++    if (flush->len == 0) {
++        return true;
++    }
++    if (tlb_half(flush->addr)) {
++        return false;
++    }
++    return !tlb_global_within(c, flush->idxmap & qatomic_read(&c->global_low),
++                              flush->addr, flush->len);
+ }
+ 
+ /* Whether @cpu may have translations to flush. */
+@@ -748,6 +813,77 @@ static bool tlb_flush_concerns(CPUState *cpu, const CPUTLBFlush *flush)
+            (qatomic_read(&c->asid_seen) >> (flush->asid & 63) & 1);
+ }
+ 
++static void tlb_flush_range_kept_locked(CPUTLBCommon *c, int i, vaddr addr,
++                                        vaddr len, unsigned bits);
++
++/*
++ * Whether the pages of @flush are those of an address space that @cpu has
++ * left: it uses none of that TLB until tlb_set_asid() has its lock, so the
++ * asking vCPU @src flushes it here and now, and @cpu is not told.
++ */
++static bool tlb_flush_kept(CPUState *src, CPUState *cpu,
++                           const CPUTLBFlush *flush)
++{
++    CPUTLBCommon *c = &cpu->neg.tlb.c;
++    bool kept = false;
++
++    if (!flush->by_asid) {
++        return false;
++    }
++
++    qemu_spin_lock(&c->lock);
++    if (c->asids && c->asid_known && c->asid != flush->asid &&
++        tlb_flush_of_asid(c, flush)) {
++        int i = tlb_kept_asid(c, flush->asid);
++
++        if (i >= 0 && flush->len == 0) {
++            c->asids->id[i] = -1;
++        } else if (i >= 0) {
++            const CPUJumpCache *jc = cpu->tb_jmp_cache;
++            /* As tb_jmp_cache_forget_range_locked() */
++            vaddr page = (flush->addr & TARGET_PAGE_MASK) - TARGET_PAGE_SIZE;
++            vaddr n = DIV_ROUND_UP(flush->len, TARGET_PAGE_SIZE) + 1;
++
++            tlb_flush_range_kept_locked(c, i, flush->addr, flush->len,
++                                        flush->bits);
++            /*
++             * The jump cache is @cpu's alone.  What it has of this address
++             * space it got before it left, and this lock was held since: its
++             * table of pages tells whether any TB may be in the range.  Then
++             * all of the address space's are forgotten as it is entered.
++             */
++            if (jc && qatomic_read(&jc->n_pages) != 0 &&
++                tb_jmp_cache_has_regions(jc, page, n * TARGET_PAGE_SIZE)) {
++                c->asids->a[i].jmp_gen = 0;
++            }
++        }
++        kept = true;
++    }
++    qemu_spin_unlock(&c->lock);
++
++    if (kept) {
++        tlb_stat(src, TLB_STAT_KEPT);
++    }
++    return kept;
++}
++
++/*
++ * Whether @cpu's code uses none of the translations of @flush for now: they
++ * are of MMU modes it has said so of (tlb_set_unused_modes), and it flushes
++ * before it uses one again.  Read after @flush was noted for it.
++ */
++static bool tlb_flush_can_wait(CPUState *cpu, const CPUTLBFlush *flush)
++{
++    const CPUTLBCommon *c = &cpu->neg.tlb.c;
++    MMUIdxMap used = flush->idxmap & ~qatomic_read(&c->unused_modes);
++
++    if (flush->len && tlb_half(flush->addr)) {
++        /* Of the modes in use, those with a page there */
++        used &= qatomic_read(&c->high_modes);
++    }
++    return used == 0;
++}
++
+ /* Whether @cpu is done with what it was asked until now. */
+ static bool tlb_flush_wait(CPUState *src, CPUState *cpu)
+ {
+@@ -811,10 +947,30 @@ static bool tlb_flush_ask_all(CPUState *src, const CPUTLBFlush *flush)
+         if (cpu->cpu_index < 64 && !tlb_flush_concerns(cpu, flush)) {
+             skip |= BIT_ULL(cpu->cpu_index);
+             tlb_stat(src, TLB_STAT_SKIPPED);
++        } else if (cpu->cpu_index < 64 && tlb_flush_kept(src, cpu, flush)) {
++            skip |= BIT_ULL(cpu->cpu_index);
+         } else {
+             tlb_flush_ask(cpu, flush);
+         }
+     }
++    /*
++     * Note before reading what a vCPU uses: tlb_set_unused_modes() does the
++     * reverse.  A vCPU whose code uses such translations leaves that code for
++     * the flush, as by tcg_kick_vcpu_thread(), and is waited for.
++     */
++    smp_mb();
++    CPU_FOREACH(cpu) {
++        if (cpu == src ||
++            (cpu->cpu_index < 64 && (skip >> cpu->cpu_index & 1))) {
++            continue;
++        }
++        if (cpu->cpu_index < 64 && tlb_flush_can_wait(cpu, flush)) {
++            skip |= BIT_ULL(cpu->cpu_index);
++            tlb_stat(src, TLB_STAT_LATER);
++        } else {
++            qatomic_store_release(&cpu->neg.icount_decr.u16.high, -1);
++        }
++    }
+     tlb_flush_one(src, flush);
+ 
+     /* Ask before reading whether they run: cpu_exec_start() does the reverse. */
+@@ -882,6 +1038,19 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+     }
+     qatomic_set(&cpu->neg.tlb.c.global_low,
+                 cpu->neg.tlb.c.global_low & ~asked);
++    /* These modes, and of the address spaces' mode the kept TLBs, have none. */
++    for (MMUIdxMap work = asked & ALL_MMUIDX_BITS; work; work &= work - 1) {
++        uint64_t *parts = cpu->neg.tlb.c.global_parts[ctz32(work)];
++
++        for (unsigned i = 0; i < CPU_TLB_GLOBAL_PARTS / 64; i++) {
++            if (parts[i]) {
++                qatomic_set(&parts[i], 0);
++            }
++        }
++    }
++    /* Neither these modes nor, of the address spaces' mode, a kept TLB */
++    qatomic_set(&cpu->neg.tlb.c.high_modes,
++                cpu->neg.tlb.c.high_modes & ~asked);
+     tb_jmp_cache_forget_locked(cpu);
+ 
+     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+@@ -2131,10 +2300,11 @@ static inline bool tlb_hit(uint64_t tlb_addr, vaddr addr)
+ }
+ 
+ /*
+- * A page that every address space has is flushed with those of any, so flushes
+- * concern every vCPU with such a page.  They are rare in the lower half of the
+- * address space: the first one is noted in global_low, for the others to see.
+- * True if so, and the page tables must be read again: another vCPU may have
++ * A page that every address space has is flushed with those of any, so such
++ * a flush concerns every vCPU that may have the page.  In the lower half of
++ * the addresses the others see where a vCPU has some: the modes in global_low
++ * and the parts in global_parts.  True if this page is the first of its mode
++ * or part, and the page tables must be read again: another vCPU may have
+  * changed them, seen nothing here, and not asked for the flush.
+  */
+ static bool tlb_note_global(CPUState *cpu, int mmu_idx, vaddr addr,
+@@ -2142,15 +2312,67 @@ static bool tlb_note_global(CPUState *cpu, int mmu_idx, vaddr addr,
+ {
+     CPUTLBCommon *c = &cpu->neg.tlb.c;
+     MMUIdxMap mode = (MMUIdxMap)1 << mmu_idx;
++    uint64_t *parts = c->global_parts[mmu_idx];
++    unsigned part;
+ 
+-    if (likely(full->nonglobal || tlb_half(addr) || (c->global_low & mode))) {
++    if (likely(full->nonglobal || tlb_half(addr))) {
+         return false;
+     }
++    part = tlb_global_part(addr);
++    if (likely((c->global_low & mode) &&
++               (parts[part / 64] >> (part % 64) & 1))) {
++        return false;
++    }
++    qatomic_set(&parts[part / 64], parts[part / 64] | BIT_ULL(part % 64));
+     qatomic_set(&c->global_low, c->global_low | mode);
+     smp_mb();
+     return true;
+ }
+ 
++/*
++ * A flush of pages in the upper half of the addresses waits for a vCPU whose
++ * code uses no mode with such a page (tlb_flush_can_wait).  The first one of
++ * a mode is noted in high_modes, for the others to see.  True if so, and the
++ * page tables must be read again, as for tlb_note_global().
++ */
++static bool tlb_note_high(CPUState *cpu, int mmu_idx, vaddr addr)
++{
++    CPUTLBCommon *c = &cpu->neg.tlb.c;
++    MMUIdxMap mode = (MMUIdxMap)1 << mmu_idx;
++
++    if (likely(!tlb_half(addr) || (c->high_modes & mode))) {
++        return false;
++    }
++    qatomic_set(&c->high_modes, c->high_modes | mode);
++    smp_mb();
++    return true;
++}
++
++void tlb_set_unused_modes(CPUState *cpu, MMUIdxMap unused)
++{
++    CPUTLBCommon *c = &cpu->neg.tlb.c;
++    MMUIdxMap before = c->unused_modes;
++
++    if (likely(before == unused)) {
++        return;
++    }
++    qatomic_set(&c->unused_modes, unused);
++    if (before & ~unused) {
++        /*
++         * A mode comes into use.  Tell before reading what was asked: see
++         * tlb_flush_ask_all(), which reads this after it has asked.
++         */
++        smp_mb();
++        /*
++         * A reset or a loaded state comes from another thread, with the vCPU
++         * stopped: it flushes as it runs again (cpu_exec_loop).
++         */
++        if (qemu_cpu_is_self(cpu)) {
++            tlb_flush_asked(cpu);
++        }
++    }
++}
++
+ /*
+  * Note: tlb_fill_align() can trigger a resize of the TLB.
+  * This means that all of the caller's prior references to the TLB table
+@@ -2170,7 +2392,8 @@ static bool tlb_fill_align(CPUState *cpu, vaddr addr, MMUAccessType type,
+     if (ops->tlb_fill_align) {
+         while (ops->tlb_fill_align(cpu, &full, addr, type, mmu_idx,
+                                    memop, size, probe, ra)) {
+-            if (unlikely(tlb_note_global(cpu, mmu_idx, addr, &full))) {
++            if (unlikely(tlb_note_global(cpu, mmu_idx, addr, &full)) ||
++                unlikely(tlb_note_high(cpu, mmu_idx, addr))) {
+                 continue;
+             }
+             tlb_set_page_full(cpu, mmu_idx, addr, &full);
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index 033b9b8..b47804e 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -170,6 +170,8 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_PAGES] = "range flushes",
+             [TLB_STAT_LARGE] = "  full, large pages",
+             [TLB_STAT_SKIPPED] = "  not concerned",
++            [TLB_STAT_KEPT] = "  in a kept TLB",
++            [TLB_STAT_LATER] = "  for later",
+             [TLB_STAT_GROW] = "TLBs grown",
+             [TLB_STAT_CODE_ALL] = "code forgotten, all",
+             [TLB_STAT_CODE_LOW] = "  lower half",
+diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
+index 5884bea..a971a8c 100644
+--- a/include/exec/cputlb.h
++++ b/include/exec/cputlb.h
+@@ -219,6 +219,19 @@ void tlb_flush_by_mmuidx_all_cpus_synced(CPUState *cpu, MMUIdxMap idxmap);
+  */
+ void tlb_set_asid(CPUState *cpu, int mmu_idx, uint32_t from, uint32_t to);
+ 
++/**
++ * tlb_set_unused_modes:
++ * @cpu: the calling vCPU
++ * @unused: the MMU modes whose translations its code uses none of from here
++ *          on, until the next call
++ *
++ * A guest's user code uses the translations of its own mode alone.  What
++ * another vCPU flushes in the modes of @unused, as a kernel does with its own
++ * pages all the time, need not stop this vCPU: it is done here, before a mode
++ * comes into use again.  Without a call every mode is in use.
++ */
++void tlb_set_unused_modes(CPUState *cpu, MMUIdxMap unused);
++
+ /**
+  * tlb_flush_asid_by_mmuidx:
+  * @cpu: the calling vCPU, whose TLB is flushed
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 8c88b88..c295338 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -344,6 +344,14 @@ typedef struct CPUTLBFlush {
+ /* What a vCPU that runs no guest code can be asked for, until it does. */
+ #define CPU_TLB_FLUSHES 64
+ 
++/*
++ * Where in the lower half of the addresses an MMU mode of a vCPU has pages of
++ * every address space: a bit for each part of 32 MiB of the first 128 GiB, and
++ * the last one for all that is beyond (CPUTLBCommon.global_parts).
++ */
++#define CPU_TLB_GLOBAL_SHIFT 25
++#define CPU_TLB_GLOBAL_PARTS 4096
++
+ /* The most functions that generated code can call (CPUNegativeOffsetState). */
+ #define CPU_HELPER_SLOTS 8192
+ 
+@@ -352,6 +360,8 @@ typedef enum CPUTLBStat {
+     TLB_STAT_PAGES,         /* flushes of a range */
+     TLB_STAT_LARGE,         /* that flushed a mode's TLB for its large pages */
+     TLB_STAT_SKIPPED,       /* those not asked of a vCPU they don't concern */
++    TLB_STAT_KEPT,          /* those done in an address space a vCPU had left */
++    TLB_STAT_LATER,         /* those a vCPU does before it uses their modes */
+     TLB_STAT_GROW,          /* tables that grew */
+     TLB_STAT_CODE_ALL,      /* the jump cache forgot every address */
+     TLB_STAT_CODE_LOW,      /* it forgot the lower half's */
+@@ -443,6 +453,22 @@ typedef struct CPUTLBCommon {
+      */
+     uint64_t asid_seen;
+     MMUIdxMap global_low;
++    /*
++     * Where the pages of each of global_low's modes are, for the others to
++     * see which flush of one address space's pages may be of such a page as
++     * well.  This vCPU sets a bit, as one of global_low, before it reads the
++     * page tables again for the page that needs it.
++     */
++    uint64_t global_parts[NB_MMU_MODES][CPU_TLB_GLOBAL_PARTS / 64];
++    /*
++     * For the others to see whether a flush can wait: the MMU modes whose
++     * translations this vCPU's code uses none of (tlb_set_unused_modes), and
++     * those with pages in the upper half of the addresses.  This vCPU sets
++     * the latter before it reads the page tables for the first such page, and
++     * does what was asked before it uses the former again.
++     */
++    MMUIdxMap unused_modes;
++    MMUIdxMap high_modes;
+     /* The modes whose tables are to grow (tlb_grow). */
+     MMUIdxMap grow;
+     /* How often the address space changed, and to one with a kept TLB. */
+diff --git a/target/arm/tcg/hflags.c b/target/arm/tcg/hflags.c
+index e4638c7..a3cd447 100644
+--- a/target/arm/tcg/hflags.c
++++ b/target/arm/tcg/hflags.c
+@@ -12,6 +12,7 @@
+ #include "cpu-features.h"
+ #include "exec/translation-block.h"
+ #include "accel/tcg/cpu-ops.h"
++#include "exec/cputlb.h"
+ #include "cpregs.h"
+ 
+ static inline bool fgt_svc(CPUARMState *env, int el)
+@@ -677,6 +678,28 @@ static CPUARMTBFlags rebuild_hflags_a64(CPUARMState *env, int el, int fp_el,
+     return flags;
+ }
+ 
++/*
++ * Tell the TLB which MMU modes the code that runs from here on uses none of.
++ * In a CPU with EL1 and EL0 alone, as vmsa_ttbr_has_asid() has it, user code
++ * uses the modes of EL0, and what other vCPUs flush in the kernel's modes
++ * waits until this one enters the kernel: see tlb_set_unused_modes().
++ */
++static void arm_tlb_note_modes(CPUARMState *env, int el)
++{
++#ifndef CONFIG_USER_ONLY
++    MMUIdxMap unused = 0;
++
++    if (el == 0 && is_a64(env) &&
++        !arm_feature(env, ARM_FEATURE_EL2) &&
++        !arm_feature(env, ARM_FEATURE_EL3)) {
++        unused = ARMMMUIdxBit_E10_1 |
++                 ARMMMUIdxBit_E10_1_PAN |
++                 ARMMMUIdxBit_E10_1_GCS;
++    }
++    tlb_set_unused_modes(env_cpu(env), unused);
++#endif
++}
++
+ static CPUARMTBFlags rebuild_hflags_internal(CPUARMState *env)
+ {
+     int el = arm_current_el(env);
+@@ -695,6 +718,7 @@ static CPUARMTBFlags rebuild_hflags_internal(CPUARMState *env)
+ void arm_rebuild_hflags(CPUARMState *env)
+ {
+     env->hflags = rebuild_hflags_internal(env);
++    arm_tlb_note_modes(env, arm_current_el(env));
+ }
+ 
+ /*
+@@ -708,6 +732,7 @@ void HELPER(rebuild_hflags_m32_newel)(CPUARMState *env)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
++    arm_tlb_note_modes(env, el);
+ }
+ 
+ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
+@@ -716,6 +741,7 @@ void HELPER(rebuild_hflags_m32)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_m32(env, fp_el, mmu_idx);
++    arm_tlb_note_modes(env, el);
+ }
+ 
+ /*
+@@ -728,6 +754,7 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
+     int fp_el = fp_exception_el(env, el);
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    arm_tlb_note_modes(env, el);
+ }
+ 
+ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+@@ -736,6 +763,7 @@ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
++    arm_tlb_note_modes(env, el);
+ }
+ 
+ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
+@@ -744,6 +772,7 @@ void HELPER(rebuild_hflags_a64)(CPUARMState *env, int el)
+     ARMMMUIdx mmu_idx = arm_mmu_idx_el(env, el);
+ 
+     env->hflags = rebuild_hflags_a64(env, el, fp_el, mmu_idx);
++    arm_tlb_note_modes(env, el);
+ }
+ 
+ static void assert_hflags_rebuild_correctly(CPUARMState *env)

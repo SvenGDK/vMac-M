@@ -1,0 +1,479 @@
+Half-precision vectors on the host's vector unit.
+
+macOS computes much of its machine learning with half-precision numbers, of 16 bits. QEMU computed
+each of them in softfloat, eight to a vector. A profile of the VM while macOS's media analysis ran
+put 63 % of QEMU's time into one helper, the one of FMLA by element on such vectors.
+
+The host has no arithmetic for half precision, only conversions (F16C). The helpers convert a
+vector to single precision and compute there, in a way that gives the guest's result:
+
+- A product of two half-precision numbers is exact in single precision: 11 bits each, 22 of 24.
+- A sum is not, and rounding it twice, to 24 bits and then to 11, can end on the other side of a
+  tie. The sum's error is exact (2Sum), and tells in which direction the first rounding went. A
+  tie of the second rounding has no bit set in the 12 below it: where the sum looks so and bits
+  were lost, it is moved to its neighbour on the side of the exact sum. Rounded to 11 bits, or to
+  the fewer of a denormal number, that is what one rounding of the exact sum gives. It is rare,
+  and a branch of its own: the result does not wait for the error otherwise.
+- What the guest has to note shows in the numbers, so MXCSR is not read. A result is inexact where
+  the conversion back does not reproduce it. It is an underflow where it is inexact and below the
+  smallest normal number, which Arm sees before the rounding. With FPCR.FZ16 such inputs and
+  results are zero, and the guest notes that a result was.
+- A NaN, an infinity that came in, or a result that rounds to infinity leaves the vector to
+  softfloat, as do the other rounding modes and FPCR.AH.
+
+It is so for FADD, FSUB, FMUL, FMAX, FMIN, FMAXNM, FMINNM, FMLA and FMLS on vectors of eight and of
+four, and for FMUL, FMLA and FMLS by element, where the host has AVX2, FMA and F16C. One of them
+took 50 to 59 ns and takes 5.5 to 6.5.
+
+Checked in the guest by a program that gives every pair of half-precision numbers to seven of the
+instructions, with FZ16 and without: 2^32 pairs each, the results and the FPSR of every vector in
+a hash, which is the one softfloat gives. Random and special numbers go through all of the
+instructions in every rounding mode, with FZ, FZ16, DN and AH, and single pairs among quiet numbers
+show each pair's flags alone: the same hashes as softfloat's again.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/host/include/generic/host/fpu/vec-accel.h b/host/include/generic/host/fpu/vec-accel.h
+index ae24ed2..fd4e3eb 100644
+--- a/host/include/generic/host/fpu/vec-accel.h
++++ b/host/include/generic/host/fpu/vec-accel.h
+@@ -23,4 +23,12 @@ static inline bool float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
+     return false;
+ }
+ 
++static inline bool float16x8_accel(VecFPOp op, float16 *d, const float16 *a,
++                                   const float16 *b, intptr_t idx,
++                                   const float16 *c, float_status *s,
++                                   intptr_t oprsz)
++{
++    return false;
++}
++
+ #endif /* GENERIC_HOST_FPU_VEC_ACCEL_H */
+diff --git a/host/include/x86_64/host/cpuinfo.h b/host/include/x86_64/host/cpuinfo.h
+index 6d18d11..d6abc10 100644
+--- a/host/include/x86_64/host/cpuinfo.h
++++ b/host/include/x86_64/host/cpuinfo.h
+@@ -30,6 +30,7 @@
+ #define CPUINFO_GFNI            (1u << 20)
+ #define CPUINFO_FMA             (1u << 21)
+ #define CPUINFO_SHA             (1u << 22)
++#define CPUINFO_F16C            (1u << 23)
+ 
+ /* Initialized with a constructor. */
+ extern unsigned cpuinfo;
+diff --git a/host/include/x86_64/host/fpu/vec-accel.h b/host/include/x86_64/host/fpu/vec-accel.h
+index 9cdfaba..a74783b 100644
+--- a/host/include/x86_64/host/fpu/vec-accel.h
++++ b/host/include/x86_64/host/fpu/vec-accel.h
+@@ -178,4 +178,194 @@ float64x2_accel(VecFPOp op, float64 *d, const float64 *a,
+ 
+ #undef VEC_FP_INSN
+ 
++/*
++ * Half precision.  The host has no arithmetic for it, only conversions
++ * (F16C), so each number is computed in single precision:
++ *
++ * - A product of two is exact there: 11 bits each, 22 of 24.
++ * - A sum is not, and rounding it twice, to 24 bits and then to 11, could
++ *   end on the other side of a tie.  The sum's error is exact (2Sum), and
++ *   says in which direction the 24 bits were rounded.  A tie of the second
++ *   rounding has no bit set in the 12 below it: where the sum looks so and
++ *   something was lost, it is moved to its neighbour on the side of the exact
++ *   sum.  Rounded to 11 bits (or to a denormal's fewer), that gives what
++ *   rounding the exact sum once would have given.  It is rare, and a branch
++ *   of its own: the result does not wait for the error otherwise.
++ *
++ * What the guest has to note shows in the numbers, so MXCSR is not read: an
++ * inexact result is one that the conversion back does not reproduce, and an
++ * underflow an inexact one below the smallest normal number, which the guest
++ * sees before it is rounded.  A NaN, or a result that rounds to infinity,
++ * leaves everything to softfloat.
++ */
++#define VEC_FP_F16  (CPUINFO_AVX2 | CPUINFO_FMA | CPUINFO_F16C)
++
++/* @v with what is below the smallest normal number as zero, sign kept. */
++static QEMU_ALWAYS_INLINE inline __attribute__((target("avx2,fma,f16c")))
++__m256 float16x8_flushed(__m256 v)
++{
++    const __m256 abs = _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MAX));
++    __m256 keep = _mm256_cmp_ps(_mm256_and_ps(v, abs),
++                                _mm256_set1_ps(0x1p-14f), _CMP_NLT_UQ);
++
++    return _mm256_and_ps(v, _mm256_or_ps(keep, _mm256_set1_ps(-0.0f)));
++}
++
++/* The exact error of @s, the rounded sum of @a and @b. */
++static QEMU_ALWAYS_INLINE inline __attribute__((target("avx2,fma,f16c")))
++__m256 float16x8_sum_error(__m256 a, __m256 b, __m256 s)
++{
++    __m256 bv = _mm256_sub_ps(s, a);
++    __m256 av = _mm256_sub_ps(s, bv);
++
++    return _mm256_add_ps(_mm256_sub_ps(a, av), _mm256_sub_ps(b, bv));
++}
++
++static G_GNUC_UNUSED __attribute__((noinline, target("avx2,fma,f16c"))) bool
++float16x8_accel_host(VecFPOp op, float16 *d, const float16 *a,
++                     const float16 *b, intptr_t idx, const float16 *c,
++                     float_status *s, int n)
++{
++    const __m256 zero = _mm256_setzero_ps();
++    const __m256 sign = _mm256_set1_ps(-0.0f);
++    const __m256 abs = _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MAX));
++    const __m256 normal = _mm256_set1_ps(0x1p-14f);
++    /* The largest number and half a step: from here on, infinity. */
++    const __m256 over = _mm256_set1_ps(65520.0f);
++    const __m256i one = _mm256_set1_epi32(1);
++    const int all = n == 8 ? 0xff : 0x0f;
++    const bool flush = s->flush_to_zero;
++    __m128i ha, hb, hc, hr;
++    __m256 x, y, z, r, e = zero, bad = zero, mag, tiny, inexact;
++    __m256i ri, tie;
++    int flags = 0;
++
++    if (n == 8) {
++        ha = _mm_loadu_si128((const __m128i *)a);
++        hb = idx < 0 ? _mm_loadu_si128((const __m128i *)b)
++                     : _mm_set1_epi16(b[idx]);
++    } else {
++        ha = _mm_loadl_epi64((const __m128i *)a);
++        hb = idx < 0 ? _mm_loadl_epi64((const __m128i *)b)
++                     : _mm_set1_epi16(b[idx]);
++    }
++    x = _mm256_cvtph_ps(ha);
++    y = _mm256_cvtph_ps(hb);
++    if (flush) {
++        x = float16x8_flushed(x);
++        y = float16x8_flushed(y);
++    }
++
++    switch (op) {
++    case VEC_FP_SUB:
++        y = _mm256_xor_ps(y, sign);
++        /* fall through */
++    case VEC_FP_ADD:
++        r = _mm256_add_ps(x, y);
++        e = float16x8_sum_error(x, y, r);
++        break;
++    case VEC_FP_MUL:
++        r = _mm256_mul_ps(x, y);
++        break;
++    case VEC_FP_MULSUB:
++        x = _mm256_xor_ps(x, sign);
++        /* fall through */
++    case VEC_FP_MULADD:
++        hc = n == 8 ? _mm_loadu_si128((const __m128i *)c)
++                    : _mm_loadl_epi64((const __m128i *)c);
++        z = _mm256_cvtph_ps(hc);
++        if (flush) {
++            z = float16x8_flushed(z);
++        }
++        y = _mm256_mul_ps(x, y);
++        r = _mm256_add_ps(z, y);
++        e = float16x8_sum_error(z, y, r);
++        break;
++    case VEC_FP_MAX:
++    case VEC_FP_MIN:
++        r = op == VEC_FP_MAX ? _mm256_max_ps(x, y) : _mm256_min_ps(x, y);
++        /* As float32x4_accel()'s. */
++        bad = _mm256_or_ps(_mm256_cmp_ps(x, y, _CMP_UNORD_Q),
++                           _mm256_and_ps(_mm256_cmp_ps(x, zero, _CMP_EQ_OQ),
++                                         _mm256_cmp_ps(y, zero, _CMP_EQ_OQ)));
++        break;
++    default:
++        g_assert_not_reached();
++    }
++
++    /* A NaN, or an infinity that came in */
++    bad = _mm256_or_ps(bad, _mm256_cmp_ps(_mm256_and_ps(r, abs), over,
++                                          _CMP_NLT_UQ));
++
++    /* What may be a tie, or a number of 11 bits, with bits lost */
++    ri = _mm256_castps_si256(r);
++    tie = _mm256_and_si256(
++              _mm256_cmpeq_epi32(_mm256_and_si256(ri, _mm256_set1_epi32(0xfff)),
++                                 _mm256_setzero_si256()),
++              _mm256_castps_si256(_mm256_cmp_ps(e, zero, _CMP_NEQ_UQ)));
++    if (unlikely(_mm256_movemask_ps(_mm256_castsi256_ps(tie)) & all)) {
++        /* Away from zero where the error has the sum's sign: +1, else -1 */
++        ri = _mm256_add_epi32(ri, _mm256_and_si256(tie,
++                 _mm256_or_si256(_mm256_srai_epi32(
++                     _mm256_xor_si256(ri, _mm256_castps_si256(e)), 31), one)));
++        r = _mm256_castsi256_ps(ri);
++    }
++
++    mag = _mm256_and_ps(r, abs);
++    bad = _mm256_or_ps(bad, _mm256_cmp_ps(mag, over, _CMP_NLT_UQ));
++    if (unlikely(_mm256_movemask_ps(bad) & all)) {
++        /* A signalling NaN's conversion raised the host's flag. */
++        _mm_setcsr(VEC_FP_MXCSR);
++        return false;
++    }
++
++    tiny = _mm256_and_ps(_mm256_cmp_ps(mag, normal, _CMP_LT_OQ),
++                         _mm256_cmp_ps(mag, zero, _CMP_NEQ_OQ));
++    if (flush && unlikely(_mm256_movemask_ps(tiny) & all)) {
++        /* The guest's zero, with the sign */
++        r = _mm256_blendv_ps(r, _mm256_and_ps(r, sign), tiny);
++        flags |= float_flag_output_denormal_flushed;
++        tiny = zero;
++    }
++    hr = _mm256_cvtps_ph(r, _MM_FROUND_TO_NEAREST_INT);
++    inexact = _mm256_cmp_ps(_mm256_cvtph_ps(hr), r, _CMP_NEQ_UQ);
++    if (_mm256_movemask_ps(inexact) & all) {
++        flags |= float_flag_inexact;
++        if (unlikely(_mm256_movemask_ps(_mm256_and_ps(inexact, tiny)) & all)) {
++            flags |= float_flag_underflow;
++        }
++    }
++    if (unlikely(flags & ~float_flag_inexact)) {
++        /* The conversion raised the host's flag for it. */
++        _mm_setcsr(VEC_FP_MXCSR);
++    }
++    if (unlikely(flags & ~s->float_exception_flags)) {
++        s->float_exception_flags |= flags;
++    }
++
++    if (n == 8) {
++        _mm_storeu_si128((__m128i *)d, hr);
++    } else {
++        _mm_storel_epi64((__m128i *)d, hr);
++    }
++    return true;
++}
++
++static QEMU_ALWAYS_INLINE inline bool
++float16x8_accel(VecFPOp op, float16 *d, const float16 *a,
++                const float16 *b, intptr_t idx, const float16 *c,
++                float_status *s, intptr_t oprsz)
++{
++    if ((oprsz != 16 && oprsz != 8) ||
++        (cpuinfo & VEC_FP_F16) != VEC_FP_F16 ||
++        s->float_rounding_mode != float_round_nearest_even ||
++        s->flush_to_zero != s->flush_inputs_to_zero ||
++        (s->flush_to_zero && !s->ftz_before_rounding) ||
++        !s->tininess_before_rounding ||
++        s->rebias_overflow || s->rebias_underflow) {
++        return false;
++    }
++    return float16x8_accel_host(op, d, a, b, idx, c, s, oprsz / 2);
++}
++
+ #endif /* X86_HOST_FPU_VEC_ACCEL_H */
+diff --git a/include/fpu/vec-accel.h b/include/fpu/vec-accel.h
+index 3f01f41..dc0ef45 100644
+--- a/include/fpu/vec-accel.h
++++ b/include/fpu/vec-accel.h
+@@ -26,6 +26,9 @@ typedef enum {
+  * 16 bytes.  @idx is the element of @b to use for all of them, or -1 for each
+  * its own, and @op a constant.
+  *
++ * float16x8_accel: the same for a vector of @oprsz bytes of half-precision
++ * numbers, where that is 16 or 8.
++ *
+  * They return false, and write nothing, where they can't tell that softfloat
+  * would come to the same result and raise the same flags: it has to do it then.
+  */
+diff --git a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+index b383514..0a3871f 100644
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -1473,20 +1473,35 @@ void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/* The same for half precision, in vectors of 16 or 8 bytes. */
++#define DO_3OP_ACCEL_H(NAME, FUNC, OP)                                     \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    float16 *d = vd, *n = vn, *m = vm;                                     \
++    if (!float16x8_accel(OP, d, n, m, -1, NULL, stat, oprsz)) {            \
++        for (i = 0; i < oprsz / sizeof(float16); i++) {                    \
++            d[i] = FUNC(n[i], m[i], stat);                                 \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_3OP(gvec_fadd_b16, bfloat16_add, float16)
+-DO_3OP(gvec_fadd_h, float16_add, float16)
++DO_3OP_ACCEL_H(gvec_fadd_h, float16_add, VEC_FP_ADD)
+ DO_3OP_ACCEL(gvec_fadd_s, float32_add, float32, 4, VEC_FP_ADD)
+ DO_3OP_ACCEL(gvec_fadd_d, float64_add, float64, 2, VEC_FP_ADD)
+ DO_3OP(gvec_bfadd, bfloat16_add, bfloat16)
+ 
+ DO_3OP(gvec_fsub_b16, bfloat16_sub, float16)
+-DO_3OP(gvec_fsub_h, float16_sub, float16)
++DO_3OP_ACCEL_H(gvec_fsub_h, float16_sub, VEC_FP_SUB)
+ DO_3OP_ACCEL(gvec_fsub_s, float32_sub, float32, 4, VEC_FP_SUB)
+ DO_3OP_ACCEL(gvec_fsub_d, float64_sub, float64, 2, VEC_FP_SUB)
+ DO_3OP(gvec_bfsub, bfloat16_sub, bfloat16)
+ 
+ DO_3OP(gvec_fmul_b16, bfloat16_mul, float16)
+-DO_3OP(gvec_fmul_h, float16_mul, float16)
++DO_3OP_ACCEL_H(gvec_fmul_h, float16_mul, VEC_FP_MUL)
+ DO_3OP_ACCEL(gvec_fmul_s, float32_mul, float32, 4, VEC_FP_MUL)
+ DO_3OP_ACCEL(gvec_fmul_d, float64_mul, float64, 2, VEC_FP_MUL)
+ 
+@@ -1522,19 +1537,19 @@ DO_3OP(gvec_facgt_h, float16_acgt, float16)
+ DO_3OP(gvec_facgt_s, float32_acgt, float32)
+ DO_3OP(gvec_facgt_d, float64_acgt, float64)
+ 
+-DO_3OP(gvec_fmax_h, float16_max, float16)
++DO_3OP_ACCEL_H(gvec_fmax_h, float16_max, VEC_FP_MAX)
+ DO_3OP_ACCEL(gvec_fmax_s, float32_max, float32, 4, VEC_FP_MAX)
+ DO_3OP_ACCEL(gvec_fmax_d, float64_max, float64, 2, VEC_FP_MAX)
+ 
+-DO_3OP(gvec_fmin_h, float16_min, float16)
++DO_3OP_ACCEL_H(gvec_fmin_h, float16_min, VEC_FP_MIN)
+ DO_3OP_ACCEL(gvec_fmin_s, float32_min, float32, 4, VEC_FP_MIN)
+ DO_3OP_ACCEL(gvec_fmin_d, float64_min, float64, 2, VEC_FP_MIN)
+ 
+-DO_3OP(gvec_fmaxnum_h, float16_maxnum, float16)
++DO_3OP_ACCEL_H(gvec_fmaxnum_h, float16_maxnum, VEC_FP_MAX)
+ DO_3OP_ACCEL(gvec_fmaxnum_s, float32_maxnum, float32, 4, VEC_FP_MAX)
+ DO_3OP_ACCEL(gvec_fmaxnum_d, float64_maxnum, float64, 2, VEC_FP_MAX)
+ 
+-DO_3OP(gvec_fminnum_h, float16_minnum, float16)
++DO_3OP_ACCEL_H(gvec_fminnum_h, float16_minnum, VEC_FP_MIN)
+ DO_3OP_ACCEL(gvec_fminnum_s, float32_minnum, float32, 4, VEC_FP_MIN)
+ DO_3OP_ACCEL(gvec_fminnum_d, float64_minnum, float64, 2, VEC_FP_MIN)
+ 
+@@ -1670,18 +1685,33 @@ void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++/* The same for half precision, in vectors of 16 or 8 bytes. */
++#define DO_MULADD_ACCEL_H(NAME, FUNC, OP)                                  \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    float16 *d = vd, *n = vn, *m = vm;                                     \
++    if (!float16x8_accel(OP, d, n, m, -1, d, stat, oprsz)) {               \
++        for (i = 0; i < oprsz / sizeof(float16); i++) {                    \
++            d[i] = FUNC(d[i], n[i], m[i], stat);                           \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_MULADD(gvec_fmla_nf_h, float16_muladd_nf, float16)
+ DO_MULADD(gvec_fmla_nf_s, float32_muladd_nf, float32)
+ 
+ DO_MULADD(gvec_fmls_nf_h, float16_mulsub_nf, float16)
+ DO_MULADD(gvec_fmls_nf_s, float32_mulsub_nf, float32)
+ 
+-DO_MULADD(gvec_vfma_h, float16_muladd_f, float16)
++DO_MULADD_ACCEL_H(gvec_vfma_h, float16_muladd_f, VEC_FP_MULADD)
+ DO_MULADD_ACCEL(gvec_vfma_s, float32_muladd_f, float32, 4, VEC_FP_MULADD)
+ DO_MULADD_ACCEL(gvec_vfma_d, float64_muladd_f, float64, 2, VEC_FP_MULADD)
+ DO_MULADD(gvec_bfmla, bfloat16_muladd_f, bfloat16)
+ 
+-DO_MULADD(gvec_vfms_h, float16_mulsub_f, float16)
++DO_MULADD_ACCEL_H(gvec_vfms_h, float16_mulsub_f, VEC_FP_MULSUB)
+ DO_MULADD_ACCEL(gvec_vfms_s, float32_mulsub_f, float32, 4, VEC_FP_MULSUB)
+ DO_MULADD_ACCEL(gvec_vfms_d, float64_mulsub_f, float64, 2, VEC_FP_MULSUB)
+ DO_MULADD(gvec_bfmls, bfloat16_mulsub_f, bfloat16)
+@@ -1693,6 +1723,7 @@ DO_MULADD(gvec_ah_bfmls, bfloat16_ah_mulsub_f, bfloat16)
+ 
+ #undef DO_MULADD
+ #undef DO_MULADD_ACCEL
++#undef DO_MULADD_ACCEL_H
+ 
+ /* For the indexed ops, SVE applies the index per 128-bit vector segment.
+  * For AdvSIMD, there is of course only one such vector segment.
+@@ -1749,7 +1780,6 @@ DO_MLA_IDX(gvec_mls_idx_d, uint64_t, -, H8)
+ #define nop(N, M, S) (M)
+ 
+ DO_FMUL_IDX(gvec_fmul_idx_b16, nop, bfloat16_mul, float16, H2)
+-DO_FMUL_IDX(gvec_fmul_idx_h, nop, float16_mul, float16, H2)
+ 
+ /* As DO_FMUL_IDX, with the host's vector unit where it can. */
+ #define DO_FMUL_IDX_ACCEL(NAME, MUL, TYPE, N, H)                           \
+@@ -1777,6 +1807,26 @@ DO_FMUL_IDX_ACCEL(gvec_fmul_idx_d, float64_mul, float64, 2, H8)
+ 
+ #undef DO_FMUL_IDX_ACCEL
+ 
++/* The same for half precision, in vectors of 16 or 8 bytes. */
++void HELPER(gvec_fmul_idx_h)(void *vd, void *vn, void *vm,
++                             float_status *stat, uint32_t desc)
++{
++    intptr_t i, j, oprsz = simd_oprsz(desc);
++    intptr_t segment = MIN(16, oprsz) / sizeof(float16);
++    intptr_t idx = simd_data(desc);
++    float16 *d = vd, *n = vn, *m = vm;
++
++    if (!float16x8_accel(VEC_FP_MUL, d, n, m, H2(idx), NULL, stat, oprsz)) {
++        for (i = 0; i < oprsz / sizeof(float16); i += segment) {
++            float16 mm = m[H2(i + idx)];
++            for (j = 0; j < segment; j++) {
++                d[i + j] = float16_mul(n[i + j], mm, stat);
++            }
++        }
++    }
++    clear_tail(d, oprsz, simd_maxsz(desc));
++}
++
+ #undef nop
+ 
+ /*
+@@ -1828,12 +1878,33 @@ void HELPER(NAME)(void *vd, void *vn, void *vm, void *va,                  \
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
+-DO_FMLA_IDX(gvec_fmla_idx_h, float16, H2, 0, 0)
++/* The same for half precision, in vectors of 16 or 8 bytes. */
++#define DO_FMLA_IDX_ACCEL_H(NAME, NEGX, OP)                                \
++void HELPER(NAME)(void *vd, void *vn, void *vm, void *va,                  \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, j, oprsz = simd_oprsz(desc);                               \
++    intptr_t segment = MIN(16, oprsz) / sizeof(float16);                   \
++    intptr_t idx = simd_data(desc);                                        \
++    float16 *d = vd, *n = vn, *m = vm, *a = va;                            \
++    if (!float16x8_accel(OP, d, n, m, H2(idx), a, stat, oprsz)) {          \
++        for (i = 0; i < oprsz / sizeof(float16); i += segment) {           \
++            float16 mm = m[H2(i + idx)];                                   \
++            for (j = 0; j < segment; j++) {                                \
++                d[i + j] = float16_muladd(n[i + j] ^ NEGX, mm,             \
++                                          a[i + j], 0, stat);              \
++            }                                                              \
++        }                                                                  \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
++DO_FMLA_IDX_ACCEL_H(gvec_fmla_idx_h, 0, VEC_FP_MULADD)
+ DO_FMLA_IDX_ACCEL(gvec_fmla_idx_s, float32, 4, H4, 0, VEC_FP_MULADD)
+ DO_FMLA_IDX_ACCEL(gvec_fmla_idx_d, float64, 2, H8, 0, VEC_FP_MULADD)
+ DO_FMLA_IDX(gvec_bfmla_idx, bfloat16, H2, 0, 0)
+ 
+-DO_FMLA_IDX(gvec_fmls_idx_h, float16, H2, INT16_MIN, 0)
++DO_FMLA_IDX_ACCEL_H(gvec_fmls_idx_h, INT16_MIN, VEC_FP_MULSUB)
+ DO_FMLA_IDX_ACCEL(gvec_fmls_idx_s, float32, 4, H4, INT32_MIN, VEC_FP_MULSUB)
+ DO_FMLA_IDX_ACCEL(gvec_fmls_idx_d, float64, 2, H8, INT64_MIN, VEC_FP_MULSUB)
+ DO_FMLA_IDX(gvec_bfmls_idx, bfloat16, H2, INT16_MIN, 0)
+@@ -1845,6 +1916,7 @@ DO_FMLA_IDX(gvec_ah_bfmls_idx, bfloat16, H2, 0, float_muladd_negate_product)
+ 
+ #undef DO_FMLA_IDX
+ #undef DO_FMLA_IDX_ACCEL
++#undef DO_FMLA_IDX_ACCEL_H
+ 
+ #define DO_SAT(NAME, WTYPE, TYPEN, TYPEM, OP, MIN, MAX) \
+ void HELPER(NAME)(void *vd, void *vq, void *vn, void *vm, uint32_t desc)   \
+diff --git a/util/cpuinfo-i386.c b/util/cpuinfo-i386.c
+index 9897fd7..5550c79 100644
+--- a/util/cpuinfo-i386.c
++++ b/util/cpuinfo-i386.c
+@@ -52,6 +52,7 @@ unsigned __attribute__((constructor)) cpuinfo_init(void)
+             if ((bv & 6) == 6) {
+                 info |= CPUINFO_AVX1;
+                 info |= (c & bit_FMA ? CPUINFO_FMA : 0);
++                info |= (c & bit_F16C ? CPUINFO_F16C : 0);
+                 info |= (b7 & bit_AVX2 ? CPUINFO_AVX2 : 0);
+                 info |= (c7 & bit_GFNI ? CPUINFO_GFNI : 0);
+ 
