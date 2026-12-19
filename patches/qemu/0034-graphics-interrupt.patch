@@ -1,0 +1,439 @@
+The graphics card's interrupt without the main loop, and how long the guest takes to take it.
+
+- Under TCG the card's interrupt went to the guest through a bottom half of the main loop: the
+  main loop's thread had to wake and take the BQL before the guest heard that its request was
+  done. The thread that has the completion now takes the BQL itself where it gets it within 20 us
+  and raises the interrupt, as the disk's thread does since patch 0028; it never waits, and where
+  the BQL is busy the bottom half raises as before.
+- bql_trylock_for() is that bounded try, which the disk's thread and the shared folder's threads
+  now call too.
+- A device can time how long the guest takes to take its interrupt (cpu_irq_probe_since):
+  cpu_interrupt() marks the CPU that a raise asks, the CPU's taking of the interrupt tells the
+  device the time since, and a request the interrupt controller withdraws first is not counted.
+- The card has two properties for a tool that shows a user where the time of macOS's graphics
+  requests goes, "vmacmctl graphics-trace": x-request-trace turns the timing in Reims on (its
+  patch 0024) and has the vCPUs report each interrupt's take; x-request-trace-report gives Reims'
+  report of what was timed.
+
+Measured in macOS on a GeForce RTX 4080 SUPER, with the interrupt through the bottom half and by
+the thread in turn, two starts and six runs each: a compute pass that an app waits for takes 233
+us and 188 us, 1 MiB copied to a texture and back 388 and 346, a command buffer among eight sent
+together 61 and 54, and a small one sent alone 167 and 162.
+
+Measured with the trace: a request an app waits for takes 0.2 ms while it is timed. macOS hands
+it over in 0.02 ms, Reims passes it to the GPU in 0.02 ms, the GPU has it done 0.04 ms later, and
+macOS takes the interrupt 0.04 ms after that, 0.002 ms after the raise. While apps open, macOS
+sends 20 to 40 requests a second and spends 4 to 9 ms on building each, 1 to 2 ms go to Reims'
+reading of it, and a finished frame is on its way to the screen 0.5 to 2 ms later: the time of
+macOS's drawing is the time its processors take.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/core/cpu-common.c b/hw/core/cpu-common.c
+index 4f4c87f..57633e2 100644
+--- a/hw/core/cpu-common.c
++++ b/hw/core/cpu-common.c
+@@ -20,6 +20,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "exec/cpu-common.h"
++#include "exec/cpu-interrupt.h"
+ #include "qapi/error.h"
+ #include "hw/core/cpu.h"
+ #include "system/hw_accel.h"
+@@ -72,6 +73,11 @@ CPUState *cpu_create(const char *typename)
+ void cpu_reset_interrupt(CPUState *cpu, int mask)
+ {
+     qatomic_and(&cpu->interrupt_request, ~mask);
++    /* A probe's interrupt withdrawn before the CPU took it (cpu_interrupt) */
++    if (unlikely(qatomic_read(&cpu->irq_probe_at)) &&
++        (mask & CPU_INTERRUPT_HARD)) {
++        qatomic_set(&cpu->irq_probe_at, 0);
++    }
+ }
+ 
+ void cpu_exit(CPUState *cpu)
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index d904939..3258bf9 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -258,6 +258,9 @@ struct ReimsGraphicsPCIState {
+     /* Otherwise the vectors raised, as bits, and the BH that notifies them. */
+     uint32_t irq_pending; /* atomic */
+     QEMUBH *irq_bh;
++    /* x-request-trace: the guest's taking of the interrupts is timed. */
++    bool request_trace;     /* BQL protected */
++    int64_t irq_raised_at;  /* atomic: the first raise the BH is to notify */
+     RvgGraphicsDevice *device;
+     VMChangeStateEntry *vm_state; /* the teardown at QEMU's quit */
+     /* The displays, display i head i: the first `displays` of them. */
+@@ -340,6 +343,24 @@ static void reims_graphics_pci_raise_interrupt(void *opaque)
+     g_free(job);
+ }
+ 
++/*
++ * The vector's interrupt, under the BQL.  While the requests are traced
++ * (x-request-trace) the CPU it asks is marked with the time the raise began,
++ * @raised_at or now, and tells the library when the guest takes the interrupt
++ * (cpu_irq_probe_since).
++ */
++static void reims_graphics_pci_notify(ReimsGraphicsPCIState *s,
++                                      uint32_t vector, int64_t raised_at)
++{
++    if (likely(!s->request_trace)) {
++        msix_notify(&s->parent_obj, vector);
++        return;
++    }
++    cpu_irq_probe_since = raised_at ? raised_at : get_clock();
++    msix_notify(&s->parent_obj, vector);
++    cpu_irq_probe_since = 0;
++}
++
+ /*
+  * The device's own BH for the vectors raised since it last ran, one bit each
+  * in irq_pending: raises before it runs are one interrupt, as the guest's
+@@ -349,15 +370,44 @@ static void reims_graphics_pci_raise_interrupt(void *opaque)
+ static void reims_graphics_pci_irq_bh(void *opaque)
+ {
+     ReimsGraphicsPCIState *s = opaque;
++    int64_t raised_at = qatomic_xchg(&s->irq_raised_at, 0);
+     uint32_t pending = qatomic_xchg(&s->irq_pending, 0);
+ 
+     for (; pending; pending &= pending - 1) {
+         if (msix_enabled(&s->parent_obj)) {
+-            msix_notify(&s->parent_obj, ctz32(pending));
++            reims_graphics_pci_notify(s, ctz32(pending), raised_at);
+         }
+     }
+ }
+ 
++/*
++ * The vector's interrupt by the thread that raises it, where neither an
++ * irqfd nor the hypervisor takes it (TCG).  The BH is the main loop's: its
++ * thread has to wake for it and take the BQL, which a vCPU may hold for a
++ * device just then, and the guest takes the completion that much later.
++ * The raising thread takes the BQL itself where it gets it within 20
++ * microseconds, and never waits for it: a holder of the BQL may be waiting
++ * for one of the library's threads, as the device's reset does.  Where it
++ * does not get it, the BH raises the vector as before.
++ */
++static bool reims_graphics_pci_raise_here(ReimsGraphicsPCIState *s,
++                                          uint32_t vector)
++{
++    bool locked = bql_locked();
++
++    if (!locked && !bql_trylock_for(20 * SCALE_US)) {
++        return false;
++    }
++    /* With the BQL: the BH is there as long as the device takes vectors. */
++    if (s->irq_bh && msix_enabled(&s->parent_obj)) {
++        reims_graphics_pci_notify(s, vector, 0);
++    }
++    if (!locked) {
++        bql_unlock();
++    }
++    return true;
++}
++
+ /*
+  * On the library's threads, or on the vCPU inside a register write
+  * (rvg_graphics_device_mmio_write_taking, which holds no lock of ours), after
+@@ -394,6 +444,14 @@ static void reims_graphics_pci_raise_interrupt_cb(void *ctx, uint32_t vector)
+         }
+     }
+     if (vector < 32 && s->irq_bh) {
++        if (reims_graphics_pci_raise_here(s, vector)) {
++            return;
++        }
++        /* Read without the BQL: a trace that begins or ends just now. */
++        if (unlikely(qatomic_read(&s->request_trace)) &&
++            !qatomic_read(&s->irq_raised_at)) {
++            qatomic_cmpxchg(&s->irq_raised_at, 0, get_clock());
++        }
+         qatomic_or(&s->irq_pending, 1u << vector);
+         qemu_bh_schedule(s->irq_bh);
+         return;
+@@ -2045,6 +2103,53 @@ static void reims_graphics_write_counts_set(Object *obj, Visitor *v,
+     }
+ }
+ 
++/* The library's rvg_interrupt_taken, as cpu_irq_probe_taken calls it. */
++static void reims_graphics_interrupt_taken(int64_t ns)
++{
++    rvg_interrupt_taken(ns);
++}
++
++/*
++ * The x-request-trace property: true has the library time the guest's
++ * graphics requests from now on, step by step (rvg_request_trace), and has
++ * the vCPUs tell it how long the guest takes to take the device's interrupts;
++ * false ends both.  For a tool that shows a user where a request's time goes
++ * while the guest runs: it sets the property, waits, reads
++ * x-request-trace-report and sets the property to false.  Timing costs a few
++ * clock reads a request and changes nothing the guest sees.  Under the BQL;
++ * it waits for none of the library's threads.
++ */
++static void reims_graphics_request_trace_set(Object *obj, bool value,
++                                             Error **errp)
++{
++    ReimsGraphicsPCIState *s = REIMS_GRAPHICS_PCI(obj);
++
++    qatomic_set(&s->request_trace, value);
++    qatomic_set(&cpu_irq_probe_taken,
++                value ? reims_graphics_interrupt_taken : NULL);
++    rvg_request_trace(value);
++}
++
++static bool reims_graphics_request_trace_get(Object *obj, Error **errp)
++{
++    return REIMS_GRAPHICS_PCI(obj)->request_trace;
++}
++
++/*
++ * The x-request-trace-report property: the library's report of the requests
++ * timed since x-request-trace became true, or since the read before, as one
++ * line of JSON (rvg_request_trace_report); empty while nothing is timed.
++ */
++static char *reims_graphics_request_trace_report_get(Object *obj,
++                                                     Error **errp)
++{
++    size_t size = 16384;
++    char *report = g_malloc0(size);
++
++    rvg_request_trace_report(report, size);
++    return report;
++}
++
+ /* ------ Initialisation and startup ------ */
+ 
+ /* ------ The consoles: what each display shows, read back ------ */
+@@ -3112,6 +3217,12 @@ static void reims_graphics_pci_class_init(ObjectClass *klass, const void *data)
+     object_class_property_add(klass, "x-write-counts", "bool",
+                               &bool_type_info, NULL,
+                               reims_graphics_write_counts_set, NULL, NULL);
++    object_class_property_add_bool(klass, "x-request-trace",
++                                   reims_graphics_request_trace_get,
++                                   reims_graphics_request_trace_set);
++    object_class_property_add_str(klass, "x-request-trace-report",
++                                  reims_graphics_request_trace_report_get,
++                                  NULL);
+ 
+     pci->vendor_id = RVG_GRAPHICS_PCI_VENDOR_ID;
+     pci->device_id = RVG_GRAPHICS_PCI_DEVICE_ID;
+diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
+index cf5dadc..5bf9ea8 100644
+--- a/hw/virtio/virtio-fs-local.c
++++ b/hw/virtio/virtio-fs-local.c
+@@ -4249,7 +4249,7 @@ static struct {
+ static void fs_serve(FsRequest *req)
+ {
+     VirtIOFSLocal *s = req->s;
+-    int64_t started = get_clock(), until;
++    int64_t started = get_clock();
+ 
+     fs_process(req);
+     req->answered = get_clock();
+@@ -4263,15 +4263,11 @@ static void fs_serve(FsRequest *req)
+      * holds it while it waits for the requests.  The main loop's thread,
+      * which that wait runs too, ends the request then.
+      */
+-    until = req->answered + 20 * SCALE_US;
+-    do {
+-        if (bql_trylock()) {
+-            fs_complete(req);
+-            bql_unlock();
+-            return;
+-        }
+-        cpu_relax();
+-    } while (get_clock() < until);
++    if (bql_trylock_for(20 * SCALE_US)) {
++        fs_complete(req);
++        bql_unlock();
++        return;
++    }
+     aio_bh_schedule_oneshot(qemu_get_aio_context(), fs_complete_bh, req);
+ }
+ 
+diff --git a/hw/virtio/virtio.c b/hw/virtio/virtio.c
+index 9bbf8cd..52190c7 100644
+--- a/hw/virtio/virtio.c
++++ b/hw/virtio/virtio.c
+@@ -2729,24 +2729,6 @@ static void virtio_notify_irqfd_deferred_fn(void *opaque)
+     event_notifier_set(notifier);
+ }
+ 
+-/* Takes the BQL where no other thread keeps it for 20 us; never waits for it. */
+-static bool virtio_irq_bql(void)
+-{
+-    int64_t until;
+-
+-    if (bql_trylock()) {
+-        return true;
+-    }
+-    until = get_clock() + 20 * SCALE_US;
+-    do {
+-        cpu_relax();
+-        if (bql_trylock()) {
+-            return true;
+-        }
+-    } while (get_clock() < until);
+-    return false;
+-}
+-
+ /*
+  * An IOThread's interrupt for the guest, at the end of the thread's
+  * defer_call_begin()/defer_call_end() section.
+@@ -2768,7 +2750,7 @@ static void virtio_irq_deferred_fn(void *opaque)
+     if (qatomic_read(&vq->guest_notifier_read_here)) {
+         bool locked = bql_locked();
+ 
+-        if (locked || virtio_irq_bql()) {
++        if (locked || bql_trylock_for(20 * SCALE_US)) {
+             virtio_notify_vector(vq->vdev, vq->vector);
+             if (!locked) {
+                 bql_unlock();
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 24b21a7..98692a8 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -708,6 +708,8 @@ struct CPUState {
+     int exclusive_context_count;
+     uint32_t cflags_next_tb;
+     uint32_t interrupt_request;
++    /* When the hard interrupt a probe times was asked of the CPU; 0 */
++    int64_t irq_probe_at;
+     unsigned singlestep_flags;
+     int64_t icount_budget;
+     int64_t icount_extra;
+@@ -1246,6 +1248,27 @@ static inline bool cpu_test_interrupt(const CPUState *cpu, int mask)
+     return qatomic_load_acquire(&cpu->interrupt_request) & mask;
+ }
+ 
++/**
++ * cpu_irq_probe_since:
++ *
++ * For a device that times how long the guest takes to take its interrupt.
++ * Under the BQL it sets this to the time its raise began (get_clock()) around
++ * the calls that ask a CPU for the interrupt, and to 0 after them.
++ * cpu_interrupt() marks a CPU it asks for a hard interrupt meanwhile, and the
++ * CPU's taking of that interrupt calls cpu_irq_probe_taken with the
++ * nanoseconds since, on the CPU's thread, without the BQL.  A request the
++ * interrupt controller withdraws before the CPU takes it is not counted.
++ * Accelerators whose CPUs take interrupts outside QEMU never call it.
++ */
++extern int64_t cpu_irq_probe_since;
++extern void (*cpu_irq_probe_taken)(int64_t ns);
++
++/**
++ * cpu_irq_probe_take:
++ * @cpu: The CPU that takes a hard interrupt now, with irq_probe_at set.
++ */
++void cpu_irq_probe_take(CPUState *cpu);
++
+ /**
+  * cpu_set_interrupt:
+  * @cpu: The CPU to set pending interrupt(s) on.
+diff --git a/include/qemu/main-loop.h b/include/qemu/main-loop.h
+index 351916d..784d129 100644
+--- a/include/qemu/main-loop.h
++++ b/include/qemu/main-loop.h
+@@ -377,6 +377,17 @@ void bql_lock_impl(const char *file, int line);
+  */
+ bool bql_trylock(void);
+ 
++/**
++ * bql_trylock_for: Lock the BQL if no thread keeps it for @ns nanoseconds.
++ *
++ * Tries again and again for that long, without sleeping, and never waits for
++ * the lock.  Returns true with the BQL locked.  For a thread that has a
++ * moment's work under the BQL, as an interrupt to raise, and something else
++ * to do it where the BQL is busy: a holder of the BQL has it for some ten
++ * microseconds most of the time.
++ */
++bool bql_trylock_for(int64_t ns);
++
+ /**
+  * bql_unlock: Unlock the Big QEMU Lock (BQL).
+  *
+diff --git a/system/cpus.c b/system/cpus.c
+index 09e2fcd..e4c2de0 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -29,6 +29,7 @@
+ #include "accel/accel-cpu-ops.h"
+ #include "system/hw_accel.h"
+ #include "exec/cpu-common.h"
++#include "exec/cpu-interrupt.h"
+ #include "qemu/thread.h"
+ #include "qemu/main-loop.h"
+ #include "qemu/plugin.h"
+@@ -264,13 +265,31 @@ void generic_handle_interrupt(CPUState *cpu, int mask)
+     }
+ }
+ 
++int64_t cpu_irq_probe_since;
++void (*cpu_irq_probe_taken)(int64_t ns);
++
+ void cpu_interrupt(CPUState *cpu, int mask)
+ {
+     g_assert(bql_locked());
+ 
++    /* Before the request: the CPU may take the interrupt at once. */
++    if (unlikely(cpu_irq_probe_since) && (mask & CPU_INTERRUPT_HARD) &&
++        !qatomic_read(&cpu->irq_probe_at)) {
++        qatomic_set(&cpu->irq_probe_at, cpu_irq_probe_since);
++    }
+     cpus_accel->handle_interrupt(cpu, mask);
+ }
+ 
++void cpu_irq_probe_take(CPUState *cpu)
++{
++    int64_t at = qatomic_xchg(&cpu->irq_probe_at, 0);
++    void (*taken)(int64_t ns) = qatomic_read(&cpu_irq_probe_taken);
++
++    if (at && taken) {
++        taken(MAX(get_clock() - at, 0));
++    }
++}
++
+ bool cpu_can_run(const CPUState *cpu)
+ {
+     if (cpu->stop) {
+@@ -531,6 +550,23 @@ bool bql_trylock(void)
+     return qemu_mutex_trylock(&bql) == 0;
+ }
+ 
++bool bql_trylock_for(int64_t ns)
++{
++    int64_t until;
++
++    if (bql_trylock()) {
++        return true;
++    }
++    until = get_clock() + ns;
++    do {
++        cpu_relax();
++        if (bql_trylock()) {
++            return true;
++        }
++    } while (get_clock() < until);
++    return false;
++}
++
+ void bql_unlock(void)
+ {
+     g_assert(bql_locked());
+diff --git a/target/arm/cpu-irq.c b/target/arm/cpu-irq.c
+index 883e8a1..91c2bee 100644
+--- a/target/arm/cpu-irq.c
++++ b/target/arm/cpu-irq.c
+@@ -268,6 +268,9 @@ bool arm_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
+     return false;
+ 
+  found:
++    if (unlikely(qatomic_read(&cs->irq_probe_at)) && excp_idx == EXCP_IRQ) {
++        cpu_irq_probe_take(cs);
++    }
+     cs->exception_index = excp_idx;
+     env->exception.target_el = target_el;
+     cs->cc->tcg_ops->do_interrupt(cs);

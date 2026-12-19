@@ -745,6 +745,78 @@ function ConvertTo-VMacSnapshot {
     }
 }
 
+function ConvertTo-VMacGraphicsTrace {
+    # A trace of a VM's graphics requests, from "vmacmctl graphics-trace VM -j". A step that the
+    # VM does not measure has no time and no share.
+    param($Json, [string]$VMName)
+    # Each list in a variable first: Get-FieldList hands a list over whole, as one object.
+    $steps = Get-FieldList $Json 'steps'
+    $parts = Get-FieldList $Json 'parts'
+    $measured = 0.0
+    foreach ($step in $steps) {
+        $ms = Get-Field $step 'meanMs'
+        if ($null -ne $ms) { $measured += [double]$ms }
+    }
+    $seconds = [double](Get-Field $Json 'seconds' 0)
+    $requests = [long](Get-Field $Json 'requests' 0)
+    $frames = Get-Field $Json 'frames'
+    $shaders = Get-Field $Json 'shaders'
+    $time = { param($Object, $Name) $value = Get-Field $Object $Name; if ($null -ne $value) { [double]$value } }
+    # Before the object: Windows PowerShell reads no "if" without "else" as a value inside one.
+    $perSecond = 0.0
+    if ($seconds -gt 0) { $perSecond = [math]::Round($requests / $seconds, 1) }
+    $pipelines = $null
+    $shaderWaits = $null
+    if ($null -ne $shaders) {
+        $pipelines = [long](Get-Field $shaders 'pipelines' 0)
+        $shaderWaits = [long](Get-Field $shaders 'waits' 0)
+    }
+    [pscustomobject]@{
+        PSTypeName        = 'vMacM.GraphicsTrace'
+        VMName            = $VMName
+        Seconds           = $seconds
+        Requests          = $requests
+        RequestsPerSecond = $perSecond
+        OneAtATime        = [long](Get-Field $Json 'oneAtATime' 0)
+        BuildMilliseconds = & $time $Json 'buildMs'
+        LongestStep       = Get-Text $Json 'longestStep'
+        InterruptTimed    = [bool](Get-Field $Json 'interruptTimed' $false)
+        Steps             = @($steps | ForEach-Object {
+                $ms = & $time $_ 'meanMs'
+                $share = $null
+                if ($null -ne $ms -and $measured -gt 0) { $share = [int][math]::Round(100 * $ms / $measured) }
+                [pscustomobject]@{
+                    PSTypeName   = 'vMacM.GraphicsStep'
+                    Step         = Get-Text $_ 'step'
+                    From         = Get-Text $_ 'from'
+                    To           = Get-Text $_ 'to'
+                    Milliseconds = $ms
+                    Share        = $share
+                }
+            })
+        FramesShown             = [long](Get-Field $frames 'shown' 0)
+        ShowMilliseconds        = & $time $frames 'showMs'
+        ShowLongestMilliseconds = & $time $frames 'showLongestMs'
+        AnswerMilliseconds      = & $time $frames 'answerMs'
+        Pipelines               = $pipelines
+        PipelineMilliseconds    = & $time $shaders 'pipelineMs'
+        ShaderWaits             = $shaderWaits
+        ShaderWaitMilliseconds  = & $time $shaders 'waitMs'
+        Parts                   = @($parts | ForEach-Object {
+                [pscustomobject]@{
+                    PSTypeName   = 'vMacM.GraphicsPart'
+                    Part         = Get-Text $_ 'part'
+                    What         = Get-Text $_ 'what'
+                    Count        = [long](Get-Field $_ 'count' 0)
+                    Milliseconds = & $time $_ 'meanMs'
+                    Median       = & $time $_ 'medianMs'
+                    P95          = & $time $_ 'p95Ms'
+                    Longest      = & $time $_ 'longestMs'
+                }
+            })
+    }
+}
+
 function ConvertTo-VMacBackup {
     # A backup in the backup folder, from "vmacmctl backup-list -j".
     param($Json)
@@ -3376,6 +3448,59 @@ function Save-VMacScreenshot {
             if ($Path) { $arguments += '--out', (Resolve-VMacPath $PSCmdlet $Path) }
             $result = Invoke-VMacTool -Cmdlet $PSCmdlet -Arguments $arguments -Activity "Taking a picture of $vm" -Target $vm -Take $script:VMacTakePath
             ConvertTo-VMacFile $result.Output
+        }
+    }
+}
+
+function Measure-VMacGraphics {
+    <#
+    .SYNOPSIS
+    Shows where the time of a VM's graphics requests goes.
+    .DESCRIPTION
+    Times the graphics requests macOS sends on a running VM for some seconds, and returns their
+    way step by step: from macOS to QEMU, to Reims, to the GPU and back to macOS, each step with
+    its average time and its share. The longest step says where to look first when macOS draws
+    slowly. Use macOS meanwhile: the trace times what it draws. It changes nothing in the VM.
+    .PARAMETER Name
+    The VM: the name of its folder, or the name Windows shows of it. It must run.
+    .PARAMETER Seconds
+    How long to time the requests: 1 to 600 seconds, 5 without it.
+    .EXAMPLE
+    Measure-VMacGraphics macos
+
+    Times the graphics requests of the VM macos for five seconds.
+    .EXAMPLE
+    (Measure-VMacGraphics macos -Seconds 20).Steps | Sort-Object Milliseconds -Descending
+
+    Lists the steps of a request's way, the longest first.
+    .EXAMPLE
+    (Measure-VMacGraphics macos).Parts | Where-Object P95 -gt 1
+
+    Lists every part that was timed and took more than a millisecond for one request in twenty.
+    .OUTPUTS
+    vMacM.GraphicsTrace
+    .LINK
+    Save-VMacScreenshot
+    .LINK
+    Get-VMacHost
+    #>
+    [CmdletBinding()]
+    [OutputType('vMacM.GraphicsTrace')]
+    param(
+        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Alias('VMName', 'VM')]
+        [string[]]$Name,
+
+        [Parameter(Position = 1)]
+        [ValidateRange(1, 600)]
+        [int]$Seconds = 5
+    )
+    process {
+        foreach ($vm in $Name) {
+            $arguments = @('graphics-trace', $vm, '-j')
+            if ($PSBoundParameters.ContainsKey('Seconds')) { $arguments += '--seconds', "$Seconds" }
+            $result = Invoke-VMacTool -Cmdlet $PSCmdlet -Arguments $arguments -Activity "Timing the graphics requests of $vm" -Target $vm -Take { $true }
+            ConvertFrom-VMacJson -Cmdlet $PSCmdlet -Tool vmacmctl -Arguments $arguments -Lines $result.Output | ForEach-Object { ConvertTo-VMacGraphicsTrace $_ $vm }
         }
     }
 }
@@ -9242,7 +9367,7 @@ $vmCompleter = {
 }
 Register-ArgumentCompleter -ParameterName Name -ScriptBlock $vmCompleter -CommandName @(
     'Start-VMac', 'Stop-VMac', 'Restart-VMac', 'Reset-VMac', 'Suspend-VMac', 'Resume-VMac', 'Show-VMac', 'Install-VMacTools',
-    'Compress-VMac', 'Backup-VMac', 'Save-VMacScreenshot')
+    'Compress-VMac', 'Backup-VMac', 'Save-VMacScreenshot', 'Measure-VMacGraphics')
 Register-ArgumentCompleter -ParameterName VMName -ScriptBlock $vmCompleter -CommandName @(
     'Add-VMacSharedFolder', 'Set-VMacSharedFolder', 'Remove-VMacSharedFolder', 'Add-VMacSmartCard', 'Remove-VMacSmartCard',
     'Add-VMacDrive', 'Remove-VMacDrive', 'Invoke-VMacCommand', 'Enter-VMac', 'Get-VMacSnapshot', 'New-VMacSnapshot',
@@ -9602,7 +9727,7 @@ Export-ModuleMember -Alias @() -Function @(
     'Add-VMacSharedFolder', 'Set-VMacSharedFolder', 'Remove-VMacSharedFolder',
     'Add-VMacSmartCard', 'Remove-VMacSmartCard', 'Add-VMacDrive', 'Remove-VMacDrive',
     'Invoke-VMacCommand', 'Enter-VMac', 'Install-VMacTools',
-    'Save-VMacScreenshot', 'Copy-VMacItem', 'Open-VMacFile', 'Start-VMacApp',
+    'Save-VMacScreenshot', 'Measure-VMacGraphics', 'Copy-VMacItem', 'Open-VMacFile', 'Start-VMacApp',
     'Get-VMacOpenWith', 'Get-VMacApp', 'Add-VMacOpenWith', 'Remove-VMacOpenWith',
     'Get-VMacKeymapRule', 'Add-VMacKeymapRule', 'Remove-VMacKeymapRule', 'Reset-VMacKeymap',
     'Get-VMacSnapshot', 'New-VMacSnapshot', 'Restore-VMacSnapshot', 'Remove-VMacSnapshot',

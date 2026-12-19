@@ -27,6 +27,7 @@ Each feature of vMac-M in detail. [README.md](../README.md) has the overview and
 - [Drives of the PC](#drives-of-the-pc)
 - [Smart cards and security keys](#smart-cards-and-security-keys)
 - [Video and the graphics adapter](#video-and-the-graphics-adapter)
+- [Where graphics time goes](#where-graphics-time-goes)
 - [Disk cleanup](#disk-cleanup)
 - [Free memory](#free-memory)
 - [Media download and conversion](#media-download-and-conversion)
@@ -435,6 +436,46 @@ Eight encoders run at once on an adapter; a ninth gets the software encoder. NVI
 
 **Which adapter.** On a PC with a graphics card and a processor with graphics of its own, a VM takes the graphics card. **Settings > Hardware > Graphics adapter**, or `vmacmctl set VM --gpu NAME`, gives it the other one, from the VM's next start; `vmacmsrvctl info` lists the adapters. **Automatic: the one of the window's screen** (`--gpu monitor`) takes the adapter that drives the screen the VM's window opens on, so no picture crosses from one adapter to the other: that suits a laptop with two. The window opens on the screen it was last on. A running VM keeps its adapter: macOS's graphics memory lives on it.
 
+## Where graphics time goes
+
+When macOS draws slowly, `vmacmctl graphics-trace VM` shows what holds its pictures back. It times the graphics requests macOS sends while it runs. Use macOS while the command runs: move a window, scroll, or play what you want to look at.
+
+```powershell
+vmacmctl graphics-trace macos --seconds 10
+```
+
+```
+macOS on macOS sent 372 graphics requests in 10.0 s, 37 a second.
+
+  A request's way                                             average   share
+  macOS hands a request over -> QEMU has it                  0.538 ms    12 %
+  QEMU has it                -> Reims passed it on            2.56 ms    59 %
+  Reims passed it on         -> the GPU finished             0.922 ms    21 %
+  the GPU finished           -> macOS takes the interrupt    0.324 ms     7 %
+
+Before the hand-over, macOS builds a request for 4.49 ms on average.
+Most of the time is macOS's own work before the hand-over: look first at how fast macOS's processors run in the VM.
+Frames: 239 shown, 23.9 a second. A finished frame is on its way to the screen 1.88 ms later (longest 4.06 ms); macOS hears of it 7.79 ms after that, at its screen's next refresh.
+Shaders: no pipeline made; no request waited for one.
+```
+
+A request passes five moments: macOS hands it over, QEMU has it, Reims has passed it to the graphics adapter, the GPU has finished it, and macOS takes the interrupt that says so. The command prints the four steps between them with their average times and their shares, and names the longest.
+
+| The longest step | Look first at |
+|---|---|
+| macOS hands a request over -> QEMU has it | How fast macOS's processors run in the VM |
+| QEMU has it -> Reims passed it on | The graphics card in QEMU and Reims, and how much a request asks for |
+| Reims passed it on -> the GPU finished | Shaders, the work a request asks for, and the graphics adapter and its driver |
+| the GPU finished -> macOS takes the interrupt | How the completion is handled, the interrupt, and how macOS schedules its threads |
+
+The lines below the steps tell the rest:
+
+- **Before the hand-over** is the time macOS itself spends on building a request. Where it outweighs the four steps, as in the example, macOS's processors hold a picture back and the graphics adapter does not: give the VM more processors, or close what else keeps the PC's fast cores busy. A faster graphics card changes nothing then.
+- **Frames** counts the frames shown, how soon a finished frame is on its way to the screen, and when macOS hears of it. macOS hears of a frame at its screen's next refresh, so that time is half a refresh on average: 8 ms at 60 pictures a second.
+- **Shaders** counts the pipelines the adapter's driver made during the trace, and the requests that waited for one. A wait shows as a stutter the first time an app draws something new; later starts take the shaders from the VM's cache.
+
+`--parts` lists every part that was timed, with its count, its average, its usual time, the time 95 % of the requests stayed under, and the longest. `-j` prints everything as JSON for a script, and `Measure-VMacGraphics` returns it as objects in PowerShell. The trace changes nothing in the VM, and costs a few readings of the clock for each request while it runs. A screen that stands still sends no request: the command says so.
+
 ## Disk cleanup
 
 **Tools > Disk cleanup** measures first, then deletes what you check. Checked by default is what nothing needs:
@@ -469,7 +510,7 @@ Clones, snapshots, archives and backups leave the file out: each VM builds its o
 
 Windows keeps memory in pages of 4 KB, and your PC's processor looks up where each page lies. It remembers a few thousand of these lookups; a VM with 16 GB of memory has four million pages, so the processor looks pages up again and again while macOS runs. A large page of 2 MB takes the place of 512 small ones.
 
-QEMU takes large pages for a VM's memory, for the code it translated and for its jump tables where your Windows account has the right "Lock pages in memory". On the test PC, a build of an app of 13 source files then takes 4.5 seconds, not 5.0; a folder is copied and compared in 1.4 seconds, not 1.5; and 3000 small programs start in 4.6 seconds, not 4.8. Compressing files and work in a database take as long as before.
+QEMU takes large pages for a VM's memory, for the code it translated and for its jump tables where your Windows account has the right "Lock pages in memory". On the test PC, a build of an app of 13 source files then takes 4.4 seconds, not 4.7; a folder is copied and compared in 1.2 seconds, not 1.3; and 3000 small programs start in 4.2 seconds, not 4.6. Compressing files and work in a database take as long as before.
 
 Your account gets the right from `vmacmsrvctl large-pages on`, which asks for administrator rights, or from Windows' Local Security Policy (**Local Policies > User Rights Assignment > Lock pages in memory**). Sign out of Windows and in again afterwards: only sessions that begin after the change have the right. `vmacmsrvctl large-pages` says whether your session has it and how much memory of each running VM lies in large pages; `vmacmsrvctl large-pages off` takes the right away again.
 

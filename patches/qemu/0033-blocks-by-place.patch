@@ -1,0 +1,289 @@
+The block a jump leads to, found by its place in memory.
+
+A jump to a target the jump cache does not have looks the block up in the table of all blocks:
+the translation of the address, a hash and a walk of its bucket, about 200 ns. macOS runs the
+same code in many processes, and the jump cache has an entry for a PC in one address space: each
+new process looked up again what the vCPU ran a moment before. A start of 3000 programs made 21.9
+million such lookups, and a build of an app 50.4 million.
+
+- Each vCPU has a table of 65,536 entries by the place of a block's code in the guest's memory
+  and the state it was translated for. The lookup that a jump cache miss leads to
+  (helper_lookup_tb_ptr) asks it once the cache's own second look has found nothing, and puts
+  what it finds into the jump cache.
+- An entry goes when its block is invalidated, and all entries when the jump cache is emptied: a
+  generation number that the flush moves on.
+- The table takes blocks that lie in one page and whose code is the same at any address
+  (CF_PCREL), which is every block of an arm64 guest but those across two pages.
+
+Measured: the lookups in the table of all blocks during a start of 3000 programs, 2.2 million;
+during a build, 27.3 million. QEMU spends 3.1 % of its time in the lookup function while
+JavaScript runs, where it spent 6.0 %.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 05064c7..5f1b7b8 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -432,6 +432,34 @@ static inline const void *tb_lookup_again(CPUState *cpu, TCGTBCPUState s)
+     return NULL;
+ }
+ 
++/*
++ * The same where the jump cache has nothing of this PC: the TB that the
++ * vCPU ran last from this place in the guest's memory, for this state
++ * (CPUJumpCache.phys).  It is the PC's TB, whatever address space the guest
++ * is in and wherever it has the code mapped.
++ */
++static inline const void *tb_lookup_phys(CPUState *cpu, TCGTBCPUState s)
++{
++#ifndef CONFIG_USER_ONLY
++    uint32_t context = tb_context(s.flags, s.cs_base, s.cflags, s.pc >> 63);
++    tb_page_addr_t phys_pc;
++    uint32_t code;
++
++    if (context == 0) {
++        return NULL;
++    }
++    phys_pc = get_page_addr_code(cpu_env(cpu), s.pc);
++    if (phys_pc != -1 && tb_phys_cache_find(cpu, phys_pc, context, &code)) {
++        tb_lookup_stat(cpu, TLB_STAT_JMP_PHYS);
++        tb_jmp_cache_set(cpu, s.pc, code, context);
++        cpu->tb_jmp_cache->page[tb_jmp_cache_hash_func(s.pc)] =
++            phys_pc >> TARGET_PAGE_BITS;
++        return tcg_code_at(code);
++    }
++#endif
++    return NULL;
++}
++
+ #ifdef CONFIG_DEBUG_TCG
+ /* Check that generated code jumps to the TB for the state the guest is in. */
+ void HELPER(check_tb_jump)(CPUArchState *env, void *code)
+@@ -485,6 +513,10 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+         if (code) {
+             return code;
+         }
++        code = tb_lookup_phys(cpu, s);
++        if (code) {
++            return code;
++        }
+     }
+ 
+     tb = tb_lookup(cpu, s);
+@@ -1176,6 +1208,15 @@ static CPUJumpCache *tb_jmp_cache_alloc(void)
+     return g_new0(CPUJumpCache, 1);
+ }
+ 
++/* For a new jump cache: its entries by place in memory match none. */
++static CPUJumpCache *tb_jmp_cache_new(void)
++{
++    CPUJumpCache *jc = tb_jmp_cache_alloc();
++
++    jc->phys_gen = 1;
++    return jc;
++}
++
+ static void tb_jmp_cache_free(CPUJumpCache *jc)
+ {
+ #ifdef _WIN32
+@@ -1237,7 +1278,7 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+         cpu->neg.v64_1[i / 8] = 1;
+     }
+ 
+-    cpu->tb_jmp_cache = tb_jmp_cache_alloc();
++    cpu->tb_jmp_cache = tb_jmp_cache_new();
+     cpu->neg.jmp_cache = cpu->tb_jmp_cache->array;
+     cpu->neg.jmp_gen[0] = tb_jmp_cache_new_gen(cpu->tb_jmp_cache);
+     cpu->neg.jmp_gen[1] = tb_jmp_cache_new_gen(cpu->tb_jmp_cache);
+diff --git a/accel/tcg/tb-hash.h b/accel/tcg/tb-hash.h
+index 5310260..17ba16f 100644
+--- a/accel/tcg/tb-hash.h
++++ b/accel/tcg/tb-hash.h
+@@ -106,6 +106,57 @@ static inline void tb_jmp_cache_set(CPUState *cpu, vaddr pc, uint32_t code,
+     qatomic_set(&jc->array[hash].tag, tag);
+ }
+ 
++/*
++ * The key of the TB at @phys_pc for the state @context in the table of TBs
++ * by their place in memory (CPUJumpCache.phys), and its place there.
++ */
++static inline uint64_t tb_phys_cache_key(tb_page_addr_t phys_pc,
++                                         uint32_t context)
++{
++    return (uint64_t)phys_pc << TB_JMP_GEN_SHIFT | context;
++}
++
++static inline unsigned int tb_phys_cache_hash(uint64_t key)
++{
++    return (key * 0x9e3779b97f4a7c15ull) >> (64 - TB_PHYS_CACHE_BITS);
++}
++
++/* The code of that TB in @code, where the calling vCPU has it. */
++static inline bool tb_phys_cache_find(CPUState *cpu, tb_page_addr_t phys_pc,
++                                      uint32_t context, uint32_t *code)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    uint64_t key = tb_phys_cache_key(phys_pc, context);
++    const CPUPhysCacheEntry *e = &jc->phys[tb_phys_cache_hash(key)];
++
++    if (qatomic_read(&e->key) != key || e->gen != jc->phys_gen) {
++        return false;
++    }
++    *code = e->code;
++    return true;
++}
++
++/* Let the calling vCPU find @tb there. */
++static inline void tb_phys_cache_add(CPUState *cpu, TranslationBlock *tb)
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    uint64_t key;
++    CPUPhysCacheEntry *e;
++
++    /* Not what is of no state with a number, of two pages, or of no RAM. */
++    if (tb->context == 0 || tb_page_addr1(tb) != -1 ||
++        tb_page_addr0(tb) == -1) {
++        return;
++    }
++    key = tb_phys_cache_key(tb_page_addr0(tb), tb->context);
++    e = &jc->phys[tb_phys_cache_hash(key)];
++    /* The key last: another thread may clear it, and reads nothing else. */
++    qatomic_set(&e->key, 0);
++    e->code = tcg_code_offset(tb->tc.ptr);
++    e->gen = jc->phys_gen;
++    qatomic_set(&e->key, key);
++}
++
+ /* Let the calling vCPU find @tb for @pc in its jump cache. */
+ static inline void tb_jmp_cache_add(CPUState *cpu, vaddr pc,
+                                     TranslationBlock *tb)
+@@ -115,6 +166,9 @@ static inline void tb_jmp_cache_add(CPUState *cpu, vaddr pc,
+     tb_jmp_cache_set(cpu, pc, tcg_code_offset(tb->tc.ptr), tb->context);
+     jc->page[tb_jmp_cache_hash_func(pc)] =
+         tb_page_addr1(tb) == -1 ? tb_page_addr0(tb) >> TARGET_PAGE_BITS : -1;
++#ifndef CONFIG_USER_ONLY
++    tb_phys_cache_add(cpu, tb);
++#endif
+ }
+ 
+ /* The TB of an entry of the jump cache that is in use. */
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index 40ea351..987a435 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -58,6 +58,35 @@ typedef struct CPUJumpCacheEntry {
+     uint32_t code;          /* tcg_code_offset() of the TB's code */
+ } CPUJumpCacheEntry;
+ 
++/*
++ * The TBs by where their code lies in the guest's memory.
++ *
++ * A PC that the jump cache has no TB for is looked up in the table of all
++ * TBs, which is large: the lookup reads a bucket and the TB, and the host's
++ * cache has neither.  A guest runs the same code at ever new PCs: a program
++ * is loaded at another address each time it starts, and a library that is
++ * not everyone's at another one in each program.  The page a PC is in is
++ * found by the TLB, and with it this table has the TB that was at this
++ * place in memory for this state the last time, by one read.
++ *
++ * An entry is for a TB of one page with a context (tb->context), keyed by
++ * the address of its first instruction in memory with the context below
++ * it.  It is the vCPU's own.  It outlives every flush of the TLB, since
++ * nothing of it is an address of the guest's; it goes with the jump cache's
++ * entries where TBs' memory is taken back (tcg_flush_jmp_cache), by its
++ * generation, and others clear the key of a TB that is no longer valid.
++ * One that is missed leads to that TB's code, which leaves for the main
++ * loop as for the jump cache.
++ */
++#define TB_PHYS_CACHE_BITS 16
++#define TB_PHYS_CACHE_SIZE (1 << TB_PHYS_CACHE_BITS)
++
++typedef struct CPUPhysCacheEntry {
++    uint64_t key;           /* 0: none */
++    uint32_t code;
++    uint32_t gen;
++} CPUPhysCacheEntry;
++
+ typedef struct CPUJumpCache {
+     struct rcu_head rcu;
+     /* In large pages of Windows: the entries are read at every jump. */
+@@ -71,6 +100,9 @@ typedef struct CPUJumpCache {
+     vaddr last_page;
+     uint64_t regions[(1 << TB_JMP_REGIONS_BITS) / 64];
+     vaddr pages[TB_JMP_PAGES_SIZE];
++    /* The TBs by their place in memory; phys_gen is never 0. */
++    uint32_t phys_gen;
++    CPUPhysCacheEntry phys[TB_PHYS_CACHE_SIZE];
+ } CPUJumpCache;
+ 
+ /*
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index ef6a86f..0eb1000 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -938,6 +938,24 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
+          */
+ #ifdef TCG_TARGET_HAS_TB_LEAVE
+         tb_target_leave(tb);
++#endif
++#ifndef CONFIG_USER_ONLY
++        /*
++         * Where its code lies in memory there will be another TB: the
++         * vCPUs' tables of TBs by that place forget this one.
++         */
++        if (tb->context != 0 && tb_page_addr1(tb) == -1) {
++            uint64_t key = tb_phys_cache_key(tb_page_addr0(tb), tb->context);
++            unsigned int h = tb_phys_cache_hash(key);
++
++            CPU_FOREACH(cpu) {
++                CPUJumpCache *jc = cpu->tb_jmp_cache;
++
++                if (jc && qatomic_read(&jc->phys[h].key) == key) {
++                    qatomic_set(&jc->phys[h].key, 0);
++                }
++            }
++        }
+ #endif
+     } else {
+         uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index b47804e..c5a4141 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -185,6 +185,7 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_JMP_OLD] = "  older",
+             [TLB_STAT_JMP_CURRENT] = "  current",
+             [TLB_STAT_JMP_AGAIN] = "  found again",
++            [TLB_STAT_JMP_PHYS] = "  found by its place",
+             [TLB_STAT_JMP_UNNUMBERED] = "  untranslated",
+             [TLB_STAT_IO] = "device accesses",
+             [TLB_STAT_IO_ALONE] = "  done again alone",
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 52e71e6..bb0f39a 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -1117,6 +1117,11 @@ void tcg_flush_jmp_cache(CPUState *cpu)
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+         qatomic_set(&jc->array[i].tag, 0);
+     }
++    /* The TBs by their place in memory: none is of the new generation. */
++    if (unlikely(++jc->phys_gen == 0)) {
++        memset(jc->phys, 0, sizeof(jc->phys));
++        jc->phys_gen = 1;
++    }
+     if (jc->n_pages) {
+         jc->n_pages = 0;
+         memset(jc->pages, 0, sizeof(jc->pages));
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 2613c08..24b21a7 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -375,6 +375,7 @@ typedef enum CPUTLBStat {
+     TLB_STAT_JMP_OLD,       /* whose entry was of an older generation */
+     TLB_STAT_JMP_CURRENT,   /* whose entry was current, for another state */
+     TLB_STAT_JMP_AGAIN,     /* whose entry QEMU found still right */
++    TLB_STAT_JMP_PHYS,      /* whose TB was found by its place in memory */
+     TLB_STAT_JMP_UNNUMBERED, /* translated without the inline lookup */
+     TLB_STAT_IO,            /* accesses to devices from generated code */
+     TLB_STAT_IO_ALONE,      /* those done again as a TB of their own */

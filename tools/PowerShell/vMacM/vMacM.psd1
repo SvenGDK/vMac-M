@@ -19,7 +19,7 @@
         'Add-VMacSharedFolder', 'Set-VMacSharedFolder', 'Remove-VMacSharedFolder',
         'Add-VMacSmartCard', 'Remove-VMacSmartCard', 'Add-VMacDrive', 'Remove-VMacDrive',
         'Invoke-VMacCommand', 'Enter-VMac', 'Install-VMacTools',
-        'Save-VMacScreenshot', 'Copy-VMacItem', 'Open-VMacFile', 'Start-VMacApp',
+        'Save-VMacScreenshot', 'Measure-VMacGraphics', 'Copy-VMacItem', 'Open-VMacFile', 'Start-VMacApp',
         'Get-VMacOpenWith', 'Get-VMacApp', 'Add-VMacOpenWith', 'Remove-VMacOpenWith',
         'Get-VMacKeymapRule', 'Add-VMacKeymapRule', 'Remove-VMacKeymapRule', 'Reset-VMacKeymap',
         'Get-VMacSnapshot', 'New-VMacSnapshot', 'Restore-VMacSnapshot', 'Remove-VMacSnapshot',

@@ -116,6 +116,7 @@ vMac-M runs in the notification area of the taskbar. Click its icon for the **Co
 | Open a file of Windows in a Mac app | **Open with** in Explorer, once you added the app under the VM's **Settings > Coherence**; **Open a file in macOS** in the VM's menu; or `vmacmctl open macos FILE` |
 | Copy files to macOS and back | Drag them in Coherence, or `vmacmctl copy macos C:\Notes.txt mac:/Users/Shared/` |
 | Save a picture of macOS's screen | **Save a picture of its screen** in the VM's menu, or `vmacmctl screenshot macos` |
+| Find out why macOS draws slowly | `vmacmctl graphics-trace macos` shows where the time of its graphics requests goes ([Where graphics time goes](docs/GUIDE.md#where-graphics-time-goes)) |
 | Choose the graphics adapter on a PC with two | **Settings > Hardware > Graphics adapter**, or `vmacmctl set macos --gpu NAME` |
 | Smoother or calmer motion | **Settings > Hardware > Pictures a second**: 60 by default, also on a faster screen |
 | Use a G-SYNC, FreeSync or Adaptive-Sync screen | Show macOS on the whole screen. **Settings > Hardware > Variable refresh** turns it off or names the screen's rates. |
@@ -379,7 +380,7 @@ The developer tools also put vMac-M's plugin into Rider, IntelliJ IDEA, Android 
 
 ## PowerShell and WSL
 
-**PowerShell.** The module `vMacM` has 104 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7:
+**PowerShell.** The module `vMacM` has 105 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7:
 
 ```powershell
 Get-VMac | Where-Object State -eq running | Stop-VMac
@@ -403,12 +404,12 @@ Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in the same V
 |---|---:|---:|---:|
 | Start macOS, until its first screen shows | 161 s | 44 s | 3.7 |
 | Load five websites at once | 57 s | 9.8 s | 5.8 |
-| Run a JavaScript program | 1.2 s | 0.34 s | 3.5 |
-| Run it 24 times at once | 6.3 s | 1.1 s | 5.7 |
-| Start 3000 small programs | 74 s | 4.2 s | 18 |
+| Run a JavaScript program | 1.2 s | 0.32 s | 3.8 |
+| Run it 24 times at once | 6.3 s | 1.0 s | 6.3 |
+| Start 3000 small programs | 74 s | 4.6 s | 16 |
 | Unpack 24 archives at once | 26 s | 12 s | 2.2 |
-| Copy a folder and compare it | 7.7 s | 1.4 s | 5.5 |
-| Find out what a picture shows (machine learning) | 4.7 s | 1.5 s | 3.1 |
+| Copy a folder and compare it | 7.7 s | 1.3 s | 5.9 |
+| Find out what a picture shows (machine learning) | 4.7 s | 1.0 s | 4.7 |
 
 Safari opens in about 5 seconds, and a new window of a running Safari in 2. So when you're done in Safari, close its window but don't quit it.
 
@@ -418,7 +419,11 @@ A program takes longest the first time it runs after a start of the VM, because 
 
 **Shared folders.** macOS reads a large file from a folder of Windows at 109 MB/s and writes one at 86 MB/s. Copying 4,568 small files into the folder takes 54 seconds.
 
-**Large pages.** Where your Windows account may lock pages in memory, a build of an app of 13 source files takes 4.5 seconds, not 5.0; a folder is copied and compared in 1.4 seconds, not 1.5; and 3000 programs start in 4.6 seconds, not 4.8. Compressing files and work in a database take the same time. `vmacmsrvctl large-pages on` gives your account that right ([Large pages](docs/GUIDE.md#large-pages)). The table above is without it.
+**Large pages.** Where your Windows account may lock pages in memory, a build of an app of 13 source files takes 4.4 seconds, not 4.7; a folder is copied and compared in 1.2 seconds, not 1.3; and 3000 programs start in 4.2 seconds, not 4.6. Compressing files and work in a database take the same time. `vmacmsrvctl large-pages on` gives your account that right ([Large pages](docs/GUIDE.md#large-pages)). The table above is without it.
+
+**Floating point and vectors.** A program that computes with floating-point numbers runs about three times as fast as before patch 0030. A step of a simulation of nine bodies takes 3.4 ms, not 9.5; a picture of the Mandelbrot set 2.2 ms, not 9.2; a filter over 100,000 samples 7.3 ms, not 34.4. Core Graphics draws 144 pictures in the time it drew 86. A table lookup on 16 bytes, which text and picture code is full of, takes 1.2 ns, not 14.8. macOS zeroes 64 MB of memory in 4.5 ms, not 9.6, and copies 4 KB in 193 ns, not 282.
+
+**Graphics requests.** A request that an app waits for goes from macOS to the graphics card and back in 0.16 ms. A compute pass takes 184 µs, not 239, and 1 MiB goes into a texture and back in 347 µs, not 415. While apps open and windows move, macOS sends 20 to 40 requests a second and spends 4 to 9 ms on building each; QEMU and Reims pass one on in 1 to 3 ms, and a finished frame is on its way to the screen 0.5 to 2 ms later. The time of macOS's drawing is the time its processors take. `vmacmctl graphics-trace macos` shows these times for your own VM ([Where graphics time goes](docs/GUIDE.md#where-graphics-time-goes)).
 
 **Video encoding.** macOS's encoders for H.264 and HEVC run on the PC's graphics adapter. Measured in the same VM with macOS's own encoder (VideoToolbox), 150 frames each, every picture decoded again and compared with its source:
 
@@ -451,7 +456,7 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 
 | Patch | What it changes | Test | Before | Now |
 |---|---|---|---:|---:|
-| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.34 s |
+| `0001-code-generator-and-code-store` | QEMU keeps 3.75 GB of translated code instead of 1 GB. When it runs low, it empties the oldest parts while macOS runs on. Before, it threw everything away. Memory accesses and calls take fewer instructions. | Run a JavaScript program | 1.2 s | 0.32 s |
 | `0002-memory-and-processors` | The processors no longer all stop when one of them changes the memory map. Switching between programs keeps what QEMU knows about their memory. | Wake another thread and wait for it | 235 µs | 22 µs |
 | `0003-apple-processor` | Signed pointers, system calls and interrupts work without a detour through QEMU. | Start a program | 71 ms | 16 ms |
 | `0004-vector-arithmetic` | The vector unit of your PC computes what macOS computes with vectors. | Multiply and add four numbers | 16 to 61 ns | 1.7 ns |
@@ -480,6 +485,12 @@ The changes are in `patches\qemu`. Each number comes from the test that depends 
 | `0027-release-and-acquire` | Programs keep their threads in step with two instructions that Arm calls Load-Acquire and Store-Release. An Intel or AMD processor keeps the order they ask for by itself in every case but one, and for that one QEMU ran a slow instruction before every Load-Acquire: 1,890 million times in a start of macOS. It now runs after each Store-Release, which programs use an eighth as often. *Before* is with patches 0001 to 0026. | Read a variable that threads share | 4.6 ns | 0.9 ns |
 | `0028-disk-thread` | Each request of macOS to its disk waited three times for QEMU's main thread, which also serves the display, the network and USB, and Windows got the requests one after another. The disk now has a thread of its own, which hands Windows the requests as they come and tells macOS itself when one is done. A file that Windows doesn't hold in memory reads at 1,550 MB/s from an NVMe drive, where it read at 660. *Before* is with patches 0001 to 0027. | Read 4 KB from the disk, eight programs at once | 23,900 a second | 51,500 a second |
 | `0029-shared-folder-requests` | macOS asks a shared folder for 16 KB at a time and waits for each answer, so a shared folder is as fast as one request goes round. Each request waited twice for QEMU's main thread. Threads of the shared folder's own now take a request to Windows and give macOS the answer. When a program of macOS closes a file it wrote, Windows writes the file to the drive without waiting for the drive to empty its own cache, as a Mac does; a program that asks for that wait gets it as before. *Before* is with patches 0001 to 0028. | Read a large file from a shared folder | 71 MB/s | 109 MB/s |
+| `0030-floating-point-inline` | Arithmetic on single floating-point numbers ran through a function of QEMU for every instruction: additions, multiplications, divisions, square roots, roundings, comparisons, and conversions to and from whole numbers. Translated code now computes them with your PC's vector unit, keeps the numbers in its registers from one instruction to the next, and makes a comparison and the branch behind it one comparison and one branch of your PC. A result that could differ from an Apple processor's still takes the old way. *Before* is with patches 0001 to 0029, for this patch and the five after it. | A step of a simulation of nine bodies | 9.5 ms | 3.4 ms |
+| `0031-vector-integers-inline` | Pictures, text and compressed data are worked on with vectors of whole numbers. QEMU called a function for the instructions that make numbers half as wide, look bytes up in a table, count bits, and sum up or compare the elements of a vector, and the function took one element after the other. Your PC's vector unit now computes each of them at once. | Look 16 bytes up in a table | 14.8 ns | 1.2 ns |
+| `0032-whole-registers-and-zeroing` | A vector register went to and from memory in two halves, and your PC's processor makes the instruction that reads the whole register next wait for both: every loop over an array does that. It now moves in one piece. Zeroing memory, for which macOS has an instruction that clears 64 bytes, and divisions are instructions of your PC instead of calls. | Zero 64 MB of memory | 9.6 ms | 4.5 ms |
+| `0033-blocks-by-place` | When a program jumps to code that QEMU has translated but this program has not run yet, QEMU searched its table of all translated code. macOS runs the same code in many programs, so each new program searched for what the processor had run a moment before. Each processor of the VM now remembers the code it ran by its place in memory, whichever program it belongs to. | Searches of the table while 3000 programs start | 21.9 million | 2.2 million |
+| `0034-graphics-interrupt` | When the graphics card had finished a request, macOS heard of it through QEMU's main thread, which had to wake up first. The thread that has the result now tells macOS itself. QEMU also times how long macOS takes to notice, for `vmacmctl graphics-trace` ([Where graphics time goes](docs/GUIDE.md#where-graphics-time-goes)). | A compute pass that an app waits for | 239 µs | 184 µs |
+| `0035-runs-at-page-ends` | macOS copies memory with a loop that reads two vector registers at a time, and what it reads comes to the end of a memory page at any byte. QEMU left its translated code there each time, and once a program had copied from one place often enough, the loop took a slower way for every program. QEMU now reads the bytes on both sides of a page's end in one go and stays in its translated code, and gives the fast way up only where it fails many times within a few microseconds. | Copy 4 KB of memory | 282 ns | 193 ns |
 
 The compiler also optimizes QEMU as a whole, and with a profile recorded while macOS ran (`qemu.profdata`).
 
@@ -513,6 +524,7 @@ The changes are in `patches\reims`.
 | `0021-mesh-shaders` | An app that asked for a mesh shader got an error. | Object and mesh shaders draw on graphics cards that have them. |
 | `0022-shader-validation` | An app that Xcode ran with **Shader Validation** drew nothing: that tool reads tables that only shaders for Apple's own graphics chips have. | It works. A shader that reads or writes past a buffer's end, or through a wrong pointer, goes on without harm, and Xcode shows the line. |
 | `0023-disk-thread` | A macOS VM's disk shared QEMU's main thread with the display, the network and USB. A linked clone or a snapshot kept the table of where its data lies for 256 GB of its disk, and read the rest of it again and again on a larger disk. | The disk has a thread of its own, which QEMU's patch `0028-disk-thread` builds on, and the table covers the whole disk, up to the 4,096 GB that vMac-M makes. |
+| `0024-request-trace` | Where the time of macOS's drawing went could only be read from Reims' log, and only where the log was asked for before the VM started. | `vmacmctl graphics-trace` times the graphics requests of a running VM: from macOS to QEMU, to Reims, to the GPU and back, with the frames shown and the shaders made meanwhile. |
 
 ### metal2vulkan, the translator of Metal's shaders
 

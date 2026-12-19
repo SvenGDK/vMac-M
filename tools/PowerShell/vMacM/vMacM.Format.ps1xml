@@ -90,6 +90,79 @@ that say the most. Format-List * shows every property of an object.
       </TableControl>
     </View>
     <View>
+      <Name>vMacM.GraphicsTrace</Name>
+      <ViewSelectedBy><TypeName>vMacM.GraphicsTrace</TypeName></ViewSelectedBy>
+      <ListControl>
+        <ListEntries>
+          <ListEntry>
+            <ListItems>
+              <ListItem><PropertyName>VMName</PropertyName></ListItem>
+              <ListItem><PropertyName>Seconds</PropertyName></ListItem>
+              <ListItem><PropertyName>Requests</PropertyName></ListItem>
+              <ListItem><PropertyName>RequestsPerSecond</PropertyName></ListItem>
+              <ListItem><Label>macOS builds a request</Label><ScriptBlock>if ($null -ne $_.BuildMilliseconds) { $_.BuildMilliseconds.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) + ' ms' }</ScriptBlock></ListItem>
+              <ListItem><Label>Steps</Label><ScriptBlock>($_.Steps | ForEach-Object { if ($null -ne $_.Milliseconds) { '{0} -> {1}: {2:0.000} ms, {3} %' -f $_.From, $_.To, $_.Milliseconds, $_.Share } else { '{0} -> {1}: not measured' -f $_.From, $_.To } }) -join "`n"</ScriptBlock></ListItem>
+              <ListItem><PropertyName>LongestStep</PropertyName></ListItem>
+              <ListItem><PropertyName>FramesShown</PropertyName></ListItem>
+              <ListItem><Label>A frame on its way to the screen</Label><ScriptBlock>if ($null -ne $_.ShowMilliseconds) { $_.ShowMilliseconds.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) + ' ms' }</ScriptBlock></ListItem>
+              <ListItem><PropertyName>Pipelines</PropertyName></ListItem>
+              <ListItem><PropertyName>ShaderWaits</PropertyName></ListItem>
+            </ListItems>
+          </ListEntry>
+        </ListEntries>
+      </ListControl>
+    </View>
+    <View>
+      <Name>vMacM.GraphicsStep</Name>
+      <ViewSelectedBy><TypeName>vMacM.GraphicsStep</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>Step</Label><Width>8</Width></TableColumnHeader>
+          <TableColumnHeader><Label>From</Label><Width>28</Width></TableColumnHeader>
+          <TableColumnHeader><Label>To</Label><Width>26</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Milliseconds</Label><Width>12</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Share</Label><Width>6</Width><Alignment>Right</Alignment></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>Step</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>From</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>To</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.Milliseconds) { $_.Milliseconds.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.Share) { '{0} %' -f $_.Share }</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
+      <Name>vMacM.GraphicsPart</Name>
+      <ViewSelectedBy><TypeName>vMacM.GraphicsPart</TypeName></ViewSelectedBy>
+      <TableControl>
+        <TableHeaders>
+          <TableColumnHeader><Label>What</Label><Width>54</Width></TableColumnHeader>
+          <TableColumnHeader><Label>Count</Label><Width>9</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Milliseconds</Label><Width>12</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Median</Label><Width>9</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>P95</Label><Width>9</Width><Alignment>Right</Alignment></TableColumnHeader>
+          <TableColumnHeader><Label>Longest</Label><Width>9</Width><Alignment>Right</Alignment></TableColumnHeader>
+        </TableHeaders>
+        <TableRowEntries>
+          <TableRowEntry>
+            <TableColumnItems>
+              <TableColumnItem><PropertyName>What</PropertyName></TableColumnItem>
+              <TableColumnItem><PropertyName>Count</PropertyName></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.Milliseconds) { $_.Milliseconds.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.Median) { $_.Median.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.P95) { $_.P95.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) }</ScriptBlock></TableColumnItem>
+              <TableColumnItem><ScriptBlock>if ($null -ne $_.Longest) { $_.Longest.ToString('0.000', [System.Globalization.CultureInfo]::InvariantCulture) }</ScriptBlock></TableColumnItem>
+            </TableColumnItems>
+          </TableRowEntry>
+        </TableRowEntries>
+      </TableControl>
+    </View>
+    <View>
       <Name>vMacM.Backup</Name>
       <ViewSelectedBy><TypeName>vMacM.Backup</TypeName></ViewSelectedBy>
       <TableControl>

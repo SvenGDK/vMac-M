@@ -10,7 +10,10 @@ using VMacM.Cli;
 
 namespace VMacM.Vmacmctl
 {
-    /// <summary>vmacmctl's commands that move things between Windows and a VM: files, and pictures of its screen.</summary>
+    /// <summary>
+    /// vmacmctl's commands that move things between Windows and a VM, files and pictures of its screen,
+    /// and the one that shows where the time of its graphics requests goes.
+    /// </summary>
     static class ToolCommands
     {
         public static void Register(Cli.Program p)
@@ -25,6 +28,14 @@ namespace VMacM.Vmacmctl
                     "Saves a picture of a running VM's screen, also while its window is hidden or the VM runs with none.",
                     Screenshot, ValueKind.Vm)
                 .Opt("out", ValueKind.File, "the picture's file: .png, .jpg or .bmp (Pictures\\vMac-M\\NAME TIME.png)", valueName: "FILE");
+
+            p.Add("graphics-trace", "VM [--seconds N] [--parts] [-j]",
+                    "Times macOS's graphics requests on a running VM and shows where their time goes: " +
+                    "from macOS to QEMU, to Reims, to the GPU, and back to macOS. Use macOS meanwhile: the trace times what it draws.",
+                    Trace, ValueKind.Vm)
+                .Opt("seconds", ValueKind.Number, "how long to time them (5)", valueName: "N")
+                .Opt("parts", help: "also every part that was timed: its count, average, usual time, 95 % and longest")
+                .Opt("json", help: "JSON", shortName: "j");
         }
 
         static Vm Running(Args a)
@@ -33,6 +44,32 @@ namespace VMacM.Vmacmctl
             if (!vm.IsRunning)
                 throw new VMacException($"{vm.DisplayName} is not running. \"vmacmctl start {vm.Name}\" starts it.");
             return vm;
+        }
+
+        // ------------------------------------------------------------------ graphics-trace
+
+        static int Trace(Args a)
+        {
+            Vm vm = Running(a);
+            int seconds = a.Int("seconds", 5, GraphicsTrace.LeastSeconds, GraphicsTrace.MostSeconds);
+            var cancel = Program.CtrlC();
+            if (!a.Has("json"))
+                Console.Error.WriteLine($"Timing the graphics requests of {vm.DisplayName} for {seconds} s.");
+            GraphicsTrace trace = GraphicsTrace.Measure(vm, seconds, () => cancel.IsCancellationRequested);
+            if (a.Has("json"))
+            {
+                Output.Json(trace.ToJson());
+                return 0;
+            }
+            foreach (string line in trace.Lines(vm.DisplayName))
+                Console.WriteLine(line);
+            if (a.Has("parts") && trace.Parts.Count > 0)
+            {
+                Console.WriteLine();
+                foreach (string line in trace.PartLines())
+                    Console.WriteLine(line);
+            }
+            return 0;
         }
 
         // ------------------------------------------------------------------ copy

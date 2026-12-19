@@ -1,0 +1,527 @@
+Vector registers to and from memory in one piece, zeroing and division without a call.
+
+- A vector register of 16 bytes went between memory and the vCPU's state as two halves. The
+  host's processor has an instruction that reads all 16 bytes right after wait until both halves
+  are written, 12 cycles: every loop over an array loads a register and computes with it. LDR and
+  STR of a Q register by an offset, by two registers and by a literal, LDP, STP, LDNP and STNP of
+  two, and LD1 and ST1 of one to four whole registers now look the memory up once (the op
+  qemu_probe of patch 0021) and move each register with one instruction of the host. An
+  instruction with one access that is in no run makes the lookup itself; one with two accesses
+  does not, as its second lookup could have the instruction start again after its first access.
+- LDNP and STNP join the runs of patch 0021: macOS copies and fills memory with them.
+- An instruction whose lookup had it go access by access 32 times went that way for good. A loop
+  that walks through memory comes to a page's end every 16 KiB, at another page each time, and
+  was counted out after half a megabyte. Now only the same page again counts, as for an access to
+  a device. Patch 0035 has a rule that does not depend on the page.
+- DC ZVA, with which macOS zeroes memory, is four stores of 16 bytes behind two lookups: one of
+  the byte the register names, so that a fault names that address as the helper's does, and one
+  of the block, so that translated code anywhere in it goes. Its access check for EL0 is in the
+  translated code where the CPU has neither EL2 nor EL3.
+- SDIV and UDIV are the host's division, with conditional moves around a divisor of zero and the
+  one quotient that does not fit.
+
+Measured in macOS, before and now: zeroing 64 MB 9.6 and 4.5 ms, copying 64 MB 7.9 and 7.4 ms,
+zeroing 4 KiB 175 and 159 ns, copying 4 KiB 368 and 317 ns, a division of 64 bits 2.1 and 1.8 ns.
+The sums of patch 0031 read a register that a loop has just loaded. With the register in two
+halves, counting the bits of 16 bytes took 9.0 ns and finding their largest 7.5 ns, more than
+with the helpers; in one piece they take the 1.7 and 1.5 ns that patch 0031 names.
+
+Checked in macOS: memtest divides with every special case; zeroes blocks wherever in them the
+address points, at a page's end, in a page not touched before and in one that must not be
+written, where the fault names the address given; runs a function, zeroes its block through an
+address elsewhere in the block and finds the call fail on the zeroes; and moves one to four
+registers by 30 forms of instructions at any alignment, across pages and into pages that refuse
+them. 200,000 rounds, none wrong.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 42cbd42..e4cba6f 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2617,8 +2617,8 @@ void *helper_probe_mmu(CPUArchState *env, uint64_t addr, uint32_t desc,
+ 
+     tlb_stat(cpu, TLB_STAT_PROBE_PLAIN);
+     cpu_restore_state(cpu, ra);
+-    /* Where this happens at the same instruction all the time, no more. */
+-    tb_plain_run(cpu, ra);
++    /* Where this happens at one instruction and page all the time, no more. */
++    tb_plain_run(cpu, addr, ra);
+     cpu->cflags_next_tb = curr_cflags(cpu) | CF_PLAIN_MEM;
+     cpu_loop_exit_noexc(cpu);
+ }
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index 1284cc0..ab6a1ff 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -167,7 +167,7 @@ void tb_io_insns_reset(void);
+  */
+ bool tb_plain_insn(tb_page_addr_t addr);
+ /* The vCPU's run went access by access, from generated code at @retaddr. */
+-void tb_plain_run(CPUState *cpu, uintptr_t retaddr);
++void tb_plain_run(CPUState *cpu, vaddr addr, uintptr_t retaddr);
+ #endif /* CONFIG_USER_ONLY */
+ 
+ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index f579d77..52e71e6 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -1001,14 +1001,22 @@ static void tb_plain_insn_add(tb_page_addr_t addr)
+     }
+ }
+ 
+-void tb_plain_run(CPUState *cpu, uintptr_t retaddr)
++void tb_plain_run(CPUState *cpu, vaddr addr, uintptr_t retaddr)
+ {
+     vaddr pc = cpu->cc->get_pc(cpu);
++    vaddr page = addr & TARGET_PAGE_MASK;
+     unsigned i = (pc >> 2) % ARRAY_SIZE(cpu->plain_run_pc);
+ 
+-    /* The CPU's state is the instruction's already: cpu_restore_state(). */
+-    if (cpu->plain_run_pc[i] != pc) {
++    /*
++     * The CPU's state is the instruction's already: cpu_restore_state().
++     *
++     * An instruction that walks through memory comes to the end of a page
++     * now and then, at another page each time, and the lookup serves it
++     * well in between: only the same page again counts.
++     */
++    if (cpu->plain_run_pc[i] != pc || cpu->plain_run_page[i] != page) {
+         cpu->plain_run_pc[i] = pc;
++        cpu->plain_run_page[i] = page;
+         cpu->plain_run_count[i] = 1;
+     } else if (++cpu->plain_run_count[i] >= TB_PLAIN_RUNS) {
+         tb_page_addr_t phys = get_page_addr_code(cpu_env(cpu), pc);
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 1b21bb4..2613c08 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -723,9 +723,10 @@ struct CPUState {
+     struct CPUJumpCache *tb_jmp_cache;
+     /*
+      * The instructions whose runs of memory accesses went access by access
+-     * last, and how often in a row: tb_plain_run().
++     * last, at which page of memory, and how often in a row: tb_plain_run().
+      */
+     vaddr plain_run_pc[4];
++    vaddr plain_run_page[4];
+     uint8_t plain_run_count[4];
+ 
+     GArray *gdb_regs;
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 8cf24d6..e551933 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1873,12 +1873,16 @@ static bool mem_run_decode(uint32_t insn, MemRunInsn *m)
+     m->wb = 0;
+ 
+     if ((insn & 0x3a000000) == 0x28000000) {
+-        /* LDP, STP, LDPSW; not LDNP, STNP, STGP */
++        /*
++         * LDP, STP, LDPSW, and LDNP, STNP, which are pairs at an offset
++         * with a hint QEMU has no use for: macOS copies and fills memory
++         * with them.  Not STGP.
++         */
+         int mode = extract32(insn, 23, 2);
+         bool load = extract32(insn, 22, 1);
+ 
+         opc = size;
+-        if (mode == 0 || opc == 3 || (!m->fp && opc == 1 && !load)) {
++        if (opc == 3 || (!m->fp && opc == 1 && (!load || mode == 0))) {
+             return false;
+         }
+         scale = m->fp ? 2 + opc : opc == 2 ? 3 : 2;
+@@ -1886,7 +1890,7 @@ static bool mem_run_decode(uint32_t insn, MemRunInsn *m)
+         m->rt2 = extract32(insn, 10, 5);
+         m->store = !load;
+         m->size = 2 << scale;
+-        m->wback = mode != 2;
++        m->wback = mode == 1 || mode == 3;
+         m->off = mode == 1 ? 0 : imm;
+         m->wb = m->wback ? imm : 0;
+     } else if ((insn & 0x3b000000) == 0x39000000) {
+@@ -1925,6 +1929,36 @@ static bool mem_run_load_ends(const MemRunInsn *m)
+            (m->rt == m->rn || m->rt2 == m->rn);
+ }
+ 
++/*
++ * Whether the instruction being translated may look its memory up once
++ * (the op qemu_probe) and then access it by the host's address: what a run
++ * asks for, too.  Where the bytes turn out to need more than that, the
++ * lookup's helper has the TB made again with every access on its own
++ * (CF_PLAIN_MEM), and this says no there.
++ */
++static bool mem_probe_ok(DisasContext *s)
++{
++    return tcg_has_qemu_probe() && s->base.host_addr[0] &&
++           s->base.max_insns >= 2 &&
++           !(tb_cflags(s->base.tb) & (CF_PLAIN_MEM | CF_USE_ICOUNT)) &&
++           !s->mte_active[0] && s->be_data == MO_LE && !s->align_mem &&
++           !translator_plain_mem(&s->base, s->pc_curr);
++}
++
++/*
++ * Whether a vector register of 16 bytes moves to and from guest memory as
++ * a whole: the host has vectors of that size, and loads and stores them
++ * wherever they lie (tcg_out_ld() of x86-64 with AVX).
++ */
++static bool mem_run_has_vec(void)
++{
++#ifdef __x86_64__
++    return tcg_has_host_vec_fp();
++#else
++    return false;
++#endif
++}
++
+ /*
+  * The instruction being translated accesses @size bytes at @off from its base
+  * register @rn: see whether the instructions behind it go on through the same
+@@ -1973,7 +2007,12 @@ static void mem_run_begin(DisasContext *s, const MemRunInsn *first)
+             break;
+         }
+     }
+-    if (n < 2) {
++    /*
++     * One instruction alone gains nothing by a lookup of this kind, unless
++     * it moves a whole vector register: through the lookup that is one host
++     * instruction for 16 bytes (mem_run_ld_vec).
++     */
++    if (n < 2 && !(first->fp && first->size >= 16 && mem_run_has_vec())) {
+         return;
+     }
+ 
+@@ -2115,6 +2154,41 @@ static bool mem_run_st(DisasContext *s, TCGv_i64 value, MemOp mop)
+     return true;
+ }
+ 
++/*
++ * A whole vector register of 16 bytes loaded or stored through the run's
++ * lookup: one move from memory and one into the CPU's state, or back.  The
++ * register in the state is then one piece of 16 bytes, which the vector
++ * instruction that reads it next takes in one piece too: written as two
++ * halves, the host's processor makes that read wait for both.
++ */
++static bool mem_run_ld_vec(DisasContext *s, int destidx)
++{
++    TCGv_vec v;
++
++    if (!s->run.use || !mem_run_has_vec()) {
++        return false;
++    }
++    v = tcg_temp_new_vec(TCG_TYPE_V128);
++    tcg_gen_ld_vec(v, s->run.host, s->run.cur);
++    tcg_gen_st_vec(v, tcg_env, vec_full_reg_offset(s, destidx));
++    s->run.cur += 16;
++    return true;
++}
++
++static bool mem_run_st_vec(DisasContext *s, int srcidx)
++{
++    TCGv_vec v;
++
++    if (!s->run.use || !mem_run_has_vec()) {
++        return false;
++    }
++    v = tcg_temp_new_vec(TCG_TYPE_V128);
++    tcg_gen_ld_vec(v, tcg_env, vec_full_reg_offset(s, srcidx));
++    tcg_gen_st_vec(v, s->run.host, s->run.cur);
++    s->run.cur += 16;
++    return true;
++}
++
+ /*
+  * Load/Store generators
+  */
+@@ -2202,8 +2276,12 @@ static void do_gpr_ld(DisasContext *s, TCGv_i64 dest, TCGv_i64 tcg_addr,
+ static void do_fp_st(DisasContext *s, int srcidx, TCGv_i64 tcg_addr, MemOp mop)
+ {
+     /* This writes the bottom N bits of a 128 bit wide vector to memory */
+-    TCGv_i64 tmplo = tcg_temp_new_i64();
++    TCGv_i64 tmplo;
+ 
++    if ((mop & MO_SIZE) == MO_128 && mem_run_st_vec(s, srcidx)) {
++        return;
++    }
++    tmplo = tcg_temp_new_i64();
+     tcg_gen_ld_i64(tmplo, tcg_env, fp_reg_offset(s, srcidx, MO_64));
+ 
+     if ((mop & MO_SIZE) < MO_128) {
+@@ -2231,9 +2309,14 @@ static void do_fp_st(DisasContext *s, int srcidx, TCGv_i64 tcg_addr, MemOp mop)
+ static void do_fp_ld(DisasContext *s, int destidx, TCGv_i64 tcg_addr, MemOp mop)
+ {
+     /* This always zero-extends and writes to a full 128 bit wide vector */
+-    TCGv_i64 tmplo = tcg_temp_new_i64();
++    TCGv_i64 tmplo;
+     TCGv_i64 tmphi = NULL;
+ 
++    if ((mop & MO_SIZE) == MO_128 && mem_run_ld_vec(s, destidx)) {
++        clear_vec_high(s, true, destidx);
++        return;
++    }
++    tmplo = tcg_temp_new_i64();
+     if ((mop & MO_SIZE) < MO_128) {
+         if (!mem_run_ld(s, tmplo, mop)) {
+             tcg_gen_qemu_ld_i64(tmplo, tcg_addr, get_mem_index(s), mop);
+@@ -2258,6 +2341,41 @@ static void do_fp_ld(DisasContext *s, int destidx, TCGv_i64 tcg_addr, MemOp mop)
+     clear_vec_high(s, tmphi != NULL, destidx);
+ }
+ 
++/*
++ * A vector register of 16 bytes loaded from @clean_addr or stored there by
++ * an instruction that makes this one access and is in no run: by the address
++ * a register gives (LDR Q0, [X1, X2]), or a literal.  One lookup, then the
++ * register in one piece (mem_run_ld_vec()): a loop over an array reads its
++ * vectors this way, and the instruction that computes with one reads all 16
++ * bytes at once.  False where it has to go as two halves, as before.
++ *
++ * Not for an instruction with two accesses: the second lookup may have the
++ * instruction start again, after the first access has happened.
++ */
++static bool do_fp_whole(DisasContext *s, int rt, TCGv_i64 clean_addr,
++                        MemOp mop, bool store)
++{
++    TCGv_ptr host;
++    TCGv_vec v;
++
++    if ((mop & MO_SIZE) != MO_128 || s->run.use || !mem_probe_ok(s) ||
++        !mem_run_has_vec()) {
++        return false;
++    }
++    host = tcg_temp_new_ptr();
++    tcg_gen_qemu_probe(host, clean_addr, 16, 0, store, get_mem_index(s));
++    v = tcg_temp_new_vec(TCG_TYPE_V128);
++    if (store) {
++        tcg_gen_ld_vec(v, tcg_env, vec_full_reg_offset(s, rt));
++        tcg_gen_st_vec(v, host, 0);
++    } else {
++        tcg_gen_ld_vec(v, host, 0);
++        tcg_gen_st_vec(v, tcg_env, vec_full_reg_offset(s, rt));
++        clear_vec_high(s, true, rt);
++    }
++    return true;
++}
++
+ /*
+  * Vector load/store helpers.
+  *
+@@ -4358,6 +4476,22 @@ static void handle_sys(DisasContext *s, bool isread,
+     if (need_helper && el1_access_ok(s, ri, isread)) {
+         need_helper = false;
+     }
++    if (need_helper && has_el0_el1_alone(s) &&
++        (ri->type & ARM_CP_SPECIAL_MASK) == ARM_CP_DC_ZVA) {
++        /*
++         * aa64_zva_access(): with nothing above EL1, the instruction is
++         * EL1's always, and EL0's where SCTLR_EL1.DZE says so.
++         */
++        if (s->current_el == 0) {
++            TCGLabel *trap = delay_exception(s, EXCP_UDEF, syndrome);
++            TCGv_i64 sctlr = tcg_temp_new_i64();
++
++            tcg_gen_ld_i64(sctlr, tcg_env,
++                           offsetof(CPUARMState, cp15.sctlr_el[1]));
++            tcg_gen_brcondi_i64(TCG_COND_TSTEQ, sctlr, SCTLR_DZE, trap);
++        }
++        need_helper = false;
++    }
+     if (need_helper && has_el0_el1_alone(s) && s->current_el == 1 &&
+         op0 == 3 && op1 == 0 && crn == 4 && crm == 1 && op2 == 0) {
+         /* sp_el0_access(): SP_EL0, unless it is the stack pointer itself */
+@@ -4499,7 +4633,32 @@ static void handle_sys(DisasContext *s, bool isread,
+             gen_helper_mte_check_zva(tcg_rt, tcg_env,
+                                      tcg_constant_i32(desc), cpu_reg(s, rt));
+         } else {
++            int size = 4 << s->dcz_blocksize;
++
+             tcg_rt = clean_data_tbi(s, cpu_reg(s, rt));
++            if (size <= 512 && mem_probe_ok(s) && mem_run_has_vec()) {
++                /*
++                 * The byte that the register names is looked up first, so
++                 * that what there is to raise names that address, as the
++                 * helper's does.  Then the block, which lies in the same
++                 * page: all of it is written, and translated code anywhere
++                 * in it goes.
++                 */
++                TCGv_ptr host = tcg_temp_new_ptr();
++                TCGv_ptr byte = tcg_temp_new_ptr();
++                TCGv_i64 block = tcg_temp_new_i64();
++                TCGv_vec zero = tcg_constant_vec(TCG_TYPE_V128, MO_64, 0);
++
++                tcg_gen_qemu_probe(byte, tcg_rt, 1, 0, true,
++                                   get_mem_index(s));
++                tcg_gen_andi_i64(block, tcg_rt, -size);
++                tcg_gen_qemu_probe(host, block, size, 0, true,
++                                   get_mem_index(s));
++                for (int i = 0; i < size; i += 16) {
++                    tcg_gen_st_vec(zero, host, i);
++                }
++                return;
++            }
+         }
+         gen_helper_dc_zva(tcg_env, tcg_rt);
+         return;
+@@ -5191,7 +5350,9 @@ static bool trans_LD_lit_v(DisasContext *s, arg_ldlit *a)
+     memop = finalize_memop_asimd(s, a->sz);
+     clean_addr = tcg_temp_new_i64();
+     gen_pc_plus_diff(s, clean_addr, a->imm);
+-    do_fp_ld(s, a->rt, clean_addr, memop);
++    if (!do_fp_whole(s, a->rt, clean_addr, memop, false)) {
++        do_fp_ld(s, a->rt, clean_addr, memop);
++    }
+     return true;
+ }
+ 
+@@ -5647,7 +5808,9 @@ static bool trans_LDR_v(DisasContext *s, arg_ldst *a)
+ 
+     memop = finalize_memop_asimd(s, a->sz);
+     op_addr_ldst_pre(s, a, &clean_addr, &dirty_addr, false, memop);
+-    do_fp_ld(s, a->rt, clean_addr, memop);
++    if (!do_fp_whole(s, a->rt, clean_addr, memop, false)) {
++        do_fp_ld(s, a->rt, clean_addr, memop);
++    }
+     return true;
+ }
+ 
+@@ -5666,7 +5829,9 @@ static bool trans_STR_v(DisasContext *s, arg_ldst *a)
+ 
+     memop = finalize_memop_asimd(s, a->sz);
+     op_addr_ldst_pre(s, a, &clean_addr, &dirty_addr, true, memop);
+-    do_fp_st(s, a->rt, clean_addr, memop);
++    if (!do_fp_whole(s, a->rt, clean_addr, memop, true)) {
++        do_fp_st(s, a->rt, clean_addr, memop);
++    }
+     return true;
+ }
+ 
+@@ -5977,6 +6142,27 @@ static bool trans_LD_mult(DisasContext *s, arg_ldst_mult *a)
+     clean_addr = gen_mte_checkN(s, tcg_rn, false, a->p || a->rn != 31, total,
+                                 finalize_memop_asimd(s, size));
+ 
++    /*
++     * Whole registers one after the other (LD1), as the guest's memory has
++     * their bytes: one lookup for all, and each register in one piece.
++     */
++    if (a->selem == 1 && a->q && endian == MO_LE && mem_probe_ok(s) &&
++        mem_run_has_vec()) {
++        TCGv_ptr host = tcg_temp_new_ptr();
++
++        tcg_gen_qemu_probe(host, clean_addr, total, 0, false,
++                           get_mem_index(s));
++        for (r = 0; r < a->rpt; r++) {
++            TCGv_vec v = tcg_temp_new_vec(TCG_TYPE_V128);
++            int tt = (a->rt + r) % 32;
++
++            tcg_gen_ld_vec(v, host, r * 16);
++            tcg_gen_st_vec(v, tcg_env, vec_full_reg_offset(s, tt));
++            clear_vec_high(s, true, tt);
++        }
++        goto done;
++    }
++
+     /*
+      * Consecutive little-endian elements from a single register
+      * can be promoted to a larger little-endian operation.
+@@ -6017,6 +6203,7 @@ static bool trans_LD_mult(DisasContext *s, arg_ldst_mult *a)
+         clear_vec_high(s, a->q, tt);
+     }
+ 
++ done:
+     if (a->p) {
+         if (a->rm == 31) {
+             tcg_gen_addi_i64(tcg_rn, tcg_rn, total);
+@@ -6084,7 +6271,23 @@ static bool trans_ST_mult(DisasContext *s, arg_ldst_mult *a)
+ 
+     elements = (a->q ? 16 : 8) >> size;
+     tcg_ebytes = tcg_constant_i64(1 << size);
+-    for (r = 0; r < a->rpt; r++) {
++    if (a->selem == 1 && a->q && endian == MO_LE && mem_probe_ok(s) &&
++        mem_run_has_vec()) {
++        /* As trans_LD_mult(): whole registers, one lookup. */
++        TCGv_ptr host = tcg_temp_new_ptr();
++
++        tcg_gen_qemu_probe(host, clean_addr, total, 0, true,
++                           get_mem_index(s));
++        for (r = 0; r < a->rpt; r++) {
++            TCGv_vec v = tcg_temp_new_vec(TCG_TYPE_V128);
++
++            tcg_gen_ld_vec(v, tcg_env,
++                           vec_full_reg_offset(s, (a->rt + r) % 32));
++            tcg_gen_st_vec(v, host, r * 16);
++        }
++        elements = 0;
++    }
++    for (r = 0; elements && r < a->rpt; r++) {
+         int e;
+         for (e = 0; e < elements; e++) {
+             int xs;
+@@ -10527,10 +10730,31 @@ static bool do_div(DisasContext *s, arg_rrr_sf *a, bool is_signed)
+         tcg_m = read_cpu_reg(s, a->rm, a->sf);
+     }
+ 
+-    if (is_signed) {
+-        gen_helper_sdiv64(tcg_rd, tcg_n, tcg_m);
+-    } else {
+-        gen_helper_udiv64(tcg_rd, tcg_n, tcg_m);
++    /*
++     * The host's division traps where the guest's has a result: by zero,
++     * which gives 0, and the smallest number by -1, which gives itself, as
++     * the negation of any number by -1 does.  So the host divides by 1 in
++     * these cases, and the result is put right behind it.
++     */
++    {
++        TCGv_i64 zero = tcg_constant_i64(0);
++        TCGv_i64 one = tcg_constant_i64(1);
++        TCGv_i64 by = tcg_temp_new_i64();
++        TCGv_i64 q = tcg_temp_new_i64();
++
++        tcg_gen_movcond_i64(TCG_COND_EQ, by, tcg_m, zero, one, tcg_m);
++        if (is_signed) {
++            TCGv_i64 minus = tcg_constant_i64(-1);
++            TCGv_i64 neg = tcg_temp_new_i64();
++
++            tcg_gen_movcond_i64(TCG_COND_EQ, by, tcg_m, minus, one, by);
++            tcg_gen_div_i64(q, tcg_n, by);
++            tcg_gen_neg_i64(neg, tcg_n);
++            tcg_gen_movcond_i64(TCG_COND_EQ, q, tcg_m, minus, neg, q);
++        } else {
++            tcg_gen_divu_i64(q, tcg_n, by);
++        }
++        tcg_gen_movcond_i64(TCG_COND_EQ, tcg_rd, tcg_m, zero, zero, q);
+     }
+ 
+     if (!a->sf) { /* zero extend final result */
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index 76d46bc..5836d20 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -1154,7 +1154,14 @@ static void tcg_out_ld(TCGContext *s, TCGType type, TCGReg ret,
+          * final pointer is aligned by using an insn that will SIGSEGV.
+          */
+         tcg_debug_assert(ret >= 16);
+-        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, ret, 0, arg1, arg2);
++        /*
++         * That is for the CPU's state and the frame.  Any other base is an
++         * address of guest memory, which is aligned as the guest has it.
++         */
++        tcg_out_vex_modrm_offset(s, arg1 == TCG_AREG0 ||
++                                    arg1 == TCG_REG_CALL_STACK
++                                    ? OPC_MOVDQA_VxWx : OPC_MOVDQU_VxWx,
++                                 ret, 0, arg1, arg2);
+         break;
+     case TCG_TYPE_V256:
+         /*
+@@ -1215,7 +1222,11 @@ static void tcg_out_st(TCGContext *s, TCGType type, TCGReg arg,
+          * for _WIN64, which must have SSE2 but may not have AVX.
+          */
+         tcg_debug_assert(arg >= 16);
+-        if (have_avx1) {
++        if (arg1 != TCG_AREG0 && arg1 != TCG_REG_CALL_STACK) {
++            /* Guest memory, as tcg_out_ld() has it: hosts with AVX. */
++            tcg_debug_assert(have_avx1);
++            tcg_out_vex_modrm_offset(s, OPC_MOVDQU_WxVx, arg, 0, arg1, arg2);
++        } else if (have_avx1) {
+             tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, arg, 0, arg1, arg2);
+         } else {
+             tcg_out_modrm_offset(s, OPC_MOVDQA_WxVx, arg, arg1, arg2);

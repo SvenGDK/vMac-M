@@ -1,0 +1,898 @@
+Vectors of whole numbers: narrowing, table lookups and sums without a call.
+
+TCG's vector ops add, shift and compare whole numbers in the translated code. What they lack
+called a helper for each instruction, which worked on one element after the other. A Perl program
+spent 11 % of QEMU's time in the helper of a table lookup, Python 10 %, and Core Graphics 11 % in
+two helpers that narrow pixels.
+
+- The new op host_vec_int (x86-64 with AVX2) computes in the translated code: XTN, SQXTN, UQXTN
+  and SQXTUN; the shifts that narrow, SHRN, RSHRN, SQSHRN, UQSHRN, SQSHRUN, SQRSHRN, UQRSHRN and
+  SQRSHRUN, to bytes and to numbers of 16 bits, and without saturation to 32 bits; TBL and TBX
+  with one to four table registers; CNT; ADDV, UADDLV of bytes, UMAXV, UMINV, SMAXV and SMINV.
+- A number that does not fit becomes the nearest that does, and FPSR.QC notes it: a comparison of
+  what came out with what went in, ORed into the flag's place, without a branch.
+- A table lookup is the host's byte shuffle, once for each table register, with the indices moved
+  so that one beyond the register selects nothing.
+- The op has no helper: the host computes every case as the guest does.
+
+Measured in macOS, before and now, in ns for 16 bytes: a table lookup 14.8 and 1.2, with a table
+of 32 bytes 14.6 and 1.4, narrowing with saturation 6.7 and 1.5, a shift that narrows 17.5 and
+1.6, the bits set in each byte and their sum 8.0 and 1.7, the largest byte 4.7 and 1.5.
+
+Checked in macOS: vitest runs 811 forms of these instructions on 1.6 million contents of the
+registers and compares each result, every other register and the saturation flag with what it
+computes in C. None is wrong. fpseq (patch 0030) has them among its rows.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 0308149..05064c7 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1225,6 +1225,17 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+     cpu->neg.f32_half[0] = 0x3effffff;
+     cpu->neg.f64_sign[0] = 0x8000000000000000ull;
+     cpu->neg.f64_half[0] = 0x3fdfffffffffffffull;
++    for (int i = 0; i < 16; i++) {
++        cpu->neg.v8_0f[i] = 0x0f;
++        cpu->neg.v8_70[i] = 0x70;
++        cpu->neg.v8_16[i] = 16;
++        cpu->neg.v8_bits[i] = ctpop8(i);
++        cpu->neg.v16_ff[i / 2] = 0xff;
++        cpu->neg.v16_1[i / 2] = 1;
++        cpu->neg.v32_ffff[i / 4] = 0xffff;
++        cpu->neg.v32_1[i / 4] = 1;
++        cpu->neg.v64_1[i / 8] = 1;
++    }
+ 
+     cpu->tb_jmp_cache = tb_jmp_cache_alloc();
+     cpu->neg.jmp_cache = cpu->tb_jmp_cache->array;
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 3a42ecd..1b21bb4 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -564,6 +564,15 @@ typedef struct CPUNegativeOffsetState {
+      */
+     uint32_t f32_sign[4], f32_half[4];
+     uint64_t f64_sign[2], f64_half[2];
++    /*
++     * For whole numbers in vectors (the op host_vec_int): bytes of 0x0f, of
++     * 0x70 and of 16, the bits set in 0 to 15, words of 0xff and of 1, and
++     * numbers of 32 bits of 0xffff and of 1.
++     */
++    uint8_t v8_0f[16], v8_70[16], v8_16[16], v8_bits[16];
++    uint16_t v16_ff[8], v16_1[8];
++    uint32_t v32_ffff[4], v32_1[4];
++    uint64_t v64_1[2];
+     IcountDecr icount_decr;
+     bool can_do_io;
+ } CPUNegativeOffsetState;
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index a344c72..a98099b 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -239,6 +239,25 @@ void tcg_gen_host_int_tofp(unsigned what, intptr_t d_ofs, TCGv_i64 in,
+                            intptr_t status_ofs, uint64_t mask, uint64_t want,
+                            const TCGHelperInfo *helper, uint32_t desc);
+ bool tcg_has_host_fp(void);
++
++/**
++ * tcg_gen_host_vec_int() - whole numbers in vectors, by the host's vector unit
++ * @what: a TCGVecIntKind with its size and flags
++ * @d_ofs, @n_ofs: the offsets from env of the result and the operand, or of
++ *      the first vector of a table
++ * @m_ofs: for a table, the offset of the vector of numbers
++ * @x1, @x2, @x3: for TCG_VEC_INT_NARROW with saturation, @x1 is the offset
++ *      of the 16 bytes that record one; for a table, the offsets of its
++ *      second, third and fourth vector
++ *
++ * Every element is computed as the guest does; the op has no helper.
++ * Only where tcg_has_host_vec_int().
++ */
++void tcg_gen_host_vec_int(unsigned what, intptr_t d_ofs, intptr_t n_ofs,
++                          intptr_t m_ofs, intptr_t x1, intptr_t x2,
++                          intptr_t x3);
++bool tcg_has_host_vec_int(void);
++
+ void tcg_gen_goto_cached(TCGv_i64 pc, uint32_t context, intptr_t gen_ofs,
+                          intptr_t cache_ofs, unsigned bits);
+ 
+diff --git a/include/tcg/tcg-opc.h b/include/tcg/tcg-opc.h
+index b0c195c..f1d4134 100644
+--- a/include/tcg/tcg-opc.h
++++ b/include/tcg/tcg-opc.h
+@@ -161,6 +161,13 @@ DEF(host_fp_cmp, 1, 0, 8, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
+ DEF(host_fp_toint, 1, 0, 7, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
+ DEF(host_int_tofp, 0, 1, 7, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
+ 
++/*
++ * Whole numbers in vectors of the CPU's state with the host's vector unit,
++ * for what the generic vector ops do not have (tcg_gen_host_vec_int).
++ */
++DEF(host_vec_int, 0, 0, 8,
++    TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_NOT_PRESENT)
++
+ /* The host's address of guest memory that the ops after it access directly. */
+ DEF(qemu_probe, 1, 1, 2, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS)
+ DEF(qemu_ld, 1, 1, 1, TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_INT)
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 0a359ba..33d0093 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -553,6 +553,63 @@ typedef enum TCGFPRound {
+ #define TCG_FP_INT64        0x20000
+ /* host_fp_cmp: with zero in place of the second number. */
+ #define TCG_FP_ZERO         0x40000
++
++/*
++ * The op host_vec_int: what it computes on the vectors of 16 bytes at its
++ * offsets.  @what has the kind, the size of the elements of the result (a
++ * MemOp, TCG_VEC_INT_ESZ_SHIFT), and for the narrowing kinds a shift to the
++ * right before it (0 to the size of the result's elements) with how the
++ * shift fills and rounds.
++ */
++typedef enum TCGVecIntKind {
++    /*
++     * d = the elements of n in half their size, in d's lower half with zeroes
++     * above, or in its upper half with the lower left as it is
++     * (TCG_VEC_INT_HIGH).  With TCG_VEC_INT_SAT_* the elements that do not
++     * fit become the nearest that does, and the bytes at @qc_ofs get a bit
++     * set for each.
++     */
++    TCG_VEC_INT_NARROW,
++    /* d = for each byte of m the byte of the table at n it numbers, or 0 */
++    TCG_VEC_INT_TBL,
++    /* The same, with the byte of d where m's is no number of the table */
++    TCG_VEC_INT_TBX,
++    /* d = how many bits each byte of n has set */
++    TCG_VEC_INT_CNT,
++    /*
++     * d = one number of n's elements, alone with zeroes above it: the sum
++     * of bytes in 16 bits, the sum in the elements' size, and the largest
++     * and the smallest without and with a sign.
++     */
++    TCG_VEC_INT_UADDLV,
++    TCG_VEC_INT_ADDV,
++    TCG_VEC_INT_UMAXV,
++    TCG_VEC_INT_UMINV,
++    TCG_VEC_INT_SMAXV,
++    TCG_VEC_INT_SMINV,
++} TCGVecIntKind;
++
++#define TCG_VEC_INT_KIND_MASK   0xff
++/* MemOp of the elements: the result's for NARROW, else those of n */
++#define TCG_VEC_INT_ESZ_SHIFT   8
++#define TCG_VEC_INT_ESZ_MASK    0x3
++/* The vector at n has 8 bytes; else 16. */
++#define TCG_VEC_INT_HALF        0x400
++/* NARROW: into d's upper half. */
++#define TCG_VEC_INT_HIGH        0x800
++/* NARROW: elements with a sign become ones with (S), without (SU);
++ * elements without become ones without (U). */
++#define TCG_VEC_INT_SAT_S       0x1000
++#define TCG_VEC_INT_SAT_U       0x2000
++#define TCG_VEC_INT_SAT_SU      0x4000
++/* NARROW: the shift fills with the sign; rounds to the nearest. */
++#define TCG_VEC_INT_SHIFT_SIGN  0x8000
++#define TCG_VEC_INT_SHIFT_ROUND 0x10000
++#define TCG_VEC_INT_SHIFT_SHIFT 20      /* the shift's count */
++#define TCG_VEC_INT_SHIFT_MASK  0x7f
++/* TBL, TBX: the table has 1 to 4 vectors (one less here). */
++#define TCG_VEC_INT_TABLES_SHIFT 28
++
+ extern const void *tcg_code_gen_epilogue;
+ /* The epilogue's entry for a TB that returns a value: tcg_out_exit_tb(). */
+ extern const void *tcg_code_gen_tb_ret;
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index 9e0d7d1..8cf24d6 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -6999,8 +6999,32 @@ static bool trans_EXTR(DisasContext *s, arg_extract *a)
+     return true;
+ }
+ 
++/*
++ * Whole numbers in vectors by the host's vector unit, for what the generic
++ * vector ops have nothing (the op host_vec_int): where a register has 16
++ * bytes and nothing behind them that an instruction clears.
++ */
++static bool host_vec_int_ok(DisasContext *s)
++{
++    return vec_full_reg_size(s) == 16 && tcg_has_host_vec_int();
++}
++
+ static bool trans_TBL_TBX(DisasContext *s, arg_TBL_TBX *a)
+ {
++    if (host_vec_int_ok(s)) {
++        if (fp_access_check(s)) {
++            tcg_gen_host_vec_int((a->tbx ? TCG_VEC_INT_TBX : TCG_VEC_INT_TBL) |
++                                 (a->q ? 0 : TCG_VEC_INT_HALF) |
++                                 a->len << TCG_VEC_INT_TABLES_SHIFT,
++                                 vec_full_reg_offset(s, a->rd),
++                                 vec_full_reg_offset(s, a->rn),
++                                 vec_full_reg_offset(s, a->rm),
++                                 vec_full_reg_offset(s, (a->rn + 1) % 32),
++                                 vec_full_reg_offset(s, (a->rn + 2) % 32),
++                                 vec_full_reg_offset(s, (a->rn + 3) % 32));
++        }
++        return true;
++    }
+     if (fp_access_check(s)) {
+         int len = (a->len + 1) * 16;
+ 
+@@ -9614,7 +9638,8 @@ TRANS(FNMSUB, do_fmadd, a, true, false)
+  */
+ 
+ static bool do_int_reduction(DisasContext *s, arg_qrr_e *a, bool widen,
+-                             MemOp src_sign, NeonGenTwo64OpFn *fn)
++                             MemOp src_sign, NeonGenTwo64OpFn *fn,
++                             int host_kind)
+ {
+     TCGv_i64 tcg_res, tcg_elt;
+     MemOp src_mop = a->esz | src_sign;
+@@ -9627,6 +9652,15 @@ static bool do_int_reduction(DisasContext *s, arg_qrr_e *a, bool widen,
+     if (!fp_access_check(s)) {
+         return true;
+     }
++    /* By the host: all but the wider sums of elements larger than bytes. */
++    if (host_kind >= 0 && host_vec_int_ok(s) &&
++        (host_kind != TCG_VEC_INT_UADDLV || a->esz == MO_8)) {
++        tcg_gen_host_vec_int(host_kind | a->esz << TCG_VEC_INT_ESZ_SHIFT |
++                             (a->q ? 0 : TCG_VEC_INT_HALF),
++                             vec_full_reg_offset(s, a->rd),
++                             vec_full_reg_offset(s, a->rn), 0, 0, 0, 0);
++        return true;
++    }
+ 
+     tcg_res = tcg_temp_new_i64();
+     tcg_elt = tcg_temp_new_i64();
+@@ -9642,13 +9676,18 @@ static bool do_int_reduction(DisasContext *s, arg_qrr_e *a, bool widen,
+     return true;
+ }
+ 
+-TRANS(ADDV, do_int_reduction, a, false, 0, tcg_gen_add_i64)
+-TRANS(SADDLV, do_int_reduction, a, true, MO_SIGN, tcg_gen_add_i64)
+-TRANS(UADDLV, do_int_reduction, a, true, 0, tcg_gen_add_i64)
+-TRANS(SMAXV, do_int_reduction, a, false, MO_SIGN, tcg_gen_smax_i64)
+-TRANS(UMAXV, do_int_reduction, a, false, 0, tcg_gen_umax_i64)
+-TRANS(SMINV, do_int_reduction, a, false, MO_SIGN, tcg_gen_smin_i64)
+-TRANS(UMINV, do_int_reduction, a, false, 0, tcg_gen_umin_i64)
++TRANS(ADDV, do_int_reduction, a, false, 0, tcg_gen_add_i64, TCG_VEC_INT_ADDV)
++TRANS(SADDLV, do_int_reduction, a, true, MO_SIGN, tcg_gen_add_i64, -1)
++TRANS(UADDLV, do_int_reduction, a, true, 0, tcg_gen_add_i64,
++      TCG_VEC_INT_UADDLV)
++TRANS(SMAXV, do_int_reduction, a, false, MO_SIGN, tcg_gen_smax_i64,
++      TCG_VEC_INT_SMAXV)
++TRANS(UMAXV, do_int_reduction, a, false, 0, tcg_gen_umax_i64,
++      TCG_VEC_INT_UMAXV)
++TRANS(SMINV, do_int_reduction, a, false, MO_SIGN, tcg_gen_smin_i64,
++      TCG_VEC_INT_SMINV)
++TRANS(UMINV, do_int_reduction, a, false, 0, tcg_gen_umin_i64,
++      TCG_VEC_INT_UMINV)
+ 
+ /*
+  * do_fp_reduction helper
+@@ -10093,8 +10132,13 @@ static void gen_sli_d(TCGv_i64 dst, TCGv_i64 src, int64_t shift)
+     tcg_gen_deposit_i64(dst, dst, src, shift, 64 - shift);
+ }
+ 
++/*
++ * @host: how the host narrows (TCG_VEC_INT_SAT_* and TCG_VEC_INT_SHIFT_*).
++ * Elements of 64 bits have nothing on the host to make them fit 32.
++ */
+ static bool do_vec_shift_imm_narrow(DisasContext *s, arg_qrri_e *a,
+-                                    WideShiftImmFn * const fns[3], MemOp sign)
++                                    WideShiftImmFn * const fns[3], MemOp sign,
++                                    unsigned host)
+ {
+     TCGv_i64 tcg_rn, tcg_rd;
+     int esz = a->esz;
+@@ -10106,6 +10150,18 @@ static bool do_vec_shift_imm_narrow(DisasContext *s, arg_qrri_e *a,
+     if (!fp_access_check(s)) {
+         return true;
+     }
++    if (host_vec_int_ok(s) &&
++        (esz < MO_32 || !(host & (TCG_VEC_INT_SAT_S | TCG_VEC_INT_SAT_U |
++                                  TCG_VEC_INT_SAT_SU)))) {
++        tcg_gen_host_vec_int(TCG_VEC_INT_NARROW | host |
++                             esz << TCG_VEC_INT_ESZ_SHIFT |
++                             a->imm << TCG_VEC_INT_SHIFT_SHIFT |
++                             (a->q ? TCG_VEC_INT_HIGH : 0),
++                             vec_full_reg_offset(s, a->rd),
++                             vec_full_reg_offset(s, a->rn), 0,
++                             offsetof(CPUARMState, vfp.qc), 0, 0);
++        return true;
++    }
+ 
+     tcg_rn = tcg_temp_new_i64();
+     tcg_rd = tcg_temp_new_i64();
+@@ -10245,56 +10301,66 @@ static WideShiftImmFn * const shrn_fns[] = {
+     tcg_gen_shri_i64,
+     gen_ushr_d,
+ };
+-TRANS(SHRN_v, do_vec_shift_imm_narrow, a, shrn_fns, 0)
++TRANS(SHRN_v, do_vec_shift_imm_narrow, a, shrn_fns, 0,
++      0)
+ 
+ static WideShiftImmFn * const rshrn_fns[] = {
+     gen_urshr_bhs,
+     gen_urshr_bhs,
+     gen_urshr_d,
+ };
+-TRANS(RSHRN_v, do_vec_shift_imm_narrow, a, rshrn_fns, 0)
++TRANS(RSHRN_v, do_vec_shift_imm_narrow, a, rshrn_fns, 0,
++      TCG_VEC_INT_SHIFT_ROUND)
+ 
+ static WideShiftImmFn * const sqshrn_fns[] = {
+     gen_sqshrn_b,
+     gen_sqshrn_h,
+     gen_sqshrn_s,
+ };
+-TRANS(SQSHRN_v, do_vec_shift_imm_narrow, a, sqshrn_fns, MO_SIGN)
++TRANS(SQSHRN_v, do_vec_shift_imm_narrow, a, sqshrn_fns, MO_SIGN,
++      TCG_VEC_INT_SAT_S | TCG_VEC_INT_SHIFT_SIGN)
+ 
+ static WideShiftImmFn * const uqshrn_fns[] = {
+     gen_uqshrn_b,
+     gen_uqshrn_h,
+     gen_uqshrn_s,
+ };
+-TRANS(UQSHRN_v, do_vec_shift_imm_narrow, a, uqshrn_fns, 0)
++TRANS(UQSHRN_v, do_vec_shift_imm_narrow, a, uqshrn_fns, 0,
++      TCG_VEC_INT_SAT_U)
+ 
+ static WideShiftImmFn * const sqshrun_fns[] = {
+     gen_sqshrun_b,
+     gen_sqshrun_h,
+     gen_sqshrun_s,
+ };
+-TRANS(SQSHRUN_v, do_vec_shift_imm_narrow, a, sqshrun_fns, MO_SIGN)
++TRANS(SQSHRUN_v, do_vec_shift_imm_narrow, a, sqshrun_fns, MO_SIGN,
++      TCG_VEC_INT_SAT_SU | TCG_VEC_INT_SHIFT_SIGN)
+ 
+ static WideShiftImmFn * const sqrshrn_fns[] = {
+     gen_sqrshrn_b,
+     gen_sqrshrn_h,
+     gen_sqrshrn_s,
+ };
+-TRANS(SQRSHRN_v, do_vec_shift_imm_narrow, a, sqrshrn_fns, MO_SIGN)
++TRANS(SQRSHRN_v, do_vec_shift_imm_narrow, a, sqrshrn_fns, MO_SIGN,
++      TCG_VEC_INT_SAT_S | TCG_VEC_INT_SHIFT_SIGN |
++      TCG_VEC_INT_SHIFT_ROUND)
+ 
+ static WideShiftImmFn * const uqrshrn_fns[] = {
+     gen_uqrshrn_b,
+     gen_uqrshrn_h,
+     gen_uqrshrn_s,
+ };
+-TRANS(UQRSHRN_v, do_vec_shift_imm_narrow, a, uqrshrn_fns, 0)
++TRANS(UQRSHRN_v, do_vec_shift_imm_narrow, a, uqrshrn_fns, 0,
++      TCG_VEC_INT_SAT_U | TCG_VEC_INT_SHIFT_ROUND)
+ 
+ static WideShiftImmFn * const sqrshrun_fns[] = {
+     gen_sqrshrun_b,
+     gen_sqrshrun_h,
+     gen_sqrshrun_s,
+ };
+-TRANS(SQRSHRUN_v, do_vec_shift_imm_narrow, a, sqrshrun_fns, MO_SIGN)
++TRANS(SQRSHRUN_v, do_vec_shift_imm_narrow, a, sqrshrun_fns, MO_SIGN,
++      TCG_VEC_INT_SAT_SU | TCG_VEC_INT_SHIFT_SIGN |
++      TCG_VEC_INT_SHIFT_ROUND)
+ 
+ /*
+  * Advanced SIMD Scalar Shift by Immediate
+@@ -12262,7 +12328,19 @@ static bool do_gvec_fn2(DisasContext *s, arg_qrr_e *a, GVecGen2Fn *fn)
+ TRANS(ABS_v, do_gvec_fn2, a, tcg_gen_gvec_abs)
+ TRANS(NEG_v, do_gvec_fn2, a, tcg_gen_gvec_neg)
+ TRANS(NOT_v, do_gvec_fn2, a, tcg_gen_gvec_not)
+-TRANS(CNT_v, do_gvec_fn2, a, gen_gvec_cnt)
++static bool trans_CNT_v(DisasContext *s, arg_qrr_e *a)
++{
++    if (a->esz == MO_8 && host_vec_int_ok(s)) {
++        if (fp_access_check(s)) {
++            tcg_gen_host_vec_int(TCG_VEC_INT_CNT |
++                                 (a->q ? 0 : TCG_VEC_INT_HALF),
++                                 vec_full_reg_offset(s, a->rd),
++                                 vec_full_reg_offset(s, a->rn), 0, 0, 0, 0);
++        }
++        return true;
++    }
++    return do_gvec_fn2(s, a, gen_gvec_cnt);
++}
+ TRANS(RBIT_v, do_gvec_fn2, a, gen_gvec_rbit)
+ TRANS(CMGT0_v, do_gvec_fn2, a, gen_gvec_cgt0)
+ TRANS(CMGE0_v, do_gvec_fn2, a, gen_gvec_cge0)
+@@ -12293,12 +12371,28 @@ TRANS(UADDLP_v, do_gvec_fn2_bhs, a, gen_gvec_uaddlp)
+ TRANS(SADALP_v, do_gvec_fn2_bhs, a, gen_gvec_sadalp)
+ TRANS(UADALP_v, do_gvec_fn2_bhs, a, gen_gvec_uadalp)
+ 
++/* @host of do_2misc_narrow_vector() for what only @fn computes. */
++#define NARROW_BY_FN    (~0u)
++
+ static bool do_2misc_narrow_vector(DisasContext *s, arg_qrr_e *a,
+-                                   ArithOneOp * const fn[3])
++                                   ArithOneOp * const fn[3], unsigned host)
+ {
+     if (a->esz == MO_64) {
+         return false;
+     }
++    /* By the host, as do_vec_shift_imm_narrow(). */
++    if (host != NARROW_BY_FN && host_vec_int_ok(s) &&
++        (a->esz < MO_32 || !host)) {
++        if (fp_access_check(s)) {
++            tcg_gen_host_vec_int(TCG_VEC_INT_NARROW | host |
++                                 a->esz << TCG_VEC_INT_ESZ_SHIFT |
++                                 (a->q ? TCG_VEC_INT_HIGH : 0),
++                                 vec_full_reg_offset(s, a->rd),
++                                 vec_full_reg_offset(s, a->rn), 0,
++                                 offsetof(CPUARMState, vfp.qc), 0, 0);
++        }
++        return true;
++    }
+     if (fp_access_check(s)) {
+         TCGv_i64 t0 = tcg_temp_new_i64();
+         TCGv_i64 t1 = tcg_temp_new_i64();
+@@ -12319,10 +12413,11 @@ static ArithOneOp * const f_scalar_xtn[] = {
+     gen_helper_neon_narrow_u16,
+     tcg_gen_ext32u_i64,
+ };
+-TRANS(XTN, do_2misc_narrow_vector, a, f_scalar_xtn)
+-TRANS(SQXTUN_v, do_2misc_narrow_vector, a, f_scalar_sqxtun)
+-TRANS(SQXTN_v, do_2misc_narrow_vector, a, f_scalar_sqxtn)
+-TRANS(UQXTN_v, do_2misc_narrow_vector, a, f_scalar_uqxtn)
++TRANS(XTN, do_2misc_narrow_vector, a, f_scalar_xtn, 0)
++TRANS(SQXTUN_v, do_2misc_narrow_vector, a, f_scalar_sqxtun,
++      TCG_VEC_INT_SAT_SU)
++TRANS(SQXTN_v, do_2misc_narrow_vector, a, f_scalar_sqxtn, TCG_VEC_INT_SAT_S)
++TRANS(UQXTN_v, do_2misc_narrow_vector, a, f_scalar_uqxtn, TCG_VEC_INT_SAT_U)
+ 
+ static void gen_fcvtn_hs(TCGv_i64 d, TCGv_i64 n)
+ {
+@@ -12368,8 +12463,8 @@ static ArithOneOp * const f_scalar_fcvtxn[] = {
+     NULL,
+     gen_fcvtxn_sd,
+ };
+-TRANS(FCVTN_v, do_2misc_narrow_vector, a, f_vector_fcvtn)
+-TRANS(FCVTXN_v, do_2misc_narrow_vector, a, f_scalar_fcvtxn)
++TRANS(FCVTN_v, do_2misc_narrow_vector, a, f_vector_fcvtn, NARROW_BY_FN)
++TRANS(FCVTXN_v, do_2misc_narrow_vector, a, f_scalar_fcvtxn, NARROW_BY_FN)
+ 
+ static void gen_bfcvtn_hs(TCGv_i64 d, TCGv_i64 n)
+ {
+@@ -12399,7 +12494,7 @@ static ArithOneOp * const f_vector_bfcvtn[2][3] = {
+     }
+ };
+ TRANS_FEAT(BFCVTN_v, aa64_bf16, do_2misc_narrow_vector, a,
+-           f_vector_bfcvtn[s->fpcr_ah])
++           f_vector_bfcvtn[s->fpcr_ah], NARROW_BY_FN)
+ 
+ static bool trans_SHLL_v(DisasContext *s, arg_qrr_e *a)
+ {
+diff --git a/tcg/optimize.c b/tcg/optimize.c
+index c5bf55b..9772769 100644
+--- a/tcg/optimize.c
++++ b/tcg/optimize.c
+@@ -3418,6 +3418,7 @@ void tcg_optimize(TCGContext *s)
+         case INDEX_op_host_fp_cmp:
+         case INDEX_op_host_fp_toint:
+         case INDEX_op_host_int_tofp:
++        case INDEX_op_host_vec_int:
+             /* As a helper's call: it writes a vector, and may the status. */
+             remove_mem_copy_all(&ctx);
+             done = finish_folding(&ctx, op);
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index f5f485c..c74cc2c 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -1931,6 +1931,24 @@ void tcg_gen_host_int_tofp(unsigned what, intptr_t d_ofs, TCGv_i64 in,
+     op->args[6] = helper->slot;
+     op->args[7] = desc;
+ }
++
++void tcg_gen_host_vec_int(unsigned what, intptr_t d_ofs, intptr_t n_ofs,
++                          intptr_t m_ofs, intptr_t x1, intptr_t x2,
++                          intptr_t x3)
++{
++    TCGOp *op = tcg_emit_op(INDEX_op_host_vec_int, 8);
++
++    TCGOP_TYPE(op) = TCG_TYPE_I64;
++    op->args[0] = what;
++    op->args[1] = d_ofs;
++    op->args[2] = n_ofs;
++    op->args[3] = m_ofs;
++    op->args[4] = x1;
++    op->args[5] = x2;
++    op->args[6] = x3;
++    op->args[7] = 0;
++}
++
+ void tcg_gen_host_vec_fp(TCGVecFPKind kind, bool is_double, int index,
+                          intptr_t d_ofs, intptr_t n_ofs, intptr_t m_ofs,
+                          intptr_t status_ofs, const TCGHelperInfo *helper,
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index 7bc9d71..2ca7d8f 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -170,6 +170,10 @@ static void tcg_out_host_fp_toint(TCGContext *s, TCGReg out,
+ static void tcg_out_host_int_tofp(TCGContext *s, TCGReg in,
+                                   const TCGArg *args);
+ #endif
++#ifdef TCG_TARGET_HAS_HOST_VEC_INT
++static bool tcg_target_has_host_vec_int(void);
++static void tcg_out_host_vec_int(TCGContext *s, const TCGArg *args);
++#endif
+ static void tcg_out_mb(TCGContext *s, unsigned bar);
+ static void tcg_out_br(TCGContext *s, TCGLabel *l);
+ static void tcg_out_set_carry(TCGContext *s);
+@@ -366,6 +370,15 @@ bool tcg_has_host_fp(void)
+ #endif
+ }
+ 
++bool tcg_has_host_vec_int(void)
++{
++#ifdef TCG_TARGET_HAS_HOST_VEC_INT
++    return tcg_target_has_host_vec_int();
++#else
++    return false;
++#endif
++}
++
+ void tcg_helper_slots_fill(void **slots)
+ {
+     memcpy(slots, tcg_helper_slots, sizeof(tcg_helper_slots));
+@@ -2600,6 +2613,9 @@ bool tcg_op_supported(TCGOpcode op, TCGType type, unsigned flags)
+     case INDEX_op_host_int_tofp:
+         return tcg_has_host_fp();
+ 
++    case INDEX_op_host_vec_int:
++        return tcg_has_host_vec_int();
++
+     case INDEX_op_qemu_ld:
+     case INDEX_op_qemu_st:
+         tcg_debug_assert(type <= TCG_TYPE_REG);
+@@ -7114,6 +7130,7 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+ #endif
+ #if defined(TCG_TARGET_HAS_HOST_FP) || defined(TCG_TARGET_HAS_HOST_VEC_INT)
+         case INDEX_op_host_fp:
++        case INDEX_op_host_vec_int:
+             /* As host_vec_fp. */
+             assert_carry_dead(s);
+             for (i = 0; i < TCG_TARGET_NB_REGS; i++) {
+@@ -7127,6 +7144,12 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+                 tcg_out_host_fp(s, op->args);
+                 break;
+             }
++#endif
++#ifdef TCG_TARGET_HAS_HOST_VEC_INT
++            if (opc == INDEX_op_host_vec_int) {
++                tcg_out_host_vec_int(s, op->args);
++                break;
++            }
+ #endif
+             g_assert_not_reached();
+ #endif
+diff --git a/tcg/x86_64/tcg-target.c.inc b/tcg/x86_64/tcg-target.c.inc
+index b1c6751..76d46bc 100644
+--- a/tcg/x86_64/tcg-target.c.inc
++++ b/tcg/x86_64/tcg-target.c.inc
+@@ -3402,6 +3402,308 @@ static void tcg_out_host_fp_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+     tcg_out_jmp(s, l->raddr);
+ }
+ 
++/*
++ * host_vec_int: whole numbers in vectors of the CPU's state, for what the
++ * generic vector ops have nothing: elements made half as wide (with a shift
++ * before and the nearest number that fits, as the guest's instructions
++ * combine them), bytes looked up in a table, the bits set in each byte,
++ * and one number of all elements.  Every register a call may change is
++ * free.  There is no helper: the host computes every case as the guest.
++ */
++#define OPC_PSADBW      (0xf6 | P_EXT | P_DATA16)
++
++static bool tcg_target_has_host_vec_int(void)
++{
++    return have_avx2;
++}
++
++/* v = v shifted by @count: @sub is 2 to the right, 4 the same with the sign. */
++static void tcg_out_host_vec_shift(TCGContext *s, MemOp esz, int sub,
++                                   TCGReg d, TCGReg v, int count)
++{
++    static const int opc[] = { 0, OPC_PSHIFTW_Ib, OPC_PSHIFTD_Ib,
++                               OPC_PSHIFTQ_Ib };
++
++    tcg_out_vex_modrm(s, opc[esz], sub, d, v);
++    tcg_out8(s, count);
++}
++
++static void tcg_out_host_vec_narrow(TCGContext *s, const TCGArg *args)
++{
++    const TCGReg x = TCG_REG_XMM0, t = TCG_REG_XMM1, u = TCG_REG_XMM2;
++    const TCGReg r = TCG_REG_XMM3, z = TCG_REG_XMM4;
++    unsigned what = args[0];
++    /* The size of the result's elements; the source's are twice that. */
++    MemOp esz = (what >> TCG_VEC_INT_ESZ_SHIFT) & TCG_VEC_INT_ESZ_MASK;
++    MemOp wide = esz + 1;
++    int count = (what >> TCG_VEC_INT_SHIFT_SHIFT) & TCG_VEC_INT_SHIFT_MASK;
++    bool sat = what & (TCG_VEC_INT_SAT_S | TCG_VEC_INT_SAT_U |
++                       TCG_VEC_INT_SAT_SU);
++    intptr_t d = args[1], n = args[2], qc = args[4];
++    static const int add[] = { OPC_PADDB, OPC_PADDW, OPC_PADDD, OPC_PADDQ };
++    static const int eq[] = { OPC_PCMPEQB, OPC_PCMPEQW, OPC_PCMPEQD,
++                              OPC_PCMPEQQ };
++    int one_ofs = wide == MO_16 ? NEG_OFS(v16_1)
++                : wide == MO_32 ? NEG_OFS(v32_1) : NEG_OFS(v64_1);
++    int low_ofs = wide == MO_16 ? NEG_OFS(v16_ff) : NEG_OFS(v32_ffff);
++
++    tcg_debug_assert(esz <= MO_32 && (esz < MO_32 || !sat));
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, x, 0, TCG_AREG0, n);
++
++    if (count) {
++        /*
++         * A narrowing that takes the low bits of each element gets them
++         * right with zeroes shifted in from the left, whatever the
++         * instruction: the count is at most the result's size.  One that
++         * looks at the whole element shifts as the instruction says.
++         */
++        int sub = sat && (what & TCG_VEC_INT_SHIFT_SIGN) ? 4 : 2;
++
++        if (what & TCG_VEC_INT_SHIFT_ROUND) {
++            /* The bit that is shifted out last, added: no carry is lost. */
++            tcg_out_host_vec_shift(s, wide, 2, t, x, count - 1);
++            tcg_out_vex_modrm_offset(s, OPC_PAND, t, t, TCG_AREG0, one_ofs);
++            tcg_out_host_vec_shift(s, wide, sub, x, x, count);
++            tcg_out_vex_modrm(s, add[wide], x, x, t);
++        } else {
++            tcg_out_host_vec_shift(s, wide, sub, x, x, count);
++        }
++    }
++
++    /* r = the elements of x in half their size, in its lower half. */
++    if (esz == MO_32) {
++        tcg_out_vex_modrm(s, OPC_PSHUFD, r, 0, x);
++        tcg_out8(s, 0x88);
++    } else if (what & TCG_VEC_INT_SAT_S) {
++        tcg_out_vex_modrm(s, esz == MO_8 ? OPC_PACKSSWB : OPC_PACKSSDW,
++                          r, x, x);
++    } else if (what & TCG_VEC_INT_SAT_SU) {
++        tcg_out_vex_modrm(s, esz == MO_8 ? OPC_PACKUSWB : OPC_PACKUSDW,
++                          r, x, x);
++    } else {
++        /*
++         * Without a sign, or only the low bits: the host packs numbers
++         * with one, so each is first made to fit, by the smaller of it and
++         * the largest that does, or by its low bits.
++         */
++        tcg_out_vex_modrm_offset(s, !sat ? OPC_PAND
++                                    : esz == MO_8 ? OPC_PMINUW : OPC_PMINUD,
++                                 u, x, TCG_AREG0, low_ofs);
++        tcg_out_vex_modrm(s, esz == MO_8 ? OPC_PACKUSWB : OPC_PACKUSDW,
++                          r, u, u);
++    }
++
++    if (sat) {
++        /*
++         * An element that did not fit is not what its narrow form is when
++         * made wide again: such elements set bits in the guest's record of
++         * saturation, which is "set" where any bit is.
++         */
++        int widen = what & TCG_VEC_INT_SAT_S
++                    ? (esz == MO_8 ? OPC_PMOVSXBW : OPC_PMOVSXWD)
++                    : (esz == MO_8 ? OPC_PMOVZXBW : OPC_PMOVZXWD);
++
++        tcg_out_vex_modrm(s, widen, t, 0, r);
++        tcg_out_vex_modrm(s, eq[wide], t, t, x);
++        tcg_out_vex_modrm(s, OPC_PCMPEQD, z, z, z);
++        tcg_out_vex_modrm(s, OPC_PXOR, t, t, z);
++        tcg_out_vex_modrm_offset(s, OPC_POR, t, t, TCG_AREG0, qc);
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, t, 0, TCG_AREG0, qc);
++    }
++
++    /* One store of 16 bytes: the half that stays comes with it. */
++    if (what & TCG_VEC_INT_HIGH) {
++        tcg_out_vex_modrm_offset(s, OPC_MOVQ_VqWq, t, 0, TCG_AREG0, d);
++        tcg_out_vex_modrm(s, OPC_PUNPCKLQDQ, r, t, r);
++    } else {
++        tcg_out_vex_modrm(s, OPC_MOVQ_VqWq, r, 0, r);
++    }
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, r, 0, TCG_AREG0, d);
++}
++
++static void tcg_out_host_vec_tbl(TCGContext *s, const TCGArg *args)
++{
++    const TCGReg x = TCG_REG_XMM0, t = TCG_REG_XMM1, u = TCG_REG_XMM2;
++    const TCGReg r = TCG_REG_XMM3, j = TCG_REG_XMM4;
++    unsigned what = args[0];
++    bool tbx = (what & TCG_VEC_INT_KIND_MASK) == TCG_VEC_INT_TBX;
++    int tables = ((what >> TCG_VEC_INT_TABLES_SHIFT) & 3) + 1;
++    intptr_t d = args[1], m = args[3];
++    intptr_t table[4] = { args[2], args[4], args[5], args[6] };
++
++    /*
++     * The host looks a byte up in 16 by the low four bits of its number,
++     * and gives 0 where the number's top bit is set.  0x70 added without
++     * wrapping sets that bit for every number from 16 on.  For the second
++     * vector of the table the numbers are 16 less, and so on: a number of
++     * an earlier vector wraps to one with the top bit set.
++     */
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, x, 0, TCG_AREG0, m);
++    for (int k = 0; k < tables; k++) {
++        TCGReg idx = x;
++
++        if (k > 0) {
++            tcg_out_vex_modrm_offset(s, OPC_PSUBB, j, k == 1 ? x : j,
++                                     TCG_AREG0, NEG_OFS(v8_16));
++            idx = j;
++        }
++        tcg_out_vex_modrm_offset(s, OPC_PADDUB, t, idx, TCG_AREG0,
++                                 NEG_OFS(v8_70));
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, u, 0, TCG_AREG0,
++                                 table[k]);
++        tcg_out_vex_modrm(s, OPC_PSHUFB, k == 0 ? r : u, u, t);
++        if (k > 0) {
++            tcg_out_vex_modrm(s, OPC_POR, r, r, u);
++        }
++    }
++    if (tbx) {
++        /*
++         * A number of no byte of the table leaves the result's byte as it
++         * was: those from 16 times the vectors on.  t = that many, u = the
++         * numbers that are no less.
++         */
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, t, 0, TCG_AREG0,
++                                 NEG_OFS(v8_16));
++        if (tables >= 2) {
++            tcg_out_vex_modrm(s, OPC_PADDB, t, t, t);
++        }
++        if (tables == 3) {
++            tcg_out_vex_modrm_offset(s, OPC_PADDB, t, t, TCG_AREG0,
++                                     NEG_OFS(v8_16));
++        } else if (tables == 4) {
++            tcg_out_vex_modrm(s, OPC_PADDB, t, t, t);
++        }
++        tcg_out_vex_modrm(s, OPC_PMAXUB, u, x, t);
++        tcg_out_vex_modrm(s, OPC_PCMPEQB, u, u, x);
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, t, 0, TCG_AREG0, d);
++        /* r = u ? t : r */
++        tcg_out_vex_modrm(s, OPC_VPBLENDVB, r, r, t);
++        tcg_out8(s, (u - TCG_REG_XMM0) << 4);
++    }
++    if (what & TCG_VEC_INT_HALF) {
++        tcg_out_vex_modrm(s, OPC_MOVQ_VqWq, r, 0, r);
++    }
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, r, 0, TCG_AREG0, d);
++}
++
++/* The one element in @x's lowest @esz that the fold leaves, alone in @r. */
++static void tcg_out_host_vec_lowest(TCGContext *s, MemOp esz, TCGReg r,
++                                    TCGReg x)
++{
++    tcg_out_vex_modrm(s, OPC_MOVD_EyVy, x, 0, TCG_REG_L0);
++    if (esz == MO_8) {
++        tcg_out_ext8u(s, TCG_REG_L0, TCG_REG_L0);
++    } else if (esz == MO_16) {
++        tcg_out_ext16u(s, TCG_REG_L0, TCG_REG_L0);
++    }
++    tcg_out_vex_modrm(s, OPC_MOVD_VyEy, r, 0, TCG_REG_L0);
++}
++
++static void tcg_out_host_vec_reduce(TCGContext *s, const TCGArg *args)
++{
++    const TCGReg x = TCG_REG_XMM0, t = TCG_REG_XMM1, r = TCG_REG_XMM3;
++    const TCGReg z = TCG_REG_XMM4;
++    unsigned what = args[0];
++    TCGVecIntKind kind = what & TCG_VEC_INT_KIND_MASK;
++    MemOp esz = (what >> TCG_VEC_INT_ESZ_SHIFT) & TCG_VEC_INT_ESZ_MASK;
++    bool half = what & TCG_VEC_INT_HALF;
++    intptr_t d = args[1], n = args[2];
++    static const int ops[][3] = {
++        [TCG_VEC_INT_ADDV] = { OPC_PADDB, OPC_PADDW, OPC_PADDD },
++        [TCG_VEC_INT_UMAXV] = { OPC_PMAXUB, OPC_PMAXUW, OPC_PMAXUD },
++        [TCG_VEC_INT_UMINV] = { OPC_PMINUB, OPC_PMINUW, OPC_PMINUD },
++        [TCG_VEC_INT_SMAXV] = { OPC_PMAXSB, OPC_PMAXSW, OPC_PMAXSD },
++        [TCG_VEC_INT_SMINV] = { OPC_PMINSB, OPC_PMINSW, OPC_PMINSD },
++    };
++    int op;
++
++    tcg_debug_assert(esz <= MO_32);
++    /* A vector of 8 bytes has zeroes above them: they must not count. */
++    tcg_out_vex_modrm_offset(s, half ? OPC_MOVQ_VqWq : OPC_MOVDQA_VxWx, x, 0,
++                             TCG_AREG0, n);
++
++    if (esz == MO_8 &&
++        (kind == TCG_VEC_INT_UADDLV || kind == TCG_VEC_INT_ADDV)) {
++        /* The sums of each 8 bytes, as two numbers of 64 bits. */
++        tcg_out_vex_modrm(s, OPC_PXOR, z, z, z);
++        tcg_out_vex_modrm(s, OPC_PSADBW, x, x, z);
++        if (!half) {
++            tcg_out_vex_modrm(s, OPC_PSHUFD, t, 0, x);
++            tcg_out8(s, 0xee);
++            tcg_out_vex_modrm(s, OPC_PADDQ, x, x, t);
++        }
++        tcg_out_host_vec_lowest(s, kind == TCG_VEC_INT_ADDV ? MO_8 : MO_16,
++                                r, x);
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, r, 0, TCG_AREG0, d);
++        return;
++    }
++
++    /*
++     * Each step folds the upper half of what is left onto the lower one.
++     * For a vector of 8 bytes the first step is not needed.
++     */
++    op = ops[kind][esz];
++    if (!half) {
++        tcg_out_vex_modrm(s, OPC_PSHUFD, t, 0, x);
++        tcg_out8(s, 0xee);
++        tcg_out_vex_modrm(s, op, x, x, t);
++    }
++    if (esz <= MO_32) {
++        tcg_out_vex_modrm(s, OPC_PSHUFD, t, 0, x);
++        tcg_out8(s, 0x55);
++        tcg_out_vex_modrm(s, op, x, x, t);
++    }
++    if (esz <= MO_16) {
++        tcg_out_host_vec_shift(s, MO_32, 2, t, x, 16);
++        tcg_out_vex_modrm(s, op, x, x, t);
++    }
++    if (esz == MO_8) {
++        tcg_out_host_vec_shift(s, MO_16, 2, t, x, 8);
++        tcg_out_vex_modrm(s, op, x, x, t);
++    }
++    tcg_out_host_vec_lowest(s, esz, r, x);
++    tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, r, 0, TCG_AREG0, d);
++}
++
++static void tcg_out_host_vec_int(TCGContext *s, const TCGArg *args)
++{
++    const TCGReg x = TCG_REG_XMM0, t = TCG_REG_XMM1, u = TCG_REG_XMM2;
++    const TCGReg r = TCG_REG_XMM3;
++    unsigned what = args[0];
++    intptr_t d = args[1], n = args[2];
++
++    host_fp_written(d, 16);
++    switch (what & TCG_VEC_INT_KIND_MASK) {
++    case TCG_VEC_INT_NARROW:
++        tcg_out_host_vec_narrow(s, args);
++        break;
++    case TCG_VEC_INT_TBL:
++    case TCG_VEC_INT_TBX:
++        tcg_out_host_vec_tbl(s, args);
++        break;
++    case TCG_VEC_INT_CNT:
++        /* The bits of each half of a byte, looked up, and their sum. */
++        tcg_out_vex_modrm_offset(s, what & TCG_VEC_INT_HALF ? OPC_MOVQ_VqWq
++                                                            : OPC_MOVDQA_VxWx,
++                                 x, 0, TCG_AREG0, n);
++        tcg_out_vex_modrm_offset(s, OPC_PAND, t, x, TCG_AREG0,
++                                 NEG_OFS(v8_0f));
++        tcg_out_host_vec_shift(s, MO_16, 2, x, x, 4);
++        tcg_out_vex_modrm_offset(s, OPC_PAND, x, x, TCG_AREG0,
++                                 NEG_OFS(v8_0f));
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_VxWx, u, 0, TCG_AREG0,
++                                 NEG_OFS(v8_bits));
++        tcg_out_vex_modrm(s, OPC_PSHUFB, t, u, t);
++        tcg_out_vex_modrm(s, OPC_PSHUFB, u, u, x);
++        tcg_out_vex_modrm(s, OPC_PADDB, r, t, u);
++        tcg_out_vex_modrm_offset(s, OPC_MOVDQA_WxVx, r, 0, TCG_AREG0, d);
++        break;
++    default:
++        tcg_out_host_vec_reduce(s, args);
++        break;
++    }
++}
++
+ /*
+  * A TB leaves for the epilogue through the vCPU's state, which has the
+  * epilogue's two entries (CPUNegativeOffsetState.tb_leave), and tells its own
+diff --git a/tcg/x86_64/tcg-target.h b/tcg/x86_64/tcg-target.h
+index 443f3d5..4835d0e 100644
+--- a/tcg/x86_64/tcg-target.h
++++ b/tcg/x86_64/tcg-target.h
+@@ -112,5 +112,7 @@ typedef enum {
+ #define TCG_TARGET_HAS_HOST_VEC_FP 1
+ /* The ops host_fp, host_fp_cmp, host_fp_toint and host_int_tofp. */
+ #define TCG_TARGET_HAS_HOST_FP 1
++/* The op host_vec_int. */
++#define TCG_TARGET_HAS_HOST_VEC_INT 1
+ 
+ #endif

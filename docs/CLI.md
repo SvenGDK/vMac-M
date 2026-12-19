@@ -441,6 +441,50 @@ vmacmctl screenshot VM [--out FILE]
 
 Saves a picture of a running VM's screen as `.png`, `.jpg` or `.bmp`, also in Coherence and for a VM that runs with no window. Without `--out` it goes to `Pictures\vMac-M`, and the command prints the file's path. A display that rests, in a VM with no window, has twice its pixels each way, and so has its picture ([CI.md](CI.md#one-mac-app-on-the-desktop)).
 
+### graphics-trace
+
+```
+vmacmctl graphics-trace VM [--seconds N] [--parts] [-j]
+```
+
+Times the graphics requests macOS sends on a running VM, and shows where their time goes: from macOS to QEMU, to Reims, to the GPU, and back to macOS. It runs for 5 seconds, or for `--seconds N`, up to 600. Use macOS meanwhile, since the trace times what macOS draws: move a window, scroll, or play a video.
+
+```powershell
+vmacmctl graphics-trace macos --seconds 10
+```
+
+```
+macOS on macOS sent 372 graphics requests in 10.0 s, 37 a second.
+
+  A request's way                                             average   share
+  macOS hands a request over -> QEMU has it                  0.538 ms    12 %
+  QEMU has it                -> Reims passed it on            2.56 ms    59 %
+  Reims passed it on         -> the GPU finished             0.922 ms    21 %
+  the GPU finished           -> macOS takes the interrupt    0.324 ms     7 %
+
+Before the hand-over, macOS builds a request for 4.49 ms on average.
+Most of the time is macOS's own work before the hand-over: look first at how fast macOS's processors run in the VM.
+Frames: 239 shown, 23.9 a second. A finished frame is on its way to the screen 1.88 ms later (longest 4.06 ms); macOS hears of it 7.79 ms after that, at its screen's next refresh.
+Shaders: no pipeline made; no request waited for one.
+```
+
+| The longest step | Look first at |
+|---|---|
+| macOS hands a request over -> QEMU has it | How fast macOS's processors run in the VM |
+| QEMU has it -> Reims passed it on | The graphics card in QEMU and Reims, and how much a request asks for |
+| Reims passed it on -> the GPU finished | Shaders, the work a request asks for, and the graphics adapter and its driver |
+| the GPU finished -> macOS takes the interrupt | How the completion is handled, the interrupt, and how macOS schedules its threads |
+
+*Before the hand-over* is the time macOS itself spends on a request. *Frames* says how soon a finished frame is on its way to the screen. *Shaders* counts the pipelines the adapter's driver made meanwhile, and the requests that waited for one.
+
+| Option | |
+|---|---|
+| `--seconds N` | How long the trace runs: 1 to 600 seconds |
+| `--parts` | Also every part that was timed, with its count, average, usual time, 95 % and longest |
+| `-j` | JSON: the steps, the frames, the shaders and every part, times in milliseconds |
+
+The trace changes nothing in the VM, and costs a few readings of the clock for each request while it runs ([GUIDE.md](GUIDE.md#where-graphics-time-goes)).
+
 ### keymap
 
 ```
@@ -833,7 +877,7 @@ vMac-M's commands in the Linux distributions of WSL ([WSL](#wsl)).
 
 ## PowerShell module
 
-The module `vMacM` has 104 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects instead of text, so VMs go through the pipeline:
+The module `vMacM` has 105 cmdlets for what `vmacmctl` and `vmacmsrvctl` do. They return objects instead of text, so VMs go through the pipeline:
 
 ```powershell
 Get-VMac | Where-Object State -eq running | Stop-VMac
@@ -855,6 +899,7 @@ Import-Module "$(Split-Path (Get-Command vmacmctl).Source)\PowerShell\vMacM"
 | Make, copy, delete | `New-VMac`, `Copy-VMac`, `Remove-VMac` |
 | Change settings | `Set-VMac` |
 | A picture of a VM's screen | `Save-VMacScreenshot` |
+| Where the time of a VM's graphics requests goes | `Measure-VMacGraphics` |
 | Copy files between Windows and macOS, open files of Windows in Mac apps | `Copy-VMacItem`, `Open-VMacFile` |
 | Mac apps under **Open with**, and one Mac app alone on the desktop | `Get-VMacApp`, `Get-VMacOpenWith`, `Add-VMacOpenWith`, `Remove-VMacOpenWith`, `Start-VMacApp` |
 | The shortcuts of Coherence | `Get-VMacKeymapRule`, `Add-VMacKeymapRule`, `Remove-VMacKeymapRule`, `Reset-VMacKeymap` |

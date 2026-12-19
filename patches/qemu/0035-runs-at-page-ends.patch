@@ -1,0 +1,611 @@
+Loads across the end of a page read a copy, and a run is given up by how often it fails.
+
+Patch 0032 moves vector registers through the lookup of patch 0021 in one piece, also where one
+instruction does that alone. The loop with which macOS copies 64 bytes to 16 KiB is of such
+instructions (memmove: LDNP of two registers, STP of two), and its loads meet the end of a page
+of the source at any byte. Each time the vCPU left its block, about 70 ns. And where a program
+copied from one place again and again, 32 times at the same page had that load go access by
+access from then on, for every program: its registers came as two halves, and the store behind
+it, which reads them whole, had the host's processor wait at each step. A copy of 4 KiB took 516
+ns then, where it took 282 ns before patch 0030. On three starts of macOS out of four, the start
+itself had brought that about.
+
+- Loads whose bytes lie in the RAM of two pages are copied to a buffer of the vCPU by the
+  lookup's helper, and the run reads them there: about 15 ns, and the vCPU stays in its block.
+  The copy reads each aligned block of 16 bytes at once, as QEMU's loads of that size do
+  (atomic16_read_ro): a load that the guest's processor reads at once, which is any within such a
+  block, has all of what another vCPU writes there meanwhile or nothing. A host without such a
+  read, bytes to write in two pages, a page that is not mapped, a device and a watchpoint leave
+  the block as before.
+- An instruction is given up for plain accesses by how fast its lookups go the slow way: 32 times
+  in a row within 16 µs where the vCPU leaves its block, within 8 µs where a copy is read. A
+  function whose frame lies across two pages and that a loop calls is found after a few
+  microseconds, at whichever pages; a loop that walks through memory is not, as it meets a page's
+  end every 16 KiB. The count is kept by the place in the translated code, in 16 sets of two
+  places a vCPU, so that a function's entry and its exit do not push each other out.
+- A run that moves vector registers whole is not given up for its copies: an access of 16 bytes
+  across a page's end takes as long the usual way, and two halves are what made the store wait.
+- The op qemu_probe is told whether vector registers move through it; its span has 10 bits.
+
+Measured in macOS, before patch 0030 and now, in ns: a copy of 4 KiB at one place 282 and 193; of
+12 KiB at one place 833 and 589; of 12 KiB at 64 places in turn 1080 and 916; of 1000 bytes 98
+and 87; a copy of 12 KiB whose loads lie across a page's end 1056 and 908; a store of 16 bytes
+across a page's end, again and again, 16 and 14; such a load 16 and 16.
+
+Patches 0030 to 0035 together, against 0029, the least of three runs each: a JavaScript program
+0.37 and 0.32 s, 24 of them at once 1.20 and 1.04 s, a folder copied and compared 1.38 and 1.31
+s, what a picture shows (machine learning) 1.4 and 1.0 s, a build of an app of 13 files 4.9 and
+4.7 s.
+
+Checked in macOS: crosstest runs 19 forms of loads and stores (rows of LDP and STP, LDR and STR
+of all sizes, vector registers alone, in pairs and by LD1 and ST1) at every place around a page's
+end, with a pause between the calls so that the run stays, then 200,000 times in a row so that it
+is given up, and compares every result; copies with pairs of registers through memory at every
+alignment of source and target; reads across a page's end while another thread rewrites what it
+reads, in aligned pieces of 8 and 4 bytes and in pieces of 8 bytes that lie 4 bytes into 16
+aligned ones, and finds no value that is a mix of two; and reads and writes into a page with no
+access, where the fault is at that page's first bytes. More than 40 million calls, none wrong.
+The copy as it first was, by pieces of 8 bytes, gave 59,659 mixes in the same test.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index e4cba6f..bf8f7e8 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -2561,6 +2561,46 @@ static int probe_access_internal(CPUState *cpu, vaddr addr,
+     return flags;
+ }
+ 
++/*
++ * The host's address of the @size bytes at @addr, where they are RAM of one
++ * page that a load may read as it likes; else NULL.  Raises nothing.
++ */
++static const void *probe_load_host(CPUState *cpu, vaddr addr, int size,
++                                   int mmu_idx, uintptr_t ra)
++{
++    CPUTLBEntryFull *full;
++    void *host;
++    int flags = probe_access_internal(cpu, addr, size, MMU_DATA_LOAD, mmu_idx,
++                                      true, &host, &full, ra, false);
++
++    return !flags && full->lg_page_size >= TARGET_PAGE_BITS ? host : NULL;
++}
++
++/*
++ * Copies @len bytes of the guest's RAM, all in one page, from the host's
++ * address @from.  Each block of 16 bytes that is aligned in the guest's
++ * memory is read at once (HAVE_ATOMIC128_RO).  A load of the guest's that
++ * lies within such a block reads it at once too, wherever in it (FEAT_LSE2,
++ * MO_ATOM_WITHIN16): where another vCPU writes there meanwhile, the copy has
++ * all of what it wrote or nothing, as that load would.  A page begins and
++ * ends at such a block, and the host's address has the guest's low bits.
++ */
++static void probe_copy(uint8_t *to, const void *from, size_t len)
++{
++    const Int128 *block = (const Int128 *)((uintptr_t)from & ~(uintptr_t)15);
++    unsigned skip = (uintptr_t)from & 15;
++
++    while (len) {
++        Int128 v = atomic16_read_ro(block++);
++        size_t n = MIN(len, 16 - skip);
++
++        memcpy(to, (const uint8_t *)&v + skip, n);
++        to += n;
++        len -= n;
++        skip = 0;
++    }
++}
++
+ /*
+  * The op qemu_probe, where the TLB's fast path does not have the page: the
+  * host's address of the guest's @addr, from which on the generated code reads
+@@ -2574,10 +2614,27 @@ static int probe_access_internal(CPUState *cpu, vaddr addr,
+  * the first access of the run, whichever that is of the bytes: all are in the
+  * one page.  It is raised here, for that access' address.
+  *
++ * Bytes to read that lie in two pages, both RAM of that kind, are copied to
++ * the vCPU's buffer, and the generated code reads them there: a copy loop
++ * comes to the end of a page of its source every few thousand bytes, and
++ * reads on.  The loads of a run have nothing between them that another vCPU
++ * could tell their order by, so that all of them read what memory had at the
++ * first is one of the orders that they may have.  That is for a guest whose
++ * loads may pass each other, as an Arm processor's do.  A page smaller than
++ * the TLB's, as code translated from x86 has them (Rosetta, which wants its
++ * loads in order), is no RAM of that kind and takes the way below.
++ *
+  * For anything else it is not known here which access would meet what: bytes
+- * in two pages, a device, a watchpoint.  The vCPU leaves the TB before the
+- * instruction of the op, and goes on in a TB whose accesses have a TLB lookup
+- * each (CF_PLAIN_MEM).
++ * to write in two pages, a page of the two that is not mapped, a device, a
++ * watchpoint.  The vCPU leaves the TB before the instruction of the op, and
++ * goes on in a TB whose accesses have a TLB lookup each (CF_PLAIN_MEM).
++ *
++ * An instruction at which either happens all the time is better off with no
++ * run (tb_plain_run): its TB is made again.  Not for the copy of a run that
++ * moves vector registers whole: an access of 16 bytes across the end of a
++ * page costs as much the usual way, and a register that such an instruction
++ * writes as two halves makes the host's processor wait at the instruction
++ * that reads it whole, which a copy loop does at each of its steps.
+  */
+ void *helper_probe_mmu(CPUArchState *env, uint64_t addr, uint32_t desc,
+                        uintptr_t ra)
+@@ -2588,7 +2645,9 @@ void *helper_probe_mmu(CPUArchState *env, uint64_t addr, uint32_t desc,
+     int mmu_idx = (desc >> TCG_PROBE_MMU_SHIFT) & 0x7f;
+     MMUAccessType type = desc & TCG_PROBE_STORE ? MMU_DATA_STORE
+                                                 : MMU_DATA_LOAD;
++    bool plain = false;
+ 
++    QEMU_BUILD_BUG_ON(TCG_PROBE_SPAN_MAX >= CPU_PROBE_BYTES);
+     tlb_stat(cpu, TLB_STAT_PROBE);
+     if (likely(((addr ^ (addr + span - 1)) & TARGET_PAGE_MASK) == 0)) {
+         CPUTLBEntryFull *full;
+@@ -2613,12 +2672,30 @@ void *helper_probe_mmu(CPUArchState *env, uint64_t addr, uint32_t desc,
+         }
+     } else {
+         tlb_stat(cpu, TLB_STAT_PROBE_PAGES);
++        if (type == MMU_DATA_LOAD && HAVE_ATOMIC128_RO) {
++            unsigned head = -(addr | TARGET_PAGE_MASK);
++            const void *from = probe_load_host(cpu, addr, head, mmu_idx, ra);
++            const void *more = from ? probe_load_host(cpu, addr + head,
++                                                      span - head, mmu_idx, ra)
++                                    : NULL;
++
++            if (more) {
++                plain = !(desc & TCG_PROBE_VEC) && tb_plain_run(cpu, ra, true);
++                if (!plain) {
++                    tlb_stat(cpu, TLB_STAT_PROBE_COPIED);
++                    probe_copy(cpu->probe_bytes, from, head);
++                    probe_copy(cpu->probe_bytes + head, more, span - head);
++                    return cpu->probe_bytes;
++                }
++            }
++        }
+     }
+ 
+     tlb_stat(cpu, TLB_STAT_PROBE_PLAIN);
+     cpu_restore_state(cpu, ra);
+-    /* Where this happens at one instruction and page all the time, no more. */
+-    tb_plain_run(cpu, addr, ra);
++    if (plain || tb_plain_run(cpu, ra, false)) {
++        tb_plain_insn_set(cpu, ra);
++    }
+     cpu->cflags_next_tb = curr_cflags(cpu) | CF_PLAIN_MEM;
+     cpu_loop_exit_noexc(cpu);
+ }
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index ab6a1ff..56ba07f 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -162,12 +162,22 @@ bool tb_io_insn(tb_page_addr_t addr);
+ void tb_io_insns_reset(void);
+ /*
+  * Whether the run of memory accesses that the instruction at @addr in RAM
+- * began went access by access time and again (helper_probe_mmu): it begins
+- * none in the TBs made from then on.
++ * began went the slow way so often that it cost more than it saved
++ * (helper_probe_mmu): it begins none in the TBs made from then on.
+  */
+ bool tb_plain_insn(tb_page_addr_t addr);
+-/* The vCPU's run went access by access, from generated code at @retaddr. */
+-void tb_plain_run(CPUState *cpu, vaddr addr, uintptr_t retaddr);
++/*
++ * The vCPU's run went the slow way, from generated code at @retaddr: its
++ * bytes were read from a copy (@copied), or it went on access by access.
++ * True where that came so often of late that the instruction is better off
++ * with no run: tb_plain_insn_set() then.
++ */
++bool tb_plain_run(CPUState *cpu, uintptr_t retaddr, bool copied);
++/*
++ * The instruction the vCPU is at, which cpu_restore_state() has made the one
++ * of the generated code at @retaddr, begins no run any more.
++ */
++void tb_plain_insn_set(CPUState *cpu, uintptr_t retaddr);
+ #endif /* CONFIG_USER_ONLY */
+ 
+ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index c5a4141..fd7b2f4 100644
+--- a/accel/tcg/tcg-stats.c
++++ b/accel/tcg/tcg-stats.c
+@@ -194,7 +194,8 @@ static void tcg_dump_asid_info(GString *buf)
+             [TLB_STAT_PROBE] = "run lookups, slow",
+             [TLB_STAT_PROBE_FAULT] = "  page faults",
+             [TLB_STAT_PROBE_PLAIN] = "  access by access",
+-            [TLB_STAT_PROBE_PAGES] = "    in two pages",
++            [TLB_STAT_PROBE_PAGES] = "  in two pages",
++            [TLB_STAT_PROBE_COPIED] = "    read from a copy",
+             [TLB_STAT_GEN] = "TBs translated",
+             [TLB_STAT_GEN_INSNS] = "  guest instructions",
+             [TLB_STAT_GEN_BYTES] = "  host code bytes",
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index bb0f39a..b3eab9d 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -934,15 +934,28 @@ static bool tb_io_insn_add(tb_page_addr_t addr)
+ /*
+  * The instructions that begin no run of memory accesses, by their addresses in
+  * RAM, as tb_io_insns has those above.  A run takes one TLB lookup for all its
+- * accesses, and leaves for a TB that looks each up where they are in two
+- * pages: a function whose frame lies across two pages does so at every call,
+- * for as long as it is called from the same place.  After a number of times
+- * in a row, the instruction is remembered and its TB made again without the
+- * run.  The set is emptied when it is half full, and as the machine is reset.
++ * accesses.  Where its bytes are in two pages it goes the slow way: loads
++ * read a copy of the bytes, and stores leave for a TB that looks each access
++ * up.  A function whose frame lies across two pages does so at every call,
++ * for as long as it is called from the same place, while a loop that walks
++ * through memory meets the end of a page now and then, and its run serves it
++ * well in between.  What tells them apart is how fast the slow way comes
++ * again: after TB_PLAIN_RUNS times in a row within the time below, the run
++ * costs more than it saves, the instruction is remembered, and its TB made
++ * again without the run.  The set is emptied when it is half full, and as the
++ * machine is reset.
+  */
+ #define TB_PLAIN_INSNS_BITS 12
+ #define TB_PLAIN_INSNS_SIZE (1u << TB_PLAIN_INSNS_BITS)
+ #define TB_PLAIN_RUNS       32
++/*
++ * The nanoseconds for that many: 500 each where the vCPU leaves its TB, which
++ * takes some 70, and 250 each where bytes are copied, which takes some 15.  A
++ * loop takes longer than either for the 16 KiB from one page's end to the
++ * next.
++ */
++#define TB_PLAIN_LEFT_NS    (TB_PLAIN_RUNS * 500)
++#define TB_PLAIN_COPIED_NS  (TB_PLAIN_RUNS * 250)
+ static uint64_t tb_plain_insns[TB_PLAIN_INSNS_SIZE];
+ static unsigned tb_plain_insns_used;
+ 
+@@ -1001,32 +1014,55 @@ static void tb_plain_insn_add(tb_page_addr_t addr)
+     }
+ }
+ 
+-void tb_plain_run(CPUState *cpu, vaddr addr, uintptr_t retaddr)
++bool tb_plain_run(CPUState *cpu, uintptr_t retaddr, bool copied)
++{
++    /* 16 sets of two places: a function's entry and its exit may share one. */
++    unsigned i = (((uint64_t)retaddr * 0x9e3779b97f4a7c15ull) >> 60) * 2;
++    int64_t now, since;
++
++    QEMU_BUILD_BUG_ON(ARRAY_SIZE(cpu->plain_run_at) != 32);
++    if (cpu->plain_run_at[i] != retaddr) {
++        if (cpu->plain_run_at[i + 1] == retaddr) {
++            i++;
++        } else {
++            /*
++             * Another place takes over from the one of the two that came
++             * less often.  The other counts for half from now, so that a
++             * place that comes no more goes in time.
++             */
++            if (cpu->plain_run_count[i + 1] < cpu->plain_run_count[i]) {
++                i++;
++            }
++            cpu->plain_run_count[i ^ 1] >>= 1;
++            cpu->plain_run_at[i] = retaddr;
++            cpu->plain_run_count[i] = 1;
++            return false;
++        }
++    }
++    /* The clock is read for the second in a row, and for the last. */
++    if (++cpu->plain_run_count[i] == 2) {
++        cpu->plain_run_since[i] = get_clock();
++        return false;
++    }
++    if (cpu->plain_run_count[i] < TB_PLAIN_RUNS + 1) {
++        return false;
++    }
++    now = get_clock();
++    since = cpu->plain_run_since[i];
++    cpu->plain_run_count[i] = 2;
++    cpu->plain_run_since[i] = now;
++    return now - since < (copied ? TB_PLAIN_COPIED_NS : TB_PLAIN_LEFT_NS);
++}
++
++void tb_plain_insn_set(CPUState *cpu, uintptr_t retaddr)
+ {
+     vaddr pc = cpu->cc->get_pc(cpu);
+-    vaddr page = addr & TARGET_PAGE_MASK;
+-    unsigned i = (pc >> 2) % ARRAY_SIZE(cpu->plain_run_pc);
++    tb_page_addr_t phys = get_page_addr_code(cpu_env(cpu), pc);
++    TranslationBlock *tb = tcg_tb_lookup(retaddr);
+ 
+-    /*
+-     * The CPU's state is the instruction's already: cpu_restore_state().
+-     *
+-     * An instruction that walks through memory comes to the end of a page
+-     * now and then, at another page each time, and the lookup serves it
+-     * well in between: only the same page again counts.
+-     */
+-    if (cpu->plain_run_pc[i] != pc || cpu->plain_run_page[i] != page) {
+-        cpu->plain_run_pc[i] = pc;
+-        cpu->plain_run_page[i] = page;
+-        cpu->plain_run_count[i] = 1;
+-    } else if (++cpu->plain_run_count[i] >= TB_PLAIN_RUNS) {
+-        tb_page_addr_t phys = get_page_addr_code(cpu_env(cpu), pc);
+-        TranslationBlock *tb = tcg_tb_lookup(retaddr);
+-
+-        cpu->plain_run_count[i] = 0;
+-        if (phys != -1 && tb) {
+-            tb_plain_insn_add(phys);
+-            tb_phys_invalidate(tb, -1);
+-        }
++    if (phys != -1 && tb) {
++        tb_plain_insn_add(phys);
++        tb_phys_invalidate(tb, -1);
+     }
+ }
+ 
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 98692a8..0f9d489 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -355,6 +355,9 @@ typedef struct CPUTLBFlush {
+ /* The most functions that generated code can call (CPUNegativeOffsetState). */
+ #define CPU_HELPER_SLOTS 8192
+ 
++/* More bytes than a run of memory accesses has at most: qemu_probe. */
++#define CPU_PROBE_BYTES 1024
++
+ /* What the statistics count, besides the above (info jit). */
+ typedef enum CPUTLBStat {
+     TLB_STAT_PAGES,         /* flushes of a range */
+@@ -384,7 +387,8 @@ typedef enum CPUTLBStat {
+     TLB_STAT_PROBE,         /* TLB lookups for a run of accesses left to QEMU */
+     TLB_STAT_PROBE_FAULT,   /* those that were the guest's page fault */
+     TLB_STAT_PROBE_PLAIN,   /* those whose run went on access by access */
+-    TLB_STAT_PROBE_PAGES,   /* of these, runs in two pages */
++    TLB_STAT_PROBE_PAGES,   /* those of runs in two pages */
++    TLB_STAT_PROBE_COPIED,  /* of these, runs of loads that read a copy */
+     TLB_STAT_GEN,           /* TBs translated */
+     TLB_STAT_GEN_INSNS,     /* the guest's instructions in them */
+     TLB_STAT_GEN_BYTES,     /* the host's code for them, in bytes */
+@@ -725,12 +729,14 @@ struct CPUState {
+ 
+     struct CPUJumpCache *tb_jmp_cache;
+     /*
+-     * The instructions whose runs of memory accesses went access by access
+-     * last, at which page of memory, and how often in a row: tb_plain_run().
++     * Where in generated code runs of memory accesses went the slow way last
++     * (helper_probe_mmu), how often in a row, and since when: tb_plain_run().
+      */
+-    vaddr plain_run_pc[4];
+-    vaddr plain_run_page[4];
+-    uint8_t plain_run_count[4];
++    uintptr_t plain_run_at[32];
++    int64_t plain_run_since[32];
++    uint8_t plain_run_count[32];
++    /* The bytes of a run of loads in two pages, for the run to read. */
++    uint8_t probe_bytes[CPU_PROBE_BYTES];
+ 
+     GArray *gdb_regs;
+     int gdb_num_regs;
+diff --git a/include/tcg/tcg-ldst.h b/include/tcg/tcg-ldst.h
+index 0f1976f..4d59240 100644
+--- a/include/tcg/tcg-ldst.h
++++ b/include/tcg/tcg-ldst.h
+@@ -62,8 +62,10 @@ void helper_st16_mmu(CPUArchState *env, uint64_t addr, Int128 val,
+ 
+ /*
+  * The host's address of the guest's @addr, for the op qemu_probe where the TLB
+- * does not have it: @desc is the op's last argument.  Does not return where
+- * the bytes are not all RAM of one page that needs no further look.
++ * does not have it: @desc is the op's last argument.  Bytes to read that lie
++ * in the RAM of two pages are copied, and the copy's address returned.  Does
++ * not return where the bytes are not RAM that needs no further look, or lie
++ * in two pages and are written.
+  */
+ void *helper_probe_mmu(CPUArchState *env, uint64_t addr, uint32_t desc,
+                        uintptr_t retaddr);
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index a98099b..272fb2a 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -127,20 +127,24 @@ void tcg_gen_goto_ptr(TCGv_ptr code);
+  * @span: how many bytes from @addr on are accessed, at most TCG_PROBE_SPAN_MAX
+  * @first: where among them the first access is
+  * @store: they are written; else read
++ * @vec: vector registers of 16 bytes move through @host in one piece
+  * @mmu_idx: the MMU mode
+  *
+  * Where the @span bytes are RAM in one page, with nothing that every access
+  * has to be looked at for (a watchpoint, a device), the ops after this one
+  * read or write them through @host with host loads and stores, which need no
+  * check of their own.  A page that is not mapped, or not for such an access,
+- * is the fault of the first access, which is at @first.  For anything else
+- * the vCPU leaves the TB before the instruction with this op, which must be
+- * the first of that instruction that changes anything, and goes on in a TB
++ * is the fault of the first access, which is at @first.  Bytes that are read
++ * and lie in the RAM of two pages are at @host as a copy, so the ops after
++ * this one may only read through @host where @store is false.  For anything
++ * else the vCPU leaves the TB before the instruction with this op, which must
++ * be the first of that instruction that changes anything, and goes on in a TB
+  * made with CF_PLAIN_MEM, where instructions check each access themselves.
+  * Only where tcg_has_qemu_probe().
+  */
+ void tcg_gen_qemu_probe(TCGv_ptr host, TCGv_i64 addr, unsigned span,
+-                        unsigned first, bool store, unsigned mmu_idx);
++                        unsigned first, bool store, bool vec,
++                        unsigned mmu_idx);
+ 
+ static inline bool tcg_has_qemu_probe(void)
+ {
+diff --git a/include/tcg/tcg.h b/include/tcg/tcg.h
+index 33d0093..adbb01d 100644
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -478,11 +478,13 @@ static inline bool temp_readonly(TCGTemp *ts)
+ extern __thread TCGContext *tcg_ctx;
+ /*
+  * The op qemu_probe: the most bytes it covers, and what its last argument has
+- * above their number: where among them the first access is, the MMU mode, and
+- * whether they are written.
++ * above their number: where among them the first access is, whether vector
++ * registers of 16 bytes move through it in one piece, the MMU mode, and
++ * whether the bytes are written.
+  */
+-#define TCG_PROBE_SPAN_MAX      0xfff
+-#define TCG_PROBE_FIRST_SHIFT   12
++#define TCG_PROBE_SPAN_MAX      0x3ff
++#define TCG_PROBE_FIRST_SHIFT   10
++#define TCG_PROBE_VEC           0x00100000u
+ #define TCG_PROBE_MMU_SHIFT     24
+ #define TCG_PROBE_STORE         0x80000000u
+ 
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index e551933..c25385f 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1812,10 +1812,11 @@ static void gen_adc_CC(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
+  * each access is one host instruction.
+  *
+  * The lookup's helper takes the vCPU out of the TB where the bytes are not
+- * RAM of one page that needs no further look (helper_probe_mmu): the row then
+- * runs in a TB whose accesses each have their lookup (CF_PLAIN_MEM), and
+- * whatever is to be raised is raised by the access that meets it.  An access
+- * through the lookup of a run cannot fault.
++ * RAM that needs no further look (helper_probe_mmu): the row then runs in a
++ * TB whose accesses each have their lookup (CF_PLAIN_MEM), and whatever is
++ * to be raised is raised by the access that meets it.  An access through the
++ * lookup of a run cannot fault.  Loads whose bytes lie in the RAM of two
++ * pages read a copy of them that the helper makes, and stay in their TB.
+  */
+ 
+ /* The most bytes that a run's accesses span. */
+@@ -1826,6 +1827,7 @@ static void gen_adc_CC(DisasContext *s, int sf, TCGv_i64 dest, TCGv_i64 t0,
+ typedef struct MemRunInsn {
+     uint8_t rn, rt, rt2;    /* rt2 is 32 where there is none */
+     bool store, fp, wback;
++    bool vec;               /* its registers are vectors of 16 bytes */
+     uint16_t size;          /* the bytes accessed */
+     int32_t off;            /* where, from the base as the instruction finds it */
+     int32_t wb;             /* what the instruction adds to the base */
+@@ -1844,6 +1846,7 @@ static bool mem_run_single(MemRunInsn *m, int size, int opc, int *scale)
+             *scale = size;
+         }
+         m->store = !(opc & 1);
++        m->vec = *scale == 4;
+     } else {
+         /* A store, a load, and loads that extend the sign to 64 and 32 bits */
+         if ((opc == 2 && size == 3) || (opc == 3 && size >= 2)) {
+@@ -1870,6 +1873,7 @@ static bool mem_run_decode(uint32_t insn, MemRunInsn *m)
+     m->rt2 = 32;
+     m->fp = extract32(insn, 26, 1);
+     m->wback = false;
++    m->vec = false;
+     m->wb = 0;
+ 
+     if ((insn & 0x3a000000) == 0x28000000) {
+@@ -1890,6 +1894,7 @@ static bool mem_run_decode(uint32_t insn, MemRunInsn *m)
+         m->rt2 = extract32(insn, 10, 5);
+         m->store = !load;
+         m->size = 2 << scale;
++        m->vec = m->fp && scale == 4;
+         m->wback = mode == 1 || mode == 3;
+         m->off = mode == 1 ? 0 : imm;
+         m->wb = m->wback ? imm : 0;
+@@ -1969,6 +1974,7 @@ static void mem_run_begin(DisasContext *s, const MemRunInsn *first)
+     const uint8_t *host = s->base.host_addr[0];
+     int64_t lo = first->off, hi = first->off + first->size, adj = first->wb;
+     uint64_t pc = s->base.pc_next, end_pc = pc;
++    bool vec = first->vec;
+     int n = 1;
+     TCGv_i64 addr;
+ 
+@@ -2001,6 +2007,7 @@ static void mem_run_begin(DisasContext *s, const MemRunInsn *first)
+         lo = new_lo;
+         hi = new_hi;
+         adj += m.wb;
++        vec |= m.vec;
+         n++;
+         end_pc = pc + 4;
+         if (mem_run_load_ends(&m)) {
+@@ -2025,7 +2032,8 @@ static void mem_run_begin(DisasContext *s, const MemRunInsn *first)
+     tcg_gen_addi_i64(addr, addr, lo);
+     s->run.host = tcg_temp_new_ptr();
+     tcg_gen_qemu_probe(s->run.host, clean_data_tbi(s, addr), hi - lo,
+-                       first->off - lo, first->store, get_mem_index(s));
++                       first->off - lo, first->store,
++                       vec && mem_run_has_vec(), get_mem_index(s));
+     s->run.active = true;
+     s->run.pending = false;
+     s->run.store = first->store;
+@@ -2363,7 +2371,8 @@ static bool do_fp_whole(DisasContext *s, int rt, TCGv_i64 clean_addr,
+         return false;
+     }
+     host = tcg_temp_new_ptr();
+-    tcg_gen_qemu_probe(host, clean_addr, 16, 0, store, get_mem_index(s));
++    tcg_gen_qemu_probe(host, clean_addr, 16, 0, store, true,
++                       get_mem_index(s));
+     v = tcg_temp_new_vec(TCG_TYPE_V128);
+     if (store) {
+         tcg_gen_ld_vec(v, tcg_env, vec_full_reg_offset(s, rt));
+@@ -4649,10 +4658,10 @@ static void handle_sys(DisasContext *s, bool isread,
+                 TCGv_i64 block = tcg_temp_new_i64();
+                 TCGv_vec zero = tcg_constant_vec(TCG_TYPE_V128, MO_64, 0);
+ 
+-                tcg_gen_qemu_probe(byte, tcg_rt, 1, 0, true,
++                tcg_gen_qemu_probe(byte, tcg_rt, 1, 0, true, false,
+                                    get_mem_index(s));
+                 tcg_gen_andi_i64(block, tcg_rt, -size);
+-                tcg_gen_qemu_probe(host, block, size, 0, true,
++                tcg_gen_qemu_probe(host, block, size, 0, true, false,
+                                    get_mem_index(s));
+                 for (int i = 0; i < size; i += 16) {
+                     tcg_gen_st_vec(zero, host, i);
+@@ -5370,6 +5379,7 @@ static void op_addr_ldstpair_pre(DisasContext *s, arg_ldstpair *a,
+         MemRunInsn m = {
+             .rn = a->rn, .rt = a->rt, .rt2 = a->rt2, .store = is_store,
+             .fp = is_fp, .wback = a->w, .size = 2 << a->sz,
++            .vec = is_fp && a->sz == 4,
+             .off = a->p ? 0 : offset, .wb = a->w ? offset : 0,
+         };
+ 
+@@ -5641,6 +5651,7 @@ static void op_addr_ldst_imm_pre(DisasContext *s, arg_ldst_imm *a,
+         MemRunInsn m = {
+             .rn = a->rn, .rt = a->rt, .rt2 = 32, .store = is_store,
+             .fp = is_fp, .wback = a->w, .size = 1 << a->sz,
++            .vec = is_fp && a->sz == 4,
+             .off = a->p ? 0 : offset, .wb = a->w ? offset : 0,
+         };
+ 
+@@ -6150,7 +6161,7 @@ static bool trans_LD_mult(DisasContext *s, arg_ldst_mult *a)
+         mem_run_has_vec()) {
+         TCGv_ptr host = tcg_temp_new_ptr();
+ 
+-        tcg_gen_qemu_probe(host, clean_addr, total, 0, false,
++        tcg_gen_qemu_probe(host, clean_addr, total, 0, false, true,
+                            get_mem_index(s));
+         for (r = 0; r < a->rpt; r++) {
+             TCGv_vec v = tcg_temp_new_vec(TCG_TYPE_V128);
+@@ -6276,7 +6287,7 @@ static bool trans_ST_mult(DisasContext *s, arg_ldst_mult *a)
+         /* As trans_LD_mult(): whole registers, one lookup. */
+         TCGv_ptr host = tcg_temp_new_ptr();
+ 
+-        tcg_gen_qemu_probe(host, clean_addr, total, 0, true,
++        tcg_gen_qemu_probe(host, clean_addr, total, 0, true, true,
+                            get_mem_index(s));
+         for (r = 0; r < a->rpt; r++) {
+             TCGv_vec v = tcg_temp_new_vec(TCG_TYPE_V128);
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index c74cc2c..c3443f5 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -1844,7 +1844,8 @@ void tcg_gen_goto_ptr(TCGv_ptr code)
+ }
+ 
+ void tcg_gen_qemu_probe(TCGv_ptr host, TCGv_i64 addr, unsigned span,
+-                        unsigned first, bool store, unsigned mmu_idx)
++                        unsigned first, bool store, bool vec,
++                        unsigned mmu_idx)
+ {
+     tcg_debug_assert(span >= 1 && span <= TCG_PROBE_SPAN_MAX && first < span &&
+                      mmu_idx < 0x80);
+@@ -1852,6 +1853,7 @@ void tcg_gen_qemu_probe(TCGv_ptr host, TCGv_i64 addr, unsigned span,
+     tcg_gen_op4(INDEX_op_qemu_probe, TCG_TYPE_I64, tcgv_ptr_arg(host),
+                 tcgv_i64_arg(addr), make_memop_idx(MO_8, mmu_idx),
+                 span | first << TCG_PROBE_FIRST_SHIFT |
++                (vec ? TCG_PROBE_VEC : 0) |
+                 mmu_idx << TCG_PROBE_MMU_SHIFT | (store ? TCG_PROBE_STORE : 0));
+ }
+ 

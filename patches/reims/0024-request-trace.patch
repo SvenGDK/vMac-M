@@ -1,0 +1,978 @@
+The requests of a guest's graphics, timed while it runs.
+
+The device times a command buffer's trip from the guest's commit to the GPU and back (its trip
+lines), where the log's filter asks for it as QEMU starts, and writes the times into the log. A
+person who finds macOS's drawing slow could not ask a VM that runs.
+
+- The timing turns on and off while the guest runs (rvg_request_trace), with no thread and no
+  line, and what it counted goes to the asker as one line of JSON (rvg_request_trace_report): the
+  device's counts and the spans of each part of the trip, the runtime's four parts and its counts
+  of submits, pipelines and waits for a pipeline at its first use, and the presents answered with
+  their times from take to show and from show to answer. QEMU calls both for its device's
+  properties x-request-trace and x-request-trace-report (vMac-M's QEMU patch 0034), and "vmacmctl
+  graphics-trace" shows a user where a request's time goes.
+- A new part of the trip, d7_taken: from the interrupt's raise to the guest's processor taking
+  it, which the host measures and tells (rvg_interrupt_taken).
+- The platform's stamps have a switch of their own (core::trip::set_on), and the card's records
+  are kept only for the log's thread, which takes them: without a reader they would only grow.
+- A present's answer keeps its times while the trip is watched, as it does for the summary.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index c76a344..ba97f0a 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -843,6 +843,38 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
+ // back: never.
+ void rvg_write_counts(void);
+ 
++// Times the guest's graphics requests from now on (`on`), or no longer: each command buffer's
++// way from the guest's commit to the GPU and its completion's way back to the guest's interrupt,
++// by stage, and the presents answered. It forgets what was timed before, so the next
++// rvg_request_trace_report gives what came after. A diagnostic that changes nothing the guest
++// observes; while it is on, each stage costs two reads of the device's clock and a few atomic
++// adds, and off, one load. For a host asked while its guest runs, by a tool that shows a user
++// where a request's time goes: QEMU calls it for its device's `x-request-trace` property. It
++// takes no handle: the timing is the process's. It waits for no thread of the library's. Calls
++// back: never.
++void rvg_request_trace(bool on);
++
++// Writes the report of the requests timed since rvg_request_trace turned the timing on, or since
++// the report before, into `buf`, of `len` bytes, as one line of JSON with a terminating NUL, and
++// answers its length without the NUL: `{"nanoseconds":n,"counts":{...},"spans":{"<stage>":
++// {"n":n,"sum":ns,"p50":ns,"p95":ns,"max":ns},...},"rt":{...},"rt_counts":{...},"presents":
++// {...}}`, the period's length, the device's counts and its stages' spans by their names in the
++// library's trip line, the runtime's stages and counts, and the presents answered, every time in
++// nanoseconds. 0, with nothing written, while nothing is timed, where `buf` is NULL, and where
++// `len` does not hold the report and its NUL: the report is then lost, and a buffer of 16384
++// bytes holds every one. Calls back: never.
++//
++// # Safety
++// `buf` is NULL or writable for `len` bytes.
++size_t rvg_request_trace_report(char *buf, size_t len);
++
++// The guest's processor took an interrupt of the device's `ns` nanoseconds after the host's
++// raise of it (the `raise_interrupt` callback) ended, as the host measured it on a clock of its
++// own: a stage of the timed requests, counted only while they are timed (rvg_request_trace), so
++// a host tells only where it can and may tell every one. On any thread, the vCPU's included: it
++// takes no lock and waits for nothing. Calls back: never.
++void rvg_interrupt_taken(uint64_t ns);
++
+ // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
+ // its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
+ // host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index df11edb..54de043 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -7,7 +7,7 @@
+ //! `ioeventfd` it registers on `DOORBELL`, and raises MSI-X vector 0 when it asks. The guest's protocol is the wire header's
+ //! (`reims_graphics_wire.h`); this API needs none of it.
+ 
+-use std::ffi::c_void;
++use std::ffi::{c_char, c_void};
+ use std::sync::Arc;
+ 
+ use reims_vgpu::{
+@@ -915,6 +915,65 @@ pub extern "C" fn rvg_write_counts() {
+     })
+ }
+ 
++/// Times the guest's graphics requests from now on (`on`), or no longer: each command buffer's
++/// way from the guest's commit to the GPU and its completion's way back to the guest's interrupt,
++/// by stage, and the presents answered. It forgets what was timed before, so the next
++/// rvg_request_trace_report gives what came after. A diagnostic that changes nothing the guest
++/// observes; while it is on, each stage costs two reads of the device's clock and a few atomic
++/// adds, and off, one load. For a host asked while its guest runs, by a tool that shows a user
++/// where a request's time goes: QEMU calls it for its device's `x-request-trace` property. It
++/// takes no handle: the timing is the process's. It waits for no thread of the library's. Calls
++/// back: never.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_request_trace(on: bool) {
++    ffi::export(|| {
++        GraphicsDevice::<Plat>::request_trace(on);
++    })
++}
++
++/// Writes the report of the requests timed since rvg_request_trace turned the timing on, or since
++/// the report before, into `buf`, of `len` bytes, as one line of JSON with a terminating NUL, and
++/// answers its length without the NUL: `{"nanoseconds":n,"counts":{...},"spans":{"<stage>":
++/// {"n":n,"sum":ns,"p50":ns,"p95":ns,"max":ns},...},"rt":{...},"rt_counts":{...},"presents":
++/// {...}}`, the period's length, the device's counts and its stages' spans by their names in the
++/// library's trip line, the runtime's stages and counts, and the presents answered, every time in
++/// nanoseconds. 0, with nothing written, while nothing is timed, where `buf` is NULL, and where
++/// `len` does not hold the report and its NUL: the report is then lost, and a buffer of 16384
++/// bytes holds every one. Calls back: never.
++///
++/// # Safety
++/// `buf` is NULL or writable for `len` bytes.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_request_trace_report(buf: *mut c_char, len: usize) -> usize {
++    ffi::export(|| {
++        if buf.is_null() {
++            return 0;
++        }
++        let Some(report) = GraphicsDevice::<Plat>::request_trace_report() else {
++            return 0;
++        };
++        if report.len() >= len {
++            return 0;
++        }
++        // SAFETY: the caller's contract: `buf` holds `len` bytes, more than the report's.
++        unsafe {
++            std::ptr::copy_nonoverlapping(report.as_ptr(), buf.cast::<u8>(), report.len());
++            buf.add(report.len()).write(0);
++        }
++        report.len()
++    })
++}
++
++/// The guest's processor took an interrupt of the device's `ns` nanoseconds after the host's
++/// raise of it (the `raise_interrupt` callback) ended, as the host measured it on a clock of its
++/// own: a stage of the timed requests, counted only while they are timed (rvg_request_trace), so
++/// a host tells only where it can and may tell every one. On any thread, the vCPU's included: it
++/// takes no lock and waits for nothing. Calls back: never.
++#[unsafe(no_mangle)]
++pub extern "C" fn rvg_interrupt_taken(ns: u64) {
++    GraphicsDevice::<Plat>::interrupt_taken(ns);
++}
++
+ /// The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
+ /// its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
+ /// host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
+diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
+index 60712f7..8d2de05 100644
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -907,3 +907,61 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
+         "{stderr}"
+     );
+ }
++
++/// The request trace gives no report until it is turned on; then one line of JSON with the
++/// interrupts the host told of since, each report from the one before, in a buffer that holds
++/// it, and none again once it is off: in a child, since the timing is the process's
++#[test]
++fn the_request_trace_reports_what_was_timed_while_it_was_on() {
++    const CHILD: &str = "RVG_REQUEST_TRACE_CHILD";
++    if std::env::var_os(CHILD).is_some() {
++        let mut buf = [0 as std::ffi::c_char; 16_384];
++        let mut report = |len: usize| {
++            // SAFETY: `buf` is writable for its length, which `len` does not pass.
++            let n = unsafe { rvg_request_trace_report(buf.as_mut_ptr(), len) };
++            // SAFETY: the library wrote `n` bytes and their NUL.
++            let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
++            (n, text.to_str().unwrap().to_owned())
++        };
++        // Off: an interrupt is not counted, and there is no report.
++        rvg_interrupt_taken(9_000);
++        assert_eq!(report(16_384).0, 0);
++        // SAFETY: a NULL buffer is allowed.
++        assert_eq!(unsafe { rvg_request_trace_report(std::ptr::null_mut(), 16_384) }, 0);
++        rvg_request_trace(true);
++        rvg_interrupt_taken(2_000);
++        rvg_interrupt_taken(6_000);
++        let (n, text) = report(16_384);
++        assert_eq!(n, text.len());
++        assert!(text.starts_with("{\"nanoseconds\":"), "{text}");
++        assert!(text.contains("\"counts\":{\"takes\":0,"), "{text}");
++        assert!(text.contains("\"spans\":{\"d7_taken\":{\"n\":2,\"sum\":8000,"), "{text}");
++        assert!(text.contains(",\"max\":6000}}"), "{text}");
++        assert!(text.ends_with("}}"), "{text}");
++        // Taken: the next report holds what came after it.
++        rvg_interrupt_taken(500);
++        let (_, text) = report(16_384);
++        assert!(text.contains("\"d7_taken\":{\"n\":1,\"sum\":500,"), "{text}");
++        // A buffer that does not hold the report gets nothing.
++        rvg_interrupt_taken(500);
++        assert_eq!(report(8).0, 0);
++        rvg_request_trace(false);
++        rvg_interrupt_taken(700);
++        assert_eq!(report(16_384).0, 0);
++        // On again: what was timed before is forgotten.
++        rvg_request_trace(true);
++        let (_, text) = report(16_384);
++        assert!(text.contains("\"spans\":{}"), "{text}");
++        eprintln!("the request trace's child ended");
++        return;
++    }
++    let test = "graphics::tests::the_request_trace_reports_what_was_timed_while_it_was_on";
++    let out = std::process::Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", test, "--nocapture", "--test-threads=1"])
++        .env(CHILD, "1")
++        .output()
++        .unwrap();
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    assert!(out.status.success(), "{stderr}");
++    assert!(stderr.contains("the request trace's child ended"), "{stderr}");
++}
+diff --git a/crates/reims-vgpu-graphics/src/trip.rs b/crates/reims-vgpu-graphics/src/trip.rs
+index 2bfe9cf..ec9d5fb 100644
+--- a/crates/reims-vgpu-graphics/src/trip.rs
++++ b/crates/reims-vgpu-graphics/src/trip.rs
+@@ -1,6 +1,7 @@
+ //! The trip of a command buffer's completion down to the guest, and of the guest's next buffer up
+ //! to rt, timed by stage: a diagnostic, off until [`turn_on`], which reims-vgpu calls where its
+-//! log names its trip line's target at debug (`reims_vgpu::trip`).
++//! log names its trip line's target at debug (`reims_vgpu::trip`), or where the host asks for the
++//! trip's report while its guest runs, and until [`turn_off`].
+ //!
+ //! Each stage's spans go into a histogram of [`BUCKETS`] buckets with their sum and their longest,
+ //! and each event counted into a count, all relaxed atomics: a stage costs two reads of the
+@@ -13,7 +14,8 @@
+ //!   queue's completion posts finished), [`Stage::Order`] (that turn to its post's run),
+ //!   [`Stage::Post`] (the post to the record on the ring), [`Stage::Raise`] (the interrupt's
+ //!   raise), and [`Stage::Down`], rt's handler entered to the interrupt raised (or the record
+-//!   written where the guest's ring was not armed);
++//!   written where the guest's ring was not armed); then [`Stage::Taken`], the raise's end to the
++//!   guest's processor taking the interrupt, where the host tells the device ([`taken`]);
+ //! - the guest's turn, where its buffers carry their times ([`crate::wire`]'s
+ //!   `RGFX_FEATURE_GUEST_TIMES`): [`Stage::Gap`], a queue's last completion's interrupt to its
+ //!   next buffer's take with none of the queue's buffers in flight, split by the guest's stamps
+@@ -54,6 +56,8 @@ pub enum Stage {
+     Raise,
+     /// rt's completed handler entered, to the interrupt raised or the record written.
+     Down,
++    /// The interrupt's raise ended, to the guest's processor taking it ([`taken`]).
++    Taken,
+     /// A queue's last completion's interrupt, to its next buffer's take with none in flight.
+     Gap,
+     /// That interrupt, to the next buffer's make in the guest.
+@@ -91,13 +95,14 @@ pub enum Stage {
+ }
+ 
+ /// Every stage, in the line's order.
+-pub const STAGES: [Stage; 23] = [
++pub const STAGES: [Stage; 24] = [
+     Stage::HandlerHop,
+     Stage::Ours,
+     Stage::Order,
+     Stage::Post,
+     Stage::Raise,
+     Stage::Down,
++    Stage::Taken,
+     Stage::Gap,
+     Stage::RaiseToBegan,
+     Stage::RaiseToCommit,
+@@ -127,6 +132,7 @@ impl Stage {
+             Stage::Post => "d5_post",
+             Stage::Raise => "d6_raise",
+             Stage::Down => "down",
++            Stage::Taken => "d7_taken",
+             Stage::Gap => "gap",
+             Stage::RaiseToBegan => "g_began",
+             Stage::RaiseToCommit => "g_commit",
+@@ -371,6 +377,21 @@ pub fn turn_on() {
+     ON.store(true, Relaxed);
+ }
+ 
++/// Times the trip no longer. A span whose start was stamped before is still added as it ends, so
++/// a reader takes what is counted ([`take`]) before it turns the trip on again.
++pub fn turn_off() {
++    ON.store(false, Relaxed);
++}
++
++/// The guest's processor took an interrupt of the device's `ns` nanoseconds after its raise
++/// ended, as the host measured it on its own clock ([`Stage::Taken`]): counted where the trip is
++/// timed.
++pub fn taken(ns: u64) {
++    if on() {
++        time(Stage::Taken, ns);
++    }
++}
++
+ /// The device's clock, in nanoseconds.
+ pub fn now_ns() -> u64 {
+     crate::clock::now_ns()
+@@ -967,6 +988,27 @@ mod tests {
+         assert_eq!(queue.took(3_100), Take::default());
+     }
+ 
++    /// The guest's take of an interrupt is a stage's span only while the trip is timed
++    #[test]
++    fn the_guests_take_is_a_span_while_the_trip_is_timed() {
++        let spans = || HISTS[Stage::Taken as usize].take();
++        turn_off();
++        taken(7_000);
++        assert_eq!(spans().n(), 0, "off");
++        turn_on();
++        taken(1_500);
++        taken(40_000);
++        turn_off();
++        taken(9);
++        let spread = spans();
++        assert_eq!((spread.n(), spread.sum, spread.max), (2, 41_500, 40_000));
++        assert_eq!(Stage::Taken.name(), "d7_taken");
++        // Each stage's histogram is the one at its place in the line.
++        for (i, stage) in STAGES.iter().enumerate() {
++            assert_eq!(*stage as usize, i, "{stage:?}");
++        }
++    }
++
+     /// The line names each count, and each stage with spans with its buckets
+     #[test]
+     fn the_line_names_counts_and_stages_with_spans() {
+diff --git a/crates/reims-vgpu-vulkan/src/core/trip.rs b/crates/reims-vgpu-vulkan/src/core/trip.rs
+index 326c3a4..aa1e491 100644
+--- a/crates/reims-vgpu-vulkan/src/core/trip.rs
++++ b/crates/reims-vgpu-vulkan/src/core/trip.rs
+@@ -2,16 +2,17 @@
+ //! completed handler entered, and the span of rt's commit call, each on the clock the host
+ //! installs ([`set_clock`], the device's), handed to the decoder on the thread that runs them;
+ //! and, from rt's own times of the command buffer (on rt's host clock), how long the GPU sat idle
+-//! before it and its pickup ([`gpu`]). A diagnostic: before a clock is installed nothing is
+-//! stamped, and each site costs one load.
++//! before it and its pickup ([`gpu`]). A diagnostic: before a clock is installed, and while the
++//! stamps are off ([`set_on`]), nothing is stamped, and each site costs one load.
+ //!
+ //! **The card's record** (`Card`, [`take_cards`]): each command buffer committed to rt, every
+ //! queue's, its depth as committed (the device's buffers committed and not completed, every
+ //! queue's), when rt's commit call returned, the decoder's stamps of its way up ([`Chain`]), and
+-//! its GPU start and end, put on the installed clock as rt's handler enters.
++//! its GPU start and end, put on the installed clock as rt's handler enters. Kept only for a
++//! reader that takes them ([`keep_cards`]).
+ 
+ use std::cell::Cell;
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, OnceLock};
+ 
+ use crate::core::sync::Mutex;
+@@ -19,6 +20,12 @@ use crate::core::sync::Mutex;
+ /// The clock the stamps read, in nanoseconds.
+ static CLOCK: OnceLock<fn() -> u64> = OnceLock::new();
+ 
++/// Whether the sites stamp ([`set_on`]).
++static ON: AtomicBool = AtomicBool::new(false);
++
++/// Whether the card's records are kept ([`keep_cards`]).
++static KEEPS_CARDS: AtomicBool = AtomicBool::new(false);
++
+ /// The latest GPU end of the command buffers whose handlers ran, on rt's host clock.
+ static LAST_GPU_END: AtomicU64 = AtomicU64::new(0);
+ 
+@@ -46,10 +53,26 @@ thread_local! {
+ /// Stamps from now on, on `clock`; the first clock installed stays.
+ pub fn set_clock(clock: fn() -> u64) {
+     let _ = CLOCK.set(clock);
++    ON.store(true, Ordering::Relaxed);
+ }
+ 
+-/// The installed clock's time, 0 before one is installed.
++/// Stamps, or stamps no longer, on the clock installed ([`set_clock`]): for a reader that asks
++/// for the stamps only for a time, while the guest runs.
++pub fn set_on(on: bool) {
++    ON.store(on, Ordering::Relaxed);
++}
++
++/// Keeps the card's records from now on, for a reader that takes them ([`take_cards`]) again and
++/// again: without one they would only grow.
++pub fn keep_cards() {
++    KEEPS_CARDS.store(true, Ordering::Relaxed);
++}
++
++/// The installed clock's time; 0 before one is installed, and while the stamps are off.
+ pub(crate) fn stamp() -> u64 {
++    if !ON.load(Ordering::Relaxed) {
++        return 0;
++    }
+     CLOCK.get().map_or(0, |clock| clock())
+ }
+ 
+@@ -113,9 +136,15 @@ pub(crate) struct Card {
+ }
+ 
+ /// The card's place of a command buffer about to be committed on this thread, with this thread's
+-/// [`Chain`], taken; `None` before a clock is installed.
++/// [`Chain`], taken; `None` before a clock is installed, while the stamps are off, and where no
++/// reader takes the records ([`keep_cards`]).
+ pub(crate) fn card() -> Option<Arc<Card>> {
+     CLOCK.get()?;
++    if !(ON.load(Ordering::Relaxed) && KEEPS_CARDS.load(Ordering::Relaxed)) {
++        // The chain is this buffer's, whether or not it is kept.
++        CHAIN.set(None);
++        return None;
++    }
+     Some(Arc::new(Card {
+         chain: CHAIN.take().unwrap_or_default(),
+         depth: AtomicU64::new(0),
+@@ -229,6 +258,8 @@ mod tests {
+     fn a_card_record_puts_rt_times_on_the_installed_clock() {
+         assert!(card().is_none(), "no clock");
+         set_clock(|| 7);
++        assert!(card().is_none(), "no reader of the records");
++        keep_cards();
+         let chain = Chain {
+             gpu_end: 10,
+             raised: 20,
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/trip.rs b/crates/reims-vgpu-vulkan/src/rt_platform/trip.rs
+index 4167bc4..43a0d6d 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/trip.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/trip.rs
+@@ -17,6 +17,9 @@
+ //!
+ //! A device made after the one before reads as counted from none again: each count is what it rose
+ //! by, or what it is where it fell.
++//!
++//! The same as numbers, for a reader that asks while the guest runs ([`Stages::take_spans`]): the
++//! four stages' spans ([`Span`]) and the counts beside them ([`Counted`]).
+ 
+ use std::fmt::Write as _;
+ 
+@@ -43,6 +46,96 @@ impl Stages {
+     pub fn metrics(&self) -> Option<String> {
+         self.last.as_ref().map(|metrics| format!("{metrics:?}"))
+     }
++
++    /// What [`take`](Self::take) gives, as numbers: rt's four stages' spans, in the line's order,
++    /// and its counts beside them, since the part before or since the device was made; `None`
++    /// before a device is made.
++    pub fn take_spans(&mut self) -> Option<([Span; 4], Counted)> {
++        let now = super::device::metrics()?;
++        let spans = spans(&self.last.unwrap_or_default(), &now);
++        self.last = Some(now);
++        Some(spans)
++    }
++}
++
++/// A stage's spans in a part ([`Stages::take_spans`]).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Span {
++    /// The stage's name in the line.
++    pub name: &'static str,
++    /// How many spans.
++    pub n: u64,
++    /// Their sum, in nanoseconds.
++    pub sum: u64,
++    /// The span at the 50th percentile, placed in its bucket by rank, in nanoseconds.
++    pub p50: u64,
++    /// The span at the 95th.
++    pub p95: u64,
++}
++
++/// What rt counted beside its stages in a part ([`Stages::take_spans`]), times in nanoseconds.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Counted {
++    /// Its `vkQueueSubmit2` calls.
++    pub submits: u64,
++    /// Their time inside the driver.
++    pub submit_call: u64,
++    /// The pipelines it made.
++    pub pipelines: u64,
++    /// Their making's time.
++    pub pipeline_creation: u64,
++    /// The draws and dispatches that waited for a pipeline at its first use.
++    pub first_use_waits: u64,
++    /// Those waits' time.
++    pub first_use_wait: u64,
++}
++
++/// The spans and counts of what rose from `before` to `now` ([`Stages::take_spans`]).
++fn spans(before: &rt::Metrics, now: &rt::Metrics) -> ([Span; 4], Counted) {
++    macro_rules! rose {
++        ($field:ident) => {
++            rose(before.$field, now.$field)
++        };
++    }
++    macro_rules! span {
++        ($name:literal, $buckets:ident, $nanos:ident) => {{
++            let buckets = rose_each(&before.$buckets, &now.$buckets);
++            Span {
++                name: $name,
++                n: buckets.iter().sum(),
++                sum: rose!($nanos),
++                p50: quantile(&buckets, 0.5),
++                p95: quantile(&buckets, 0.95),
++            }
++        }};
++    }
++    let spans = [
++        span!(
++            "commit_to_scheduled",
++            commit_to_scheduled,
++            commit_to_scheduled_nanos
++        ),
++        span!(
++            "scheduled_to_gpu_start",
++            scheduled_to_gpu_start,
++            scheduled_to_gpu_start_nanos
++        ),
++        span!("gpu_run", gpu_run, gpu_run_nanos),
++        span!(
++            "gpu_end_to_handler",
++            gpu_end_to_handler,
++            gpu_end_to_handler_nanos
++        ),
++    ];
++    let counted = Counted {
++        submits: rose!(submissions),
++        submit_call: rose!(submit_call_nanos),
++        pipelines: rose!(pipelines_created),
++        pipeline_creation: rose!(pipeline_creation_nanos),
++        first_use_waits: rose!(first_use_waits),
++        first_use_wait: rose!(first_use_wait_nanos),
++    };
++    (spans, counted)
+ }
+ 
+ /// What a count rose by from `before` to `now`; where it fell, a new device's, what it is.
+@@ -226,4 +319,57 @@ mod tests {
+         // A new device's counts read as what they are.
+         assert!(super::line(&now, &before).contains(" | gpu_run 0 0.0 "));
+     }
++
++    /// The numbers of a part are what each stage and count rose by, its quantiles in their buckets
++    #[test]
++    fn a_parts_numbers_are_what_rose() {
++        let mut before = rt::Metrics::default();
++        before.submissions = 2;
++        before.gpu_run[3] = 1;
++        before.gpu_run_nanos = 10_000;
++        let mut now = before;
++        now.submissions = 5;
++        now.submit_call_nanos = 150_000;
++        // Nineteen more runs of 8 to 16 us (bucket 3), one of 64 to 128 us (bucket 6).
++        now.gpu_run[3] = 20;
++        now.gpu_run[6] = 1;
++        now.gpu_run_nanos = 300_000;
++        now.pipelines_created = 4;
++        now.pipeline_creation_nanos = 9_000;
++        now.first_use_waits = 1;
++        now.first_use_wait_nanos = 700;
++        let (spans, counted) = spans(&before, &now);
++        let names = spans.map(|span| span.name);
++        assert_eq!(
++            names,
++            [
++                "commit_to_scheduled",
++                "scheduled_to_gpu_start",
++                "gpu_run",
++                "gpu_end_to_handler"
++            ]
++        );
++        let run = spans[2];
++        assert_eq!((run.n, run.sum), (20, 290_000));
++        assert!((8_000..16_000).contains(&run.p50), "{}", run.p50);
++        assert!((8_000..16_000).contains(&run.p95), "{}", run.p95);
++        assert_eq!(
++            spans[0],
++            Span {
++                name: "commit_to_scheduled",
++                ..Span::default()
++            }
++        );
++        assert_eq!(
++            counted,
++            Counted {
++                submits: 3,
++                submit_call: 150_000,
++                pipelines: 4,
++                pipeline_creation: 9_000,
++                first_use_waits: 1,
++                first_use_wait: 700,
++            }
++        );
++    }
+ }
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index d97d354..26fa597 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1809,6 +1809,34 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             windows::write_at_ask();
+         });
+     }
++
++    /// Times the guest's graphics requests from now on (`on`), or no longer: each command
++    /// buffer's way from the guest's commit to the GPU and its completion's way back to the
++    /// guest's interrupt, by stage, and the presents answered (`trip::watch`). It forgets what was
++    /// timed before, so [`request_trace_report`](Self::request_trace_report) gives what came
++    /// after. A diagnostic that changes nothing the guest or the host observes; while it is on,
++    /// each stage costs two reads of the device's clock and a few atomic adds. What the C API's
++    /// `rvg_request_trace` does, for a host asked while its guest runs: QEMU's device's
++    /// `x-request-trace` property. It waits for no thread of the library's.
++    pub fn request_trace(on: bool) {
++        entry::run(|_| trip::watch(on));
++    }
++
++    /// The report of the requests timed since [`request_trace`](Self::request_trace) turned the
++    /// timing on, or since the report before, as one line of JSON (`trip::report`, whose doc
++    /// gives its form); `None` while nothing is timed. What the C API's
++    /// `rvg_request_trace_report` writes.
++    pub fn request_trace_report() -> Option<String> {
++        entry::run(|_| trip::report())
++    }
++
++    /// The guest's processor took an interrupt of the device's `ns` nanoseconds after the host's
++    /// raise of it ended, as the host measured it: a stage of the timed requests
++    /// (reims-vgpu-graphics' `trip::Stage::Taken`), counted only while they are timed. What the C
++    /// API's `rvg_interrupt_taken` does. It takes no lock and waits for nothing.
++    pub fn interrupt_taken(ns: u64) {
++        reims_vgpu_graphics::trip::taken(ns);
++    }
+ }
+ 
+ /// The warning of a let-go that waited out its `bound` ([`GraphicsDevice::let_go_of_gpu`]), `held`
+diff --git a/crates/reims-vgpu/src/graphics/present.rs b/crates/reims-vgpu/src/graphics/present.rs
+index 33ab827..e403f39 100644
+--- a/crates/reims-vgpu/src/graphics/present.rs
++++ b/crates/reims-vgpu/src/graphics/present.rs
+@@ -1419,7 +1419,7 @@ impl<A: Answer> PresentAnswers<A> {
+     pub(crate) fn refreshed(&self) {
+         let at = (self.now)();
+         let timed = log::log_enabled!(target: TIMING, log::Level::Debug);
+-        let summed = super::summary::on();
++        let summed = super::summary::on() || super::trip::watched();
+         let mut timings = Vec::new();
+         let mut summary = Vec::new();
+         let answers: Vec<A> = {
+diff --git a/crates/reims-vgpu/src/graphics/summary.rs b/crates/reims-vgpu/src/graphics/summary.rs
+index e187a7d..7ca964e 100644
+--- a/crates/reims-vgpu/src/graphics/summary.rs
++++ b/crates/reims-vgpu/src/graphics/summary.rs
+@@ -71,8 +71,10 @@ pub(crate) fn on() -> bool {
+ }
+ 
+ /// A present taken at `taken` and shown at `shown` is answered at `answered`, on the platform's
+-/// monotonic clock: counted in the next line where the summary is on.
++/// monotonic clock: counted in the next line where the summary is on, and for the trip's report
++/// while the trip is watched (`trip::present`).
+ pub(crate) fn answered(taken: MonoTime, shown: MonoTime, answered: MonoTime) {
++    super::trip::present(taken, shown, answered);
+     if !on() {
+         return;
+     }
+diff --git a/crates/reims-vgpu/src/graphics/trip.rs b/crates/reims-vgpu/src/graphics/trip.rs
+index 84b9849..007df77 100644
+--- a/crates/reims-vgpu/src/graphics/trip.rs
++++ b/crates/reims-vgpu/src/graphics/trip.rs
+@@ -30,15 +30,23 @@
+ //!   target itself at debug as the first decoder is made
+ //!   (`reims_vgpu_vulkan::core::logging::names`), as `decode::work` does, and makes its thread
+ //!   then. Off, each site costs one relaxed load.
++//! - **Asked for while the guest runs**: [`watch`] turns the stamps on and off with no line
++//!   written, and [`report`] gives what was counted meanwhile as JSON: the C API's
++//!   `rvg_request_trace` and `rvg_request_trace_report`, which QEMU's device calls for a tool that
++//!   shows a user where a request's time goes. The log's lines and a watch share the counts: a
++//!   report takes what the next line would have held.
+ 
+ use std::fmt::Write as _;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, OnceLock};
+ use std::time::Duration;
+ 
+ use reims_vgpu_graphics::trip;
+ use reims_vgpu_vulkan::core::platform::Platform;
+-use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
++use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
++use reims_vgpu_vulkan::core::sync::Mutex;
+ use reims_vgpu_vulkan::core::trip::CardRecord;
++use reims_vgpu_vulkan::rt_platform::trip::{Counted, Span, Stages};
+ use reims_vgpu_vulkan::rt_platform::window_times;
+ 
+ /// The log target of the lines, at debug, which the filter names to start them ([`start`]).
+@@ -93,13 +101,166 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
+                 }
+             });
+         if made.is_ok() {
++            LOGGED.store(true, Ordering::Relaxed);
+             reims_vgpu_vulkan::core::trip::set_clock(trip::now_ns);
++            reims_vgpu_vulkan::core::trip::keep_cards();
+             trip::turn_on();
+             window_times::count_trip();
+         }
+     });
+ }
+ 
++/// Whether the log's thread writes the trip's lines ([`start`]): the stamps then stay on.
++static LOGGED: AtomicBool = AtomicBool::new(false);
++
++/// Whether the trip is watched ([`watch`]): the presents are counted then ([`present`]).
++static WATCHED: AtomicBool = AtomicBool::new(false);
++
++/// The watch's own state: rt's metrics as its last report read them and when that was, on the
++/// device's clock; `None` while the trip is not watched.
++static WATCH: Mutex<Option<(Stages, u64)>> = Mutex::new(None);
++
++/// The presents answered while the trip is watched: how many, their time from take to show in
++/// all and the longest, and from show to answer in all and the longest, in nanoseconds.
++static PRESENTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
++
++/// Watches the trip from now on (`on`), or no longer: turns the stamps on, with no thread and no
++/// line, and forgets what was counted before, so that the next [`report`] holds what came after.
++/// Off, it turns them off again, unless the log writes the trip's lines ([`start`]). What the C
++/// API's `rvg_request_trace` does.
++pub(crate) fn watch(on: bool) {
++    let mut watch = WATCH.lock();
++    if on {
++        reims_vgpu_vulkan::core::trip::set_clock(trip::now_ns);
++        reims_vgpu_vulkan::core::trip::set_on(true);
++        trip::turn_on();
++        if !LOGGED.load(Ordering::Relaxed) {
++            drop(trip::take());
++        }
++        for count in &PRESENTS {
++            count.store(0, Ordering::Relaxed);
++        }
++        let mut rt = Stages::default();
++        drop(rt.take_spans());
++        *watch = Some((rt, trip::now_ns()));
++        WATCHED.store(true, Ordering::Relaxed);
++    } else {
++        WATCHED.store(false, Ordering::Relaxed);
++        *watch = None;
++        if !LOGGED.load(Ordering::Relaxed) {
++            trip::turn_off();
++            reims_vgpu_vulkan::core::trip::set_on(false);
++        }
++    }
++}
++
++/// Whether the trip is watched ([`watch`]): a present's answer keeps its times for [`present`]
++/// only then, or for the summary.
++pub(crate) fn watched() -> bool {
++    WATCHED.load(Ordering::Relaxed)
++}
++
++/// A present taken at `taken` and shown at `shown` is answered at `answered`, on the platform's
++/// monotonic clock: counted for the next [`report`] while the trip is watched.
++pub(crate) fn present(taken: MonoTime, shown: MonoTime, answered: MonoTime) {
++    if !watched() {
++        return;
++    }
++    let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
++    let show = ns(shown.saturating_duration_since(taken));
++    let answer = ns(answered.saturating_duration_since(shown));
++    PRESENTS[0].fetch_add(1, Ordering::Relaxed);
++    PRESENTS[1].fetch_add(show, Ordering::Relaxed);
++    PRESENTS[2].fetch_max(show, Ordering::Relaxed);
++    PRESENTS[3].fetch_add(answer, Ordering::Relaxed);
++    PRESENTS[4].fetch_max(answer, Ordering::Relaxed);
++}
++
++/// The report of the trip watched since [`watch`] turned it on, or since the report before, as
++/// one line of JSON ([`json`]); `None` while it is not watched. What the C API's
++/// `rvg_request_trace_report` writes.
++pub(crate) fn report() -> Option<String> {
++    let mut watch = WATCH.lock();
++    let (rt, since) = watch.as_mut()?;
++    let now = trip::now_ns();
++    let over = now.saturating_sub(*since);
++    *since = now;
++    let ours = trip::take();
++    let rt = rt.take_spans();
++    let presents: [u64; 5] = std::array::from_fn(|i| PRESENTS[i].swap(0, Ordering::Relaxed));
++    Some(json(over, &ours, rt.as_ref(), presents))
++}
++
++/// The report of a period of `over` nanoseconds: `{"nanoseconds":n,"counts":{"<count>":n,...},
++/// "spans":{"<stage>":{"n":n,"sum":ns,"p50":ns,"p95":ns,"max":ns},...},"rt":{"<stage>":{"n":n,
++/// "sum":ns,"p50":ns,"p95":ns},...},"rt_counts":{"submits":n,"submit_call":ns,"pipelines":n,
++/// "pipeline_creation":ns,"first_use_waits":n,"first_use_wait":ns},"presents":{"n":n,
++/// "take_to_show":ns,"take_to_show_max":ns,"show_to_answer":ns,"show_to_answer_max":ns}}`: the
++/// device's counts and stages by their names in the trip's line (reims-vgpu-graphics' `trip`),
++/// a stage with no span left out; rt's four stages and its counts beside them (`rt` and
++/// `rt_counts`, left out before rt's device is made); and the presents answered. Every time is in
++/// nanoseconds, a sum unless named otherwise.
++fn json(
++    over: u64,
++    ours: &trip::Taken,
++    rt: Option<&([Span; 4], Counted)>,
++    presents: [u64; 5],
++) -> String {
++    let mut out = format!("{{\"nanoseconds\":{over},\"counts\":{{");
++    for (i, (count, n)) in trip::COUNTS.iter().zip(&ours.counts).enumerate() {
++        let sep = if i == 0 { "" } else { "," };
++        let _ = write!(out, "{sep}\"{}\":{n}", count.name());
++    }
++    out.push_str("},\"spans\":{");
++    let mut sep = "";
++    for (stage, spread) in trip::STAGES.iter().zip(&ours.stages) {
++        if spread.n() == 0 {
++            continue;
++        }
++        let _ = write!(
++            out,
++            "{sep}\"{}\":{{\"n\":{},\"sum\":{},\"p50\":{},\"p95\":{},\"max\":{}}}",
++            stage.name(),
++            spread.n(),
++            spread.sum,
++            spread.quantile(0.5),
++            spread.quantile(0.95),
++            spread.max
++        );
++        sep = ",";
++    }
++    out.push('}');
++    if let Some((spans, counted)) = rt {
++        out.push_str(",\"rt\":{");
++        for (i, span) in spans.iter().enumerate() {
++            let sep = if i == 0 { "" } else { "," };
++            let _ = write!(
++                out,
++                "{sep}\"{}\":{{\"n\":{},\"sum\":{},\"p50\":{},\"p95\":{}}}",
++                span.name, span.n, span.sum, span.p50, span.p95
++            );
++        }
++        let _ = write!(
++            out,
++            "}},\"rt_counts\":{{\"submits\":{},\"submit_call\":{},\"pipelines\":{},\
++             \"pipeline_creation\":{},\"first_use_waits\":{},\"first_use_wait\":{}}}",
++            counted.submits,
++            counted.submit_call,
++            counted.pipelines,
++            counted.pipeline_creation,
++            counted.first_use_waits,
++            counted.first_use_wait
++        );
++    }
++    let [n, show, show_max, answer, answer_max] = presents;
++    let _ = write!(
++        out,
++        ",\"presents\":{{\"n\":{n},\"take_to_show\":{show},\"take_to_show_max\":{show_max},\
++         \"show_to_answer\":{answer},\"show_to_answer_max\":{answer_max}}}}}"
++    );
++    out
++}
++
+ /// The card's records a line carries at most ([`card_lines`]).
+ const CARD_RECORDS: usize = 64;
+ 
+@@ -218,6 +379,87 @@ mod tests {
+         assert!(!lines[0].contains("trip at "));
+     }
+ 
++    /// A report names the period, each count, each stage with spans, rt's stages and counts where
++    /// rt has a device, and the presents
++    #[test]
++    fn a_report_names_counts_stages_and_presents() {
++        let mut ours = trip::Taken {
++            stages: vec![
++                trip::Spread {
++                    buckets: [0; trip::BUCKETS],
++                    sum: 0,
++                    max: 0,
++                };
++                trip::STAGES.len()
++            ],
++            counts: vec![0; trip::COUNTS.len()],
++            idle: Vec::new(),
++            fine: Vec::new(),
++        };
++        ours.counts[trip::Count::Takes as usize] = 3;
++        ours.counts[trip::Count::Serial as usize] = 2;
++        let taken = &mut ours.stages[trip::Stage::Taken as usize];
++        taken.buckets[trip::bucket(4_000)] = 2;
++        taken.sum = 8_100;
++        taken.max = 4_090;
++        let line = json(5_000_000_000, &ours, None, [0; 5]);
++        assert!(
++            line.starts_with("{\"nanoseconds\":5000000000,\"counts\":{\"takes\":3,\"serial\":2,"),
++            "{line}"
++        );
++        assert!(
++            line.contains("},\"spans\":{\"d7_taken\":{\"n\":2,\"sum\":8100,\"p50\":"),
++            "{line}"
++        );
++        assert!(
++            line.contains(",\"max\":4090}},\"presents\":{\"n\":0,"),
++            "{line}"
++        );
++        assert!(!line.contains("\"rt\""), "{line}");
++        assert!(!line.contains("d2_handler"), "{line}");
++        let run = Span {
++            name: "gpu_run",
++            n: 4,
++            sum: 40_000,
++            p50: 9_000,
++            p95: 12_000,
++        };
++        let counted = Counted {
++            submits: 4,
++            submit_call: 60_000,
++            pipelines: 1,
++            pipeline_creation: 17_000_000,
++            first_use_waits: 0,
++            first_use_wait: 0,
++        };
++        let rt = (
++            [Span::default(), Span::default(), run, Span::default()],
++            counted,
++        );
++        let presents = [7, 2_800_000, 900_000, 49_000_000, 15_000_000];
++        let line = json(1, &ours, Some(&rt), presents);
++        assert!(
++            line.contains(",\"gpu_run\":{\"n\":4,\"sum\":40000,\"p50\":9000,\"p95\":12000},"),
++            "{line}"
++        );
++        assert!(
++            line.contains(
++                "},\"rt_counts\":{\"submits\":4,\"submit_call\":60000,\"pipelines\":1,\
++                 \"pipeline_creation\":17000000,\"first_use_waits\":0,\"first_use_wait\":0}"
++            ),
++            "{line}"
++        );
++        assert!(
++            line.ends_with(
++                ",\"presents\":{\"n\":7,\"take_to_show\":2800000,\"take_to_show_max\":900000,\
++                 \"show_to_answer\":49000000,\"show_to_answer_max\":15000000}}"
++            ),
++            "{line}"
++        );
++        // The braces pair off: a reader parses it as it is.
++        assert_eq!(line.matches('{').count(), line.matches('}').count());
++    }
++
+     /// A period that counted something writes its line, stamped, with rt's part after ours, then
+     /// the windows' part, and the live imports last; one that counted nothing writes none
+     #[test]
+diff --git a/docs/api.md b/docs/api.md
+index 0e6e832..b31dcea 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -274,6 +274,26 @@ earlier, the pacing line of the span between them ([conventions.md](conventions.
+ line"), for which it reads each of the process's threads' CPU time; `reims-ctl report` calls it
+ twice, 10 s apart.
+ 
++### The requests' timing
++
++A host can time the guest's graphics requests while the guest runs. `rvg_request_trace(true)`
++turns the timing on and forgets what was timed before; `rvg_request_trace_report` writes what was
++timed since, or since the report before, as one line of JSON, and `rvg_request_trace(false)` turns
++it off. None takes a handle, since the timing is the process's, and none waits for a thread of the
++library's. The report holds the period's length, the device's counts and the spans of each stage
++of a command buffer's trip by their names in the trip's line (`reims-vgpu-graphics`' `trip`): the
++guest's commit to the device's take, the take to the runtime's commit, the runtime's four stages
++to the completed handler, and the handler to the interrupt's raise; the runtime's counts of
++submits, pipelines and first-use waits; and the presents answered, with their times from take to
++show and from show to answer. Every time is in nanoseconds. A host that can tell when the guest's
++processor takes the device's interrupt calls `rvg_interrupt_taken` with the time since its raise,
++which is the stage `d7_taken`; a host that cannot leaves the stage out. QEMU calls the three for
++its device's `x-request-trace` and `x-request-trace-report` properties, and for the interrupts of
++a guest under TCG. Timing costs two reads of the device's clock and a few atomic adds a stage
++while it is on, and one load while it is off; it changes nothing the guest observes. The log's
++trip lines (`REIMS_VGPU_LOG` naming `reims_vgpu::trip` at debug) count into the same histograms: a
++report takes what the next line would have held.
++
+ ### The window's lines
+ 
+ Each display's window writes one line on stderr, in one write, once it is known whether it shows
+@@ -396,6 +416,7 @@ Objective-C.
+ | status | `rvg_status_message` |
+ | the process's exit | `rvg_quiesce_for_exit` |
+ | the process's degradation counts | `rvg_write_counts` |
++| the timing of the guest's requests | `rvg_request_trace`, `rvg_request_trace_report`, `rvg_interrupt_taken` |
+ | the device | `RvgGraphicsDeviceConfig`, `RvgGuestArch`, `RvgGraphicsCallbacks` and its function types, `RvgCursorGlyph`, `RvgDisplayCoord`, `RvgMemoryMap`, `RvgMemoryRange`, `RvgMemoryRangeFile`; `rvg_graphics_device_create`, `_release`, `_region`, `_mmio_read`, `_mmio_write_taking`, `_doorbell_write`, `_set_doorbell`, `_reset`, `_read_display`, `_cursor_position`, `_read_display_at`, `_cursor_position_at`, `_pool_added`, `_pool_removed`, `_pool_grow`, `_pool_range` |
+ | its windows | `RvgWindowConfig`, `RvgWindowCallbacks`, `RvgWindowPointerFn`, `RvgWindowWheelFn`, `RvgWindowKeyFn`, `RvgWindowCloseFn`, `RvgWindowScrollFn`, `RvgWindowScroll`; no function of their own: `RvgGraphicsDeviceConfig.window` carries display 0's, and `display_windows` those of displays 1 and up |
+ 
+@@ -497,6 +518,9 @@ returns. The library logs through the `log` crate; a Rust host installs its own
+ | `rvg_graphics_device_release` | the window table's `destroy`, on the calling thread unless a window callback runs then; the device table's where it drops the last of its closures, as for a table with no functions | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards, but the release of the process's last device waits at most 5 s for its threads, its objects and their GPU work ("The process's exit") |
+ | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
+ | `rvg_write_counts` | never | nothing |
++| `rvg_request_trace` | never | nothing |
++| `rvg_request_trace_report` | never | nothing |
++| `rvg_interrupt_taken` | never | nothing |
+ | `rvg_graphics_device_region` | never | nothing |
+ | `rvg_graphics_device_mmio_read` | never | nothing |
+ | `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the queue walks begun before it (30 s at most), the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks those waits take (30 s at most), past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
