@@ -118,7 +118,15 @@ namespace VMacM.Vmacmsrvctl
             WslCommands.Register(p);
             RunnerCommands.Register(p);
 
+            Command largePages = p.Add("large-pages", "[on|off]",
+                "Says whether your Windows account may lock pages in memory, which large pages need: a VM with its memory in them runs faster, and " +
+                "the memory stays the VM's while it runs. on gives your account the right and off takes it away: Windows asks for administrator " +
+                "rights, and your next sign-in to Windows has the change.", LargePagesCommand);
+            largePages.Arguments = new[] { ValueKind.Choice };
+            largePages.ArgumentChoices = new[] { new[] { "on", "off" } };
+
             p.Add("disk-helper", "VM", "", DiskHelper, ValueKind.Vm).Hidden = true;
+            p.Add("large-pages-helper", "grant|revoke ACCOUNT", "", LargePagesHelper, ValueKind.Text, ValueKind.Text).Hidden = true;
             p.Add("usb-helper", "install MSI | share BUSID | share-kept BUSID | share-apple BUSID | replug BUSID | unshare BUSID | unshare-apple BUSID | cleanup", "",
                 UsbHelper, ValueKind.Text, ValueKind.Text).Hidden = true;
             return p;
@@ -189,6 +197,7 @@ namespace VMacM.Vmacmsrvctl
                 ["usbipd"] = Usb.UsbDevices.Usbipd ?? "",
                 ["ytDlp"] = media.TryGetValue("yt-dlp", out string y) ? y : "",
                 ["ffmpeg"] = media.TryGetValue("ffmpeg", out string f) ? f : "",
+                ["largePages"] = LargePages.Allowed,
                 ["memoryBytes"] = (long)mem.TotalPhys,
                 ["availableMemoryBytes"] = (long)mem.AvailPhys,
                 ["processors"] = Environment.ProcessorCount,
@@ -219,6 +228,7 @@ namespace VMacM.Vmacmsrvctl
             Line("USB devices", Usb.UsbDevices.Usbipd != null ? "through usbipd-win" : "usbipd-win is not installed: vmacmsrvctl usb-setup");
             Line("Media tools", media.Count == 0 ? "not downloaded: vmacmsrvctl media-tools" : $"yt-dlp {info["ytDlp"]}, FFmpeg {info["ffmpeg"]}");
             Line("Memory", $"{Output.Bytes((long)mem.TotalPhys)}, {Output.Bytes((long)mem.AvailPhys)} available");
+            Line("Large pages", LargePagesState());
             Line("Processors", Environment.ProcessorCount);
             Line("Windows build", Installer.WindowsBuild);
             return 0;
@@ -545,6 +555,71 @@ namespace VMacM.Vmacmsrvctl
         }
 
         static int DiskHelper(Args a) => HostDevices.RunHelper(a.Arg(0, "VM"));
+
+        /// <summary>What "info" and "large-pages" say of this account and large pages.</summary>
+        static string LargePagesState()
+        {
+            if (LargePages.Allowed)
+                return "this account may lock pages in memory: VMs take their memory in large pages";
+            return LargePages.AtNextSignIn
+                ? "this account has the right to lock pages in memory from its next sign-in to Windows"
+                : "this account may not lock pages in memory: vmacmsrvctl large-pages on";
+        }
+
+        static int LargePagesCommand(Args a)
+        {
+            if (a.Positional.Count == 0)
+            {
+                Console.WriteLine("Large pages: " + LargePagesState() + ".");
+                foreach (Vm vm in Vm.All(true).Where(v => v.IsRunning))
+                {
+                    long bytes = vm.Pid is int pid ? LargePages.InUse(pid) : 0;
+                    Console.WriteLine($"{vm.DisplayName}: " + (bytes > 0 ? $"{Output.Bytes(bytes)} in large pages"
+                        : bytes < 0 ? "runs in another account, which Windows does not let this one look at"
+                        : !vm.Settings.LargePages ? "large pages are off for it (vmacmctl set VM --large-pages on)"
+                        : "none of its memory is in large pages: they are taken as a VM starts"));
+                }
+                return 0;
+            }
+            bool on = a.Positional[0] == "on";
+            if (on && LargePages.Allowed)
+            {
+                Console.WriteLine("This account may lock pages in memory already: VMs take their memory in large pages.");
+                return 0;
+            }
+            if (on && LargePages.AtNextSignIn)
+            {
+                Console.WriteLine("This account has the right already, from its next sign-in to Windows: sign out and in again.");
+                return 0;
+            }
+            if (!on && !LargePages.Allowed && LargePages.Granted() == false)
+            {
+                Console.WriteLine("This account has no right to lock pages in memory.");
+                return 0;
+            }
+            LargePages.Set(on);
+            var g = Json.Load<GlobalSettings>(Paths.Settings);
+            g.LargePagesGivenTo = on ? LargePages.CurrentAccount() : null;
+            Json.Save(Paths.Settings, g);
+            Console.WriteLine(on
+                ? "Your account may lock pages in memory from its next sign-in to Windows. Sign out and in again: the VMs you start after that take " +
+                  "their memory in large pages, where the PC has as much memory free."
+                : "Your account may no longer lock pages in memory from its next sign-in to Windows. VMs that run keep their large pages until they stop.");
+            return 0;
+        }
+
+        /// <summary>The part of "large-pages" that needs administrator rights; LargePages.Set runs it through Elevation.Srvctl.</summary>
+        static int LargePagesHelper(Args a)
+        {
+            string what = a.Arg(0, "grant or revoke");
+            string account = a.Arg(1, "ACCOUNT");
+            if (!Native.IsElevated())
+                return Elevated(new[] { "large-pages-helper", what, account });
+            if (what != "grant" && what != "revoke")
+                throw new UsageException("grant or revoke.");
+            LargePages.Set(what == "grant", account);
+            return 0;
+        }
 
         static int UsbSetup(Args a)
         {

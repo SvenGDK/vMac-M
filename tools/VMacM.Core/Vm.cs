@@ -156,6 +156,12 @@ namespace VMacM
         /// </summary>
         public bool KeepCode { get; set; } = true;
         /// <summary>
+        /// Whether QEMU keeps the VM's memory, its translated code and its jump tables in large pages of Windows, where
+        /// the account that starts the VM may lock pages in memory (LargePages.cs). Off: pages of 4 KB, which Windows
+        /// can write to its page file while the PC is short of memory.
+        /// </summary>
+        public bool LargePages { get; set; } = true;
+        /// <summary>
         /// Which adapter draws macOS where the VM names none (Picture.cs): "monitor", the one that drives the screen its
         /// window opens on, or "power-saving", the processor's own before a graphics card. Null: a graphics card first.
         /// </summary>

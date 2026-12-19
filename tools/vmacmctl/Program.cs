@@ -85,6 +85,7 @@ namespace VMacM.Vmacmctl
                 .Opt("display-refresh", ValueKind.Text, "the most pictures a second macOS's display shows: a number such as 60 or 120, or screen for as many as the PC's screen", valueName: "HZ")
                 .Opt("display-rest", ValueKind.OnOff, "the display rests at one picture a second while nobody looks at it: with no window, or in Coherence with no window of macOS open")
                 .Opt("keep-code", ValueKind.OnOff, "the code QEMU translated stays in the VM's folder (up to 4 GB), so that a program's first run after a start of the VM takes less time; off deletes it")
+                .Opt("large-pages", ValueKind.OnOff, "the VM's memory lies in large pages of Windows where your account may lock pages in memory (vmacmsrvctl large-pages on): macOS runs faster, and the memory stays the VM's while it runs")
                 .Opt("ssh-port", ValueKind.Number, "SSH from Windows: localhost:NUMBER leads to macOS's SSH; 0 for none", valueName: "NUMBER")
                 .Opt("startup-view", help: "how it starts", choices: Launcher.Views)
                 .Opt("full-screen", ValueKind.OnOff, "its window covers the whole screen as it opens; Ctrl+Alt+Enter in the window changes it at any time")
@@ -244,6 +245,30 @@ namespace VMacM.Vmacmctl
             }
         }
 
+        /// <summary>
+        /// How much of a running VM's memory lies in large pages, in bytes: 0 for a VM that is off, -1 where Windows
+        /// does not let this account look, as at a VM that vMac-M's service started.
+        /// </summary>
+        static long LargePagesBytes(Vm v)
+        {
+            int? pid = v.Pid;
+            return pid == null ? 0 : LargePages.InUse(pid.Value);
+        }
+
+        static string LargePagesText(Vm vm)
+        {
+            if (!vm.Settings.LargePages)
+                return "off";
+            long bytes = LargePagesBytes(vm);
+            if (bytes > 0)
+                return $"on: {Output.Bytes(bytes)} of its memory lie in them";
+            if (bytes < 0)
+                return "on";
+            if (!LargePages.Allowed)
+                return "on, once this account may lock pages in memory (vmacmsrvctl large-pages on)";
+            return vm.IsRunning ? "on, but Windows had too little free memory for them as it started" : "on";
+        }
+
         static string AutostartName(string a) => a == "logon" ? "user-logon" : a == "service" ? "start-host" : "off";
 
         static int List(Args a)
@@ -317,6 +342,8 @@ namespace VMacM.Vmacmctl
                 ["displayRefresh"] = s.DisplayRefresh,
                 ["displayRest"] = s.DisplayRest,
                 ["keepCode"] = s.KeepCode,
+                ["largePages"] = s.LargePages,
+                ["largePagesBytes"] = LargePagesBytes(vm),
                 ["codeBytesOnWindows"] = vm.CodeBytes(),
                 ["graphicsAdapter"] = HostGpus.Setting(vm),
                 ["displayColors"] = s.DisplayColors,
@@ -401,6 +428,7 @@ namespace VMacM.Vmacmctl
                 Line("Variable refresh", s.VariableRefresh == "off" ? "off" : s.VariableRefresh + " Hz");
             Line("Disk", $"{Path.GetFileName(vm.DiskFile)} ({i["diskFormat"]}), {Output.Bytes(DiskBytes(vm))} on Windows' drive");
             Line("Translated code", s.KeepCode ? $"kept, {Output.Bytes(vm.CodeBytes())} on Windows' drive" : "not kept");
+            Line("Large pages", LargePagesText(vm));
             Line("SSH port", vm.SshPort?.ToString(CultureInfo.InvariantCulture) ?? "none");
             Line("Startup view", s.StartupView + (s.FullScreen ? ", full screen" : ""));
             Line("Autostart", AutostartName(s.Autostart) + (s.Autostart != "off" && s.StartupDelay > 0 ? $", after {s.StartupDelay} seconds" : ""));
@@ -648,6 +676,14 @@ namespace VMacM.Vmacmctl
             {
                 s.DisplayRest = rest;
                 hardware = true;
+            }
+            if (a.Switch("large-pages") is bool large)
+            {
+                s.LargePages = large;
+                hardware = true;
+                if (large && !LargePages.Allowed)
+                    notes.Add("This account may not lock pages in memory yet, which large pages need: \"vmacmsrvctl large-pages on\" gives it the right, " +
+                              "and your next sign-in to Windows has it. Until then the VM runs in pages of 4 KB.");
             }
             if (a.Switch("keep-code") is bool keep)
             {

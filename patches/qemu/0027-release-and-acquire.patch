@@ -1,0 +1,88 @@
+The barrier of release and acquire.
+
+Arm's Load-Acquire and Store-Release say in which order other processors see a program's accesses
+to memory. An x86 host keeps every order they ask for by itself but one: its loads may pass its
+earlier stores. That order counts for a Load-Acquire that follows a Store-Release, and for it QEMU
+ran a locked instruction of the host, about 20 cycles, before every Load-Acquire. A start of macOS
+runs 1,890 million of them, 1.7 % after a Store-Release, and 230 million Store-Release.
+
+The barrier follows the Store-Release (STLR, STLRB, STLRH, STLUR), and a Load-Acquire (LDAR,
+LDAXR, LDAXP) has none before it. A store that an exclusive pair or a compare-and-swap makes is a
+locked instruction of the host itself. In the guest a load of an atomic variable takes 0.9 ns,
+where it took 4.6, and a store to one 4.6, where it took 0.8; a store followed by a load takes
+4.6 ns as before. The benchmarks of whole programs (JavaScript, compilers, program starts, SQLite)
+take as long as before: none of them spends its time on these instructions.
+
+Checked in the guest by a program of two threads that each store to a variable of their own and
+then load the other's, with C's atomic operations, which are stlr and ldar on arm64: both loads
+may never see what was there before the stores. 198 million rounds in a minute had no such
+outcome. With the barrier taken out of QEMU, 17.9 million of 60 million rounds had it.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index ddb2250..9649ad0 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -5007,11 +5007,15 @@ static bool ldst_iss_sf(int size, bool sign, bool ext)
+ /*
+  * A Load-Acquire is before all that follows it, and a Store-Release after all
+  * that it follows.  A Load-Acquire is also after each Store-Release before it,
+- * which a Load-AcquirePC need not be.
++ * which a Load-AcquirePC need not be: the barrier for that one order follows
++ * the Store-Release, which programs run an eighth as often as Load-Acquire
++ * (230 million against 1,890 million in a start of macOS).  A store that an
++ * exclusive pair or a compare-and-swap makes is a barrier of the host's
++ * itself, where the host can let a load pass an earlier store.
+  */
+ #define BAR_ACQUIRE (TCG_MO_LD_LD | TCG_MO_LD_ST | TCG_BAR_LDAQ)
+ #define BAR_RELEASE (TCG_MO_LD_ST | TCG_MO_ST_ST | TCG_BAR_STRL)
+-#define BAR_BEFORE_ACQUIRE (TCG_MO_ST_LD | TCG_BAR_SC)
++#define BAR_AFTER_RELEASE (TCG_MO_ST_LD | TCG_BAR_SC)
+ 
+ static bool trans_STXR(DisasContext *s, arg_stxr *a)
+ {
+@@ -5030,9 +5034,6 @@ static bool trans_LDXR(DisasContext *s, arg_stxr *a)
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
+-    if (a->lasr) {
+-        tcg_gen_mb(BAR_BEFORE_ACQUIRE);
+-    }
+     gen_load_exclusive(s, a->rt, a->rt2, a->rn, a->sz, false);
+     if (a->lasr) {
+         tcg_gen_mb(BAR_ACQUIRE);
+@@ -5063,6 +5064,7 @@ static bool trans_STLR(DisasContext *s, arg_stlr *a)
+                                 true, a->rn != 31, memop);
+     do_gpr_st(s, cpu_reg(s, a->rt), clean_addr, memop, true, a->rt,
+               iss_sf, a->lasr);
++    tcg_gen_mb(BAR_AFTER_RELEASE);
+     return true;
+ }
+ 
+@@ -5083,7 +5085,6 @@ static bool trans_LDAR(DisasContext *s, arg_stlr *a)
+     memop = check_ordered_align(s, a->rn, 0, false, a->sz);
+     clean_addr = gen_mte_check1(s, cpu_reg_sp(s, a->rn),
+                                 false, a->rn != 31, memop);
+-    tcg_gen_mb(BAR_BEFORE_ACQUIRE);
+     do_gpr_ld(s, cpu_reg(s, a->rt), clean_addr, memop, false, true,
+               a->rt, iss_sf, a->lasr);
+     tcg_gen_mb(BAR_ACQUIRE);
+@@ -5107,9 +5108,6 @@ static bool trans_LDXP(DisasContext *s, arg_stxr *a)
+     if (a->rn == 31) {
+         gen_check_sp_alignment(s);
+     }
+-    if (a->lasr) {
+-        tcg_gen_mb(BAR_BEFORE_ACQUIRE);
+-    }
+     gen_load_exclusive(s, a->rt, a->rt2, a->rn, a->sz, true);
+     if (a->lasr) {
+         tcg_gen_mb(BAR_ACQUIRE);
+@@ -5869,6 +5867,7 @@ static bool trans_STLR_i(DisasContext *s, arg_ldapr_stlr_i *a)
+     /* Store-Release semantics */
+     tcg_gen_mb(BAR_RELEASE);
+     do_gpr_st(s, cpu_reg(s, a->rt), clean_addr, mop, true, a->rt, iss_sf, true);
++    tcg_gen_mb(BAR_AFTER_RELEASE);
+     return true;
+ }
+ 

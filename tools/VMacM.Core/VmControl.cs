@@ -317,6 +317,7 @@ namespace VMacM
                 vm.DeleteCode();
             foreach (string variable in CodeVariables(vm))
                 args.AddRange(new[] { "--env", variable });
+            args.AddRange(new[] { "--env", LargePagesVariable(vm) });
             Reims.Must(args.ToArray());
             status?.Invoke($"Starting {vm.DisplayName}");
             var start = new List<string> { "start", vm.Name };
@@ -358,6 +359,12 @@ namespace VMacM
             yield return "QEMU_TB_CACHE_MODE=" + (file.Length > 0 ? "rw" : "");
             yield return "QEMU_TB_CACHE_SIZE=" + (file.Length > 0 ? Vm.CodeFileMiB.ToString(CultureInfo.InvariantCulture) : "");
         }
+
+        /// <summary>
+        /// QEMU takes large pages for the VM's memory, its translated code and its jump tables by itself, where Windows
+        /// gives them to the account that starts it: "off" keeps it from them (VmSettings.LargePages).
+        /// </summary>
+        static string LargePagesVariable(Vm vm) => "QEMU_LARGE_PAGES=" + (vm.Settings.LargePages ? "" : "off");
 
         /// <summary>The shared disk in data\bases that the disk of a job's VM reads through, or null.</summary>
         static string SharedDisk(Vm vm)

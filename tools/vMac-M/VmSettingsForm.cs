@@ -39,6 +39,7 @@ namespace VMacM.App
         readonly ComboBox refresh = new ComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly CheckBox displayRest = new CheckBox { Text = "One picture a second while nobody looks at the screen", AutoSize = true };
         readonly CheckBox keepCode = new CheckBox { Text = "Keep it for the next start", AutoSize = true };
+        readonly CheckBox largePages = new CheckBox { Text = "Large pages, where Windows gives them to your account", AutoSize = true };
         // The rates the list offers, in hertz: 0 is the PC's screen's. A rate set by vmacmctl joins them.
         readonly List<int> refreshRates = new List<int> { 60, 120, 0 };
         readonly NumericUpDown ssh = new NumericUpDown { Width = 100, Minimum = 0, Maximum = 65535 };
@@ -174,6 +175,9 @@ namespace VMacM.App
             return g;
         }
 
+        const string LargePagesNote = "In pages of 2 MB the PC's processor finds an address of the VM's memory without a lookup in Windows' tables: " +
+                                      "macOS runs faster. Windows keeps that memory for the VM while it runs.";
+
         Control Hardware()
         {
             var g = Grid(2);
@@ -181,6 +185,8 @@ namespace VMacM.App
             memory.Maximum = Math.Max(4096, (long)(Native.Memory().TotalPhys / (1024 * 1024)) - 2048);
             Row(g, "Processors", cpus);
             Row(g, "Memory (MB)", memory);
+            Row(g, "", largePages, LargePagesNote + (LargePages.Allowed ? "" : " Your account may not lock pages in memory yet: " +
+                                                     "\"vmacmsrvctl large-pages on\" gives it the right, from your next sign-in to Windows."));
             Row(g, "Translated code", keepCode, "QEMU translates macOS's programs for the PC's processor as they run. Kept in the VM's folder, up to 4 GB, " +
                                                 "a program's first run after a start of the VM takes less time.");
             Row(g, "Displays", displays, "Each display has a window of its own; Coherence shows the first.");
@@ -356,6 +362,7 @@ namespace VMacM.App
             refresh.SelectedIndex = refreshRates.IndexOf(s.DisplayRefresh);
             displayRest.Checked = s.DisplayRest;
             keepCode.Checked = s.KeepCode;
+            largePages.Checked = s.LargePages;
             ssh.Value = vm.SshPort ?? 0;
             gpu.Items.Clear();
             gpu.Items.AddRange(GpuRules.Select(r => (object)r.Text).ToArray());
@@ -508,6 +515,7 @@ namespace VMacM.App
             if (s.KeepCode && !keepCode.Checked && !vm.IsRunning)
                 vm.DeleteCode();
             s.KeepCode = keepCode.Checked;
+            s.LargePages = largePages.Checked;
             s.Autostart = autostart.SelectedIndex == 1 ? "logon" : autostart.SelectedIndex == 2 ? "service" : "off";
             s.StartupDelay = (int)delay.Value;
             s.ShareClipboard = clipboard.Checked;

@@ -197,6 +197,7 @@ Changes a VM's settings. Changes to the hardware, the shared folders, the drives
 | `--display-refresh HZ\|screen` | the most pictures a second macOS's display shows: a number from 24 to 480, 60 by default, or `screen` for as many as the PC's screen shows. macOS draws one for each while anything moves; more than 60 take an emulated processor longer than there is time. |
 | `--display-rest on\|off` | the display runs at one picture a second while nobody looks at it: the VM has no window, or Coherence shows no window of macOS (on). Off for a VM whose jobs test Mac apps by their windows. |
 | `--keep-code on\|off` | QEMU keeps the code it translated for macOS's programs in a file of the VM, up to 4 GB, and takes it from there at the next start (on). `off` also deletes the file of a VM that is shut down. |
+| `--large-pages on\|off` | the VM's memory, its translated code and its jump tables lie in large pages of Windows, where your account may lock pages in memory (`vmacmsrvctl large-pages on`): macOS runs faster, and that memory stays the VM's while it runs (on). `off` leaves the VM pages of 4 KB. |
 | `--gpu ADAPTER` | the graphics adapter of this PC that draws macOS's screen and decodes and encodes its video: `auto`, `monitor`, `power-saving`, or its number or name from `vmacmsrvctl info`. `auto` takes the only one, or a graphics card before the processor's own; `monitor` takes the one that drives the screen the VM's window opens on; `power-saving` takes the processor's own first. |
 | `--display-colors auto\|srgb\|p3` | the colors of macOS's display. `auto`: Display P3 on a screen whose colors Windows manages (HDR or automatic color management is on), else sRGB. `p3` suits a wide color screen that Windows does not manage. |
 | `--variable-refresh auto\|off\|LOW-HIGH` | whether a G-SYNC, FreeSync or Adaptive-Sync screen that the VM's window covers refreshes as macOS's pictures come (`auto`). A range such as `48-144` names the rates of a screen that Windows does not tell them of. |
@@ -623,7 +624,7 @@ vmacmctl xcode-projects [--remove NAME] [--prune] [-j]
 vmacmsrvctl info [-j]
 ```
 
-Shows vMac-M's state on this PC: its version, the data folder and its free space, the VMs, the service, the app, the developer tools, the backup folder and File History, Docker Desktop, the smart card readers, the media tools, the memory, the processors, and the graphics adapters with the numbers `vmacmctl set VM --gpu` takes.
+Shows vMac-M's state on this PC: its version, the data folder and its free space, the VMs, the service, the app, the developer tools, the backup folder and File History, Docker Desktop, the smart card readers, the media tools, the memory, whether your account may use large pages, the processors, and the graphics adapters with the numbers `vmacmctl set VM --gpu` takes.
 
 ### check
 
@@ -746,6 +747,14 @@ Disk cleanup: what vMac-M leaves on Windows, and caches, logs and build data in 
 | `trash` | macOS: the Trash of every user | no |
 
 `--include` adds parts, comma-separated, or `all`. `--measure` lists and deletes nothing. `--vm` cleans that VM's macOS alone, `--windows` Windows alone.
+
+### large-pages
+
+```
+vmacmsrvctl large-pages [on|off]
+```
+
+With no word it says whether your Windows account may lock pages in memory, which large pages need, and how much memory of each running VM lies in them. `on` gives your account the right and `off` takes it away: Windows asks for administrator rights, and the change counts from your next sign-in to Windows. [GUIDE.md](GUIDE.md#large-pages) says what large pages are, what they gain and what they cost.
 
 ### free-memory
 

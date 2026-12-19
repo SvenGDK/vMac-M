@@ -799,6 +799,7 @@ that say the most. Format-List * shows every property of an object.
               <ListItem><PropertyName>Ffmpeg</PropertyName></ListItem>
               <ListItem><PropertyName>MemoryGB</PropertyName></ListItem>
               <ListItem><PropertyName>AvailableMemoryGB</PropertyName></ListItem>
+              <ListItem><PropertyName>LargePages</PropertyName></ListItem>
               <ListItem><PropertyName>Processors</PropertyName></ListItem>
               <ListItem><PropertyName>WindowsBuild</PropertyName></ListItem>
               <ListItem><Label>GraphicsAdapters</Label><ScriptBlock>(@($_.GraphicsAdapters) | ForEach-Object { "$($_.Number): $($_.Name)" }) -join '; '</ScriptBlock></ListItem>

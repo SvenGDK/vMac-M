@@ -691,6 +691,8 @@ function ConvertTo-VMacVM {
         DiskBytes          = $bytes
         KeepCode           = [bool](Get-Field $Json 'keepCode' $false)
         CodeBytes          = [long](Get-Field $Json 'codeBytesOnWindows' 0)
+        LargePages         = [bool](Get-Field $Json 'largePages' $false)
+        LargePagesBytes    = [long](Get-Field $Json 'largePagesBytes' 0)
         SshPort            = [int](Get-Field $Json 'sshPort' 0)
         AutostartDelay     = [int](Get-Field $Json 'autostartDelay' 0)
         SharedClipboard    = [bool](Get-Field $Json 'sharedClipboard' $false)
@@ -818,6 +820,7 @@ function ConvertTo-VMacHost {
         StartWithWindows     = [bool](Get-Field $Json 'startWithWindows' $false)
         OnPath               = [bool](Get-Field $Json 'onPath' $false)
         DeveloperTools       = [bool](Get-Field $Json 'developerTools' $false)
+        LargePages           = [bool](Get-Field $Json 'largePages' $false)
         BackupFolder         = Get-Text $Json 'backupFolder'
         FileHistory          = [bool](Get-Field $Json 'fileHistory' $false)
         Docker               = [bool](Get-Field $Json 'docker' $false)
@@ -2289,6 +2292,10 @@ function Set-VMac {
     QEMU keeps the code it translated of macOS's programs in the VM's folder, up to 4 GB, and
     takes it from there instead of translating it again: a program's first run after a start of
     the VM takes less time. $true or $false; $false deletes what was kept.
+    .PARAMETER LargePages
+    QEMU keeps the VM's memory in large pages of Windows, where your account may lock pages in
+    memory (Set-VMacHost -LargePages $true): macOS runs faster, and the memory stays the VM's
+    while it runs. $true or $false; $false leaves the VM pages of 4 KB.
     .PARAMETER Gpu
     The graphics adapter of this PC that draws macOS's screen and decodes and encodes its video:
     auto, monitor, power-saving, or its number or name, as Get-VMacHost shows them in
@@ -2403,6 +2410,8 @@ function Set-VMac {
 
         [bool]$KeepCode,
 
+        [bool]$LargePages,
+
         [Alias('GraphicsAdapter')]
         [string]$Gpu,
 
@@ -2471,7 +2480,7 @@ function Set-VMac {
             SharedClipboard = '--shared-clipboard'; DragAndDrop = '--drag-and-drop'; WindowSurfaces = '--window-surfaces'
             OpenInWindows = '--open-in-windows'; Docker = '--docker'
             RollbackMode = '--rollback-mode'; FileHistory = '--file-history'; Template = '--template'; SmartCardExclusive = '--smart-card-exclusive'
-            KeepCode = '--keep-code'
+            KeepCode = '--keep-code'; LargePages = '--large-pages'
         }
         foreach ($parameter in $texts.Keys) {
             if ($PSBoundParameters.ContainsKey($parameter)) { Add-VMacOption $options $texts[$parameter] ([string]$PSBoundParameters[$parameter]); $changed.Add($parameter) }
@@ -4919,6 +4928,10 @@ function Set-VMacHost {
     front, Always, or Off.
     .PARAMETER DeveloperTools
     vMac-M's developer tools: $true or $false.
+    .PARAMETER LargePages
+    Gives your Windows account the right to lock pages in memory ($true), which large pages need,
+    or takes it away ($false). A VM with its memory in large pages runs faster. Windows asks for
+    administrator rights, and your next sign-in to Windows has the change.
     .PARAMETER PassThru
     Returns vMac-M's state, as Get-VMacHost does.
     .EXAMPLE
@@ -4946,21 +4959,31 @@ function Set-VMacHost {
 
         [bool]$DeveloperTools,
 
+        [bool]$LargePages,
+
         [switch]$PassThru
     )
     $options = New-Object System.Collections.Generic.List[string]
     $changed = New-Object System.Collections.Generic.List[string]
+    if ($PSBoundParameters.ContainsKey('LargePages')) { $changed.Add('LargePages') }
     if ($PSBoundParameters.ContainsKey('BackupFolder')) { Add-VMacOption $options '--backup-folder' (Resolve-VMacPath $PSCmdlet $BackupFolder); $changed.Add('BackupFolder') }
     if ($PSBoundParameters.ContainsKey('StartWithWindows')) { Add-VMacOption $options '--start-with-windows' (ConvertTo-VMacOnOff $StartWithWindows); $changed.Add('StartWithWindows') }
     if ($PSBoundParameters.ContainsKey('CoherenceMenuBar')) { Add-VMacOption $options '--coherence-menu-bar' $CoherenceMenuBar.ToLowerInvariant(); $changed.Add('CoherenceMenuBar') }
     if ($PSBoundParameters.ContainsKey('DeveloperTools')) { Add-VMacOption $options '--developer-tools' (ConvertTo-VMacOnOff $DeveloperTools); $changed.Add('DeveloperTools') }
-    if ($options.Count -eq 0) {
+    if ($changed.Count -eq 0) {
         $PSCmdlet.ThrowTerminatingError((New-VMacError -Message 'Give a setting to change, such as -DeveloperTools $true. Get-Help Set-VMacHost lists them.' `
                     -ErrorId 'VMacNoSetting' -Category InvalidArgument -Target $null))
     }
     if (-not $PSCmdlet.ShouldProcess('vMac-M on this PC', 'Change ' + ($changed -join ', '))) { return }
-    $null = Invoke-VMacTool -Cmdlet $PSCmdlet -Tool vmacmsrvctl -Arguments (@('set') + $options.ToArray()) -Activity "Changing vMac-M's settings" `
-        -Take { param($text) $text -eq 'Changed.' }
+    if ($options.Count -gt 0) {
+        $null = Invoke-VMacTool -Cmdlet $PSCmdlet -Tool vmacmsrvctl -Arguments (@('set') + $options.ToArray()) -Activity "Changing vMac-M's settings" `
+            -Take { param($text) $text -eq 'Changed.' }
+    }
+    if ($PSBoundParameters.ContainsKey('LargePages')) {
+        # What it says shows as information: whether the right is new, and that the next sign-in has it.
+        $null = Invoke-VMacTool -Cmdlet $PSCmdlet -Tool vmacmsrvctl -Arguments @('large-pages', (ConvertTo-VMacOnOff $LargePages)) `
+            -Activity 'Changing the right to lock pages in memory'
+    }
     if ($PassThru) {
         Get-VMacJson -Cmdlet $PSCmdlet -Tool vmacmsrvctl -Arguments @('info', '-j') | ForEach-Object { ConvertTo-VMacHost $_ }
     }

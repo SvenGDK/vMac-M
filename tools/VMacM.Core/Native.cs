@@ -269,7 +269,8 @@ namespace VMacM
 
         // ------------------------------------------------------- privileges
 
-        [StructLayout(LayoutKind.Sequential)]
+        // TOKEN_PRIVILEGES with one privilege: its LUID follows the count at once (Windows packs it to 4 bytes).
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
         struct TokenPrivileges
         {
             public int Count;

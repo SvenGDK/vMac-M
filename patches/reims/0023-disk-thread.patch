@@ -1,0 +1,130 @@
+The disk of a macOS VM on Windows: a thread of its own, overlapped requests, and an L2 cache for
+the whole disk.
+
+- On Windows the vmapple machine's disk has an IOThread (io0), as an x86-64 VM's virtio disk has,
+  and its image is open for overlapped requests (aio=native). vMac-M's QEMU has that thread wait
+  for Windows' completions and raise the guest's interrupts itself (its patch 0028). Before, each
+  request waited three times for the thread of QEMU's main loop, which also serves the display,
+  the network and USB, and one handle gave Windows the requests one after another.
+  Measured in macOS with the image on an NVMe drive, before and now: 6,400 and 12,400 reads of
+  4 KiB a second, one after another; 23,900 and 51,500 with eight at once; 2,560 and 4,120
+  fsync() a second; a file of 3 GB that Windows does not hold at 661 and 1,546 MB/s.
+- A qcow2 disk's L2 cache covers the whole disk, of up to 4 TiB, the largest vMac-M makes
+  (l2-cache-size=512M). QEMU takes the smaller of that and what the image's size needs: 32 MiB for
+  a disk of 256 GiB, as before. The 32 MiB of patch 0004 left a larger disk's tables to be read
+  again. Sub-clusters (extended_l2) were tried for the images of linked clones and snapshots and
+  gave nothing: such an image is as fast as the raw disk already.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
+index b8e541a..7338c30 100644
+--- a/crates/reims-ctl/src/qemu.rs
++++ b/crates/reims-ctl/src/qemu.rs
+@@ -92,7 +92,8 @@
+ //! Ambrosia's boot check boots arm64 guests on (firmware/ambrosia/check-boot.sh, docs/qemu.md
+ //! "arm64 guests"): Ambrosia's image as its firmware (`-bios`, ambrosia.rs); the VM's auxiliary
+ //! storage without its header and its disk, each as a pflash drive and as the machine's
+-//! `vmapple-virtio-blk-pci` of its variant; virtio-net; reims-vgpu's own device,
++//! `vmapple-virtio-blk-pci` of its variant, the disk on Windows with a thread of its own and
++//! overlapped requests; virtio-net; reims-vgpu's own device,
+ //! `reims-graphics-pci`, which has no option ROM there; and the configuration bundle reims-ctl
+ //! carries ([`crate::prebuilt::ambrosia_bundle`]), loaded at 0x120000000, where Ambrosia reads
+ //! it: its config.plist starts the device's driver module and adds the guest's kexts. The machine
+@@ -626,23 +627,40 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+     // vMac-M's QEMU: the firmware reads the disks through the drives named aux and root, so each
+     // image is open once, and a qcow2 image's metadata is the same for the firmware and for macOS
+     // (patches/qemu, hw/vmapple/bdif.c). What macOS deletes (its TRIM) gives the image's room back
+-    // to the host; a qcow2 image's L2 cache covers a disk of 256 GiB.
++    // to the host. A qcow2 image's L2 cache, its table of where each cluster is, covers the whole
++    // disk: QEMU takes the smaller of this size and what the image's size needs (block/qcow2.c,
++    // `read_cache_sizes`), 32 MiB for a disk of 256 GiB and 512 MiB for one of 4 TiB, the largest
++    // vMac-M makes. With 32 MiB at most, a larger disk's tables left the cache and were read again.
+     let cache = if c.disk_format == crate::vm::ImageFormat::Qcow2 {
+-        ",l2-cache-size=32M"
++        ",l2-cache-size=512M"
+     } else {
+         ""
+     };
++    // On Windows the disk has a thread of its own (`io0`), as an x86-64 VM's virtio disk has. The
++    // thread takes macOS's requests off the queue, gives them to Windows as overlapped requests
++    // (`aio=native`), and raises the interrupt of each itself when Windows is done (patches/qemu,
++    // hw/virtio/virtio.c and block/win32-aio.c). Without it every request waits three times for
++    // the thread of QEMU's main loop, which also serves the display, the network and USB.
++    // Measured in macOS, the image on an NVMe drive: 14,100 reads of 4 KiB a second, one after
++    // another, where there were 6,500; 47,400 with eight at once, where there were 20,400; 4,900
++    // fsync() a second, where there were 2,600.
++    let (thread, aio, on_thread) = if ctx.host.os == Os::Windows {
++        (&["-object", "iothread,id=io0"][..], ",aio=native", ",iothread=io0")
++    } else {
++        (&[][..], "", "")
++    };
++    push(thread);
+     push(&[
+         "-drive",
+         &format!("file={aux},if=none,id=aux,format=raw"),
+         "-drive",
+         &format!(
+-            "file={disk},if=none,id=root,format={format},discard=unmap,detect-zeroes=unmap{cache}"
++            "file={disk},if=none,id=root,format={format},discard=unmap,detect-zeroes=unmap{cache}{aio}"
+         ),
+         "-device",
+         "vmapple-virtio-blk-pci,variant=aux,drive=aux",
+         "-device",
+-        "vmapple-virtio-blk-pci,variant=root,drive=root",
++        &format!("vmapple-virtio-blk-pci,variant=root,drive=root{on_thread}"),
+     ]);
+     if c.network.enabled {
+         push(&["-netdev", &netdev(vm)]);
+@@ -1135,6 +1153,51 @@ pub(crate) mod tests {
+         );
+     }
+ 
++    /// On Windows the machine's disk has a thread of its own, which gives Windows overlapped
++    /// requests; on the other hosts it has neither.
++    #[test]
++    fn arm64_on_windows_has_a_thread_for_its_disk() {
++        let windows = Host {
++            os: Os::Windows,
++            arch: Arch::X86_64,
++        };
++        let a = unix_paths(&invocation(&arm64_vm(), &arm64_ctx(windows)).unwrap().args);
++        assert!(
++            has(
++                &a,
++                &[
++                    "-object",
++                    "iothread,id=io0",
++                    "-drive",
++                    "file=/vms/t/aux.img.trimmed,if=none,id=aux,format=raw",
++                    "-drive",
++                    "file=/vms/t/disk.img,if=none,id=root,format=raw,discard=unmap,detect-zeroes=unmap,aio=native",
++                    "-device",
++                    "vmapple-virtio-blk-pci,variant=aux,drive=aux",
++                    "-device",
++                    "vmapple-virtio-blk-pci,variant=root,drive=root,iothread=io0",
++                ]
++            ),
++            "{a:?}"
++        );
++        let mut vm = arm64_vm();
++        vm.config.disk = "disk.qcow2".into();
++        vm.config.disk_format = crate::vm::ImageFormat::Qcow2;
++        let a = unix_paths(&invocation(&vm, &arm64_ctx(windows)).unwrap().args);
++        assert!(
++            a.iter().any(|x| x
++                == "file=/vms/t/disk.qcow2,if=none,id=root,format=qcow2,discard=unmap,detect-zeroes=unmap,l2-cache-size=512M,aio=native"),
++            "{a:?}"
++        );
++        for host in [mac(), linux()] {
++            let a = invocation(&arm64_vm(), &arm64_ctx(host)).unwrap().args;
++            assert!(
++                !a.iter().any(|x| x.contains("iothread") || x.contains("aio=")),
++                "{a:?}"
++            );
++        }
++    }
++
+     /// On arm64 Linux the same machine runs on KVM.
+     #[test]
+     fn arm64_on_arm64_linux_runs_on_kvm() {

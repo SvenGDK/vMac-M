@@ -373,5 +373,10 @@ namespace VMacM
         public bool UsbipdByVMacM { get; set; }
         /// <summary>Setup asked for administrator rights once to remove what the first iPhone connection left in Windows (OldIphoneTool).</summary>
         public bool OldIphoneToolAsked { get; set; }
+        /// <summary>
+        /// The Windows account ("S-1-...") that vMac-M gave the right to lock pages in memory (LargePages). A session
+        /// that began before does not hold the right yet, and Windows tells only administrators who has it.
+        /// </summary>
+        public string LargePagesGivenTo { get; set; }
     }
 }

@@ -1,0 +1,378 @@
+Shared folders: the way of a request.
+
+macOS's virtio-fs driver uses none of what FUSE has to move more with one request: no
+FUSE_MAX_PAGES, no asynchronous reads, no DAX window, and a read-ahead of 16 KiB. It asks for one
+page of 16 KiB, waits for it and asks for the next; it extends a file it writes with a SETATTR for
+every 4 KiB; it sends 17 requests to read a small file and 32 to copy one into the folder. A
+shared folder is as fast as one request goes round. A read of 16 KiB took 227 us, 37 of them on
+this host and 5 of those in Windows' ReadFile: the host's other time went to three changes of
+thread, to the main loop's thread, to a thread of QEMU's pool and back to the main loop's thread,
+which holds the BQL while it works.
+
+- The vCPU whose write to the queue's register tells of a request takes it off the queue itself:
+  virtio-fs-local-pci has no ioeventfd by default.
+- The device has threads of its own for Windows' calls (fs_threads: 64 at most, each ends after
+  ten seconds without work). A thread gives the guest the reply and ends the request itself where
+  it gets the BQL within 20 us (bql_trylock()); the main loop's thread does where it does not, as
+  during a reset. With QEMU's thread pool, the main loop's thread woke for every request to end
+  it: macOS read a large file at 95 MB/s that way, and reads it at 115 MB/s with these threads.
+- macOS sends an FSYNC as a program closes a file, without FUSE_FSYNC_FDATASYNC, and one with it
+  for a program's fsync(); its driver has no F_FULLFSYNC. A program's sync waits for the drive to
+  empty its cache as before (FlushFileBuffers). For macOS's own sync Windows writes the file, and
+  what it needs to find it, to the drive and does not wait for the drive's cache
+  (NtFlushBuffersFileEx, FLUSH_FLAGS_NO_SYNC), which is what fsync() means on a Mac. A guest that
+  offers FUSE_ASYNC_READ, as Linux does, gets FlushFileBuffers for an FSYNC without the flag, as
+  the protocol has it.
+- The device's trace shows an FSYNC's flags.
+
+Tried and left out: the vCPU answering its request in its own thread is as fast, but one call of
+Windows that takes long stops a processor of the guest for as long. With reads that took 2 s
+each, a sleep of 1 ms in the guest ended 2,003 ms late that way, and 7 ms late with the threads.
+A vCPU that waits a moment for its thread's reply gains nothing over one that does not wait.
+
+Measured in macOS with the folder on an NVMe drive, the build before and this one: a file of
+2 GiB reads at 71 and at 109 MB/s, and 1 GiB writes at 59 and at 86. Of a folder with 4,568 files,
+the list takes 5.0 and 3.3 s, reading them 42 and 17 s, a copy to macOS's disk 35 and 30 s, a copy
+back into the folder 67 and 54 s, a search through them 12.7 and 10.7 s and their removal 8.4 and
+6.7 s. A request waits 5 us for a thread, takes 5 to 6 us of work and 1 us to the reply, where the
+reply took 27.
+
+Checked: a file of 2 GiB read through the folder has the MD5 sum Windows computes, also read by
+eight programs at once; 512 MiB written through it have the same sum in macOS, read back, and in
+Windows; under a load of compilers, program starts and websites 14 copies of 128 MiB into the
+folder kept their sums. A device whose reads were made to take a millisecond served other folders
+at their speed meanwhile. Four resets of the machine, a pause and a resume, and a shutdown, each
+while eight programs read the folder, two wrote and two walked it: QEMU went on, macOS started
+again, and the folder's large file was unchanged on Windows.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/hw/virtio/virtio-fs-local-pci.c b/hw/virtio/virtio-fs-local-pci.c
+index 1d053f7..e6c2ab9 100644
+--- a/hw/virtio/virtio-fs-local-pci.c
++++ b/hw/virtio/virtio-fs-local-pci.c
+@@ -27,9 +27,15 @@ struct VirtIOFSLocalPCI {
+     bool ascending_capabilities;
+ };
+ 
++/*
++ * No ioeventfd by default: the vCPU that tells the device of a request takes
++ * the request off the queue itself, in its own thread, and gives it to a
++ * thread of the pool (virtio-fs-local.c).  With an ioeventfd the main loop's
++ * thread would have to wake for every request first.
++ */
+ static const Property virtio_fs_local_pci_properties[] = {
+     DEFINE_PROP_BIT("ioeventfd", VirtIOPCIProxy, flags,
+-                    VIRTIO_PCI_FLAG_USE_IOEVENTFD_BIT, true),
++                    VIRTIO_PCI_FLAG_USE_IOEVENTFD_BIT, false),
+     DEFINE_PROP_UINT32("vectors", VirtIOPCIProxy, nvectors,
+                        DEV_NVECTORS_UNSPECIFIED),
+     DEFINE_PROP_BOOL("x-ascending-capabilities", VirtIOFSLocalPCI,
+diff --git a/hw/virtio/virtio-fs-local.c b/hw/virtio/virtio-fs-local.c
+index 49d11ff..cf5dadc 100644
+--- a/hw/virtio/virtio-fs-local.c
++++ b/hw/virtio/virtio-fs-local.c
+@@ -35,7 +35,9 @@
+ #include "qemu/timer.h"
+ #include "qemu/aio.h"
+ #include "qemu/aio-wait.h"
+-#include "block/thread-pool.h"
++#include "qemu/processor.h"
++#include "qemu/queue.h"
++#include "qemu/thread.h"
+ #include "hw/core/qdev-properties.h"
+ #include "hw/virtio/virtio.h"
+ #include "hw/virtio/virtio-fs-local.h"
+@@ -189,6 +191,8 @@ typedef NTSTATUS (NTAPI *FsNtSetEaFile)(HANDLE, PIO_STATUS_BLOCK, PVOID,
+ typedef NTSTATUS (NTAPI *FsNtSetInformationFile)(HANDLE, PIO_STATUS_BLOCK,
+                                                   PVOID, ULONG, ULONG);
+ typedef ULONG (NTAPI *FsRtlNtStatusToDosError)(NTSTATUS);
++typedef NTSTATUS (NTAPI *FsNtFlushBuffersFileEx)(HANDLE, ULONG, PVOID, ULONG,
++                                                 PIO_STATUS_BLOCK);
+ typedef int (WINAPI *FsNormalizeString)(int, LPCWSTR, int, LPWSTR, int);
+ 
+ static FsNtCreateFile pNtCreateFile;
+@@ -196,6 +200,7 @@ static FsNtQueryEaFile pNtQueryEaFile;
+ static FsNtSetEaFile pNtSetEaFile;
+ static FsNtSetInformationFile pNtSetInformationFile;
+ static FsRtlNtStatusToDosError pRtlNtStatusToDosError;
++static FsNtFlushBuffersFileEx pNtFlushBuffersFileEx; /* Windows 8 and later */
+ static FsNormalizeString pNormalizeString;
+ 
+ /* ------------------------------------------------------------------------ */
+@@ -392,6 +397,11 @@ struct FsLocalHost {
+     uint64_t root_ino;
+     bool initialized;
+     uint32_t minor;
++    /*
++     * The guest syncs each file by itself as a program closes it (macOS):
++     * fs_op_fsync()
++     */
++    bool syncs_at_close;
+ };
+ 
+ typedef struct FsRequest {
+@@ -401,6 +411,7 @@ typedef struct FsRequest {
+     size_t reply_len;
+     int64_t popped;             /* when it came, for the trace's times */
+     int64_t answered;           /* when the thread had the reply */
++    QSIMPLEQ_ENTRY(FsRequest) next;     /* in the threads' queue */
+ } FsRequest;
+ 
+ /* One request as the handlers see it */
+@@ -1616,6 +1627,8 @@ static int fs_op_init(FsCall *c)
+     qemu_mutex_lock(&c->h->lock);
+     c->h->minor = out.minor;
+     c->h->initialized = true;
++    /* Linux's driver has offered FUSE_ASYNC_READ from its start, macOS's none. */
++    c->h->syncs_at_close = !(want & FUSE_ASYNC_READ);
+     qemu_mutex_unlock(&c->h->lock);
+     if (c->s->trace) {
+         info_report("virtio-fs-local %s: FUSE %u.%u, flags 0x%" PRIx64
+@@ -3220,6 +3233,38 @@ static int fs_op_release(FsCall *c)
+     return 0;
+ }
+ 
++/* NtFlushBuffersFileEx's flag, where the headers of the build lack it */
++#define FS_FLUSH_NO_SYNC            0x00000002
++
++/*
++ * The guest's FSYNC of a file it wrote.
++ *
++ * What a program asked for is on the drive when this returns, with what
++ * Windows needs to find it, and the drive's own cache is empty
++ * (FlushFileBuffers).
++ *
++ * macOS also sends an FSYNC by itself, without FUSE_FSYNC_FDATASYNC, as a
++ * program closes a file and as it syncs its volumes; a program's fsync() has
++ * the flag there, and macOS's driver has no F_FULLFSYNC.  For macOS's own,
++ * Windows writes the file, and what it needs to find it, to the drive and
++ * does not wait for the drive to empty its cache: what fsync() means on a
++ * Mac.  Before, every file that a program of macOS wrote waited for the
++ * drive's cache at its close, 5 ms for each file copied into a folder on an
++ * NVMe drive.
++ */
++static int fs_sync(FsCall *c, HANDLE h, uint32_t fsync_flags)
++{
++    bool own = c->h->syncs_at_close && !(fsync_flags & FUSE_FSYNC_FDATASYNC);
++    IO_STATUS_BLOCK iosb;
++
++    if (own && pNtFlushBuffersFileEx &&
++        pNtFlushBuffersFileEx(h, FS_FLUSH_NO_SYNC, NULL, 0, &iosb) == 0) {
++        return 0;
++    }
++    /* A program's sync, or a file system without the lesser call */
++    return FlushFileBuffers(h) ? 0 : fs_last_error();
++}
++
+ static int fs_op_fsync(FsCall *c)
+ {
+     const struct fuse_fsync_in *in = (const void *)c->arg;
+@@ -3235,8 +3280,8 @@ static int fs_op_fsync(FsCall *c)
+     if (!handle) {
+         return -FE_BADF;
+     }
+-    if (handle->writable && !FlushFileBuffers(handle->h)) {
+-        ret = fs_last_error();
++    if (handle->writable) {
++        ret = fs_sync(c, handle->h, in->fsync_flags);
+     }
+     fs_handle_unref(c->h, handle);
+     return ret;
+@@ -4030,6 +4075,14 @@ static void fs_trace_detail(const struct fuse_in_header *hdr,
+             snprintf(out, cap, " flags 0x%x", in->flags);
+         }
+         break;
++    case FUSE_FSYNC:
++    case FUSE_FSYNCDIR:
++        if (len >= sizeof(struct fuse_fsync_in)) {
++            const struct fuse_fsync_in *in = (const void *)arg;
++            snprintf(out, cap, " fh %" PRIu64 " flags 0x%x", in->fh,
++                     in->fsync_flags);
++        }
++        break;
+     case FUSE_CREATE:
+         if (len >= sizeof(struct fuse_create_in)) {
+             const struct fuse_create_in *in = (const void *)arg;
+@@ -4133,23 +4186,22 @@ static void fs_process(FsRequest *req)
+ /* ------------------------------------------------------------------------ */
+ /* The device                                                                */
+ 
+-static int fs_worker(void *opaque)
+-{
+-    FsRequest *req = opaque;
+-    int64_t started = get_clock();
+-
+-    fs_process(req);
+-    req->answered = get_clock();
+-    if (req->s->trace) {
+-        qatomic_add(&req->s->stat_queue_ns, started - req->popped);
+-        qatomic_add(&req->s->stat_work_ns, req->answered - started);
+-    }
+-    return 0;
+-}
++/*
++ * A request's way on this host.  macOS's driver asks for one page of 16 KiB
++ * at a time and waits for it, so a file is read and written as fast as one
++ * request goes round: 227 us, of which this host had 37 for a read that
++ * Windows answered from its cache, 5 of them in the read itself.  The rest
++ * went to changes of thread: to the main loop's thread, which took the
++ * request off the queue, to a thread of QEMU's pool, and back to the main
++ * loop's thread for the reply.  Now the vCPU whose write to the queue's
++ * register tells of the request takes it off the queue itself (no ioeventfd,
++ * virtio-fs-local-pci.c) and gives it to one of the device's own threads,
++ * which gives the guest the reply and ends the request.
++ */
+ 
+-static void fs_complete(void *opaque, int ret)
++/* With the BQL: the guest gets a request's reply, and the request ends. */
++static void fs_complete(FsRequest *req)
+ {
+-    FsRequest *req = opaque;
+     VirtIOFSLocal *s = req->s;
+ 
+     virtqueue_push(req->vq, &req->elem, req->reply_len);
+@@ -4170,6 +4222,114 @@ static void fs_complete(void *opaque, int ret)
+     s->inflight--;
+ }
+ 
++static void fs_complete_bh(void *opaque)
++{
++    fs_complete(opaque);
++}
++
++/*
++ * The threads that make Windows' calls, for all devices of the kind.  A
++ * thread gives the guest the reply and ends its request itself.  QEMU's
++ * thread pool has the main loop's thread end each request: that thread woke
++ * for every request and held the BQL meanwhile, and macOS read a large file
++ * at 95 MB/s, where it reads it at 115 MB/s with these threads.
++ */
++#define FS_THREADS_MAX 64
++
++static struct {
++    QemuMutex lock;
++    QemuSemaphore work;         /* counts the requests in the queue */
++    QSIMPLEQ_HEAD(, FsRequest) queue;
++    unsigned queued;            /* requests in the queue */
++    unsigned threads;           /* that exist */
++    unsigned busy;              /* of them, at work on a request */
++} fs_threads;
++
++/* In one of the threads: a request from Windows' calls to the guest's reply. */
++static void fs_serve(FsRequest *req)
++{
++    VirtIOFSLocal *s = req->s;
++    int64_t started = get_clock(), until;
++
++    fs_process(req);
++    req->answered = get_clock();
++    if (s->trace) {
++        qatomic_add(&s->stat_queue_ns, started - req->popped);
++        qatomic_add(&s->stat_work_ns, req->answered - started);
++    }
++    /*
++     * The thread gives the guest the reply itself where it gets the BQL
++     * within 20 us.  It must not wait for the BQL: a reset of the device
++     * holds it while it waits for the requests.  The main loop's thread,
++     * which that wait runs too, ends the request then.
++     */
++    until = req->answered + 20 * SCALE_US;
++    do {
++        if (bql_trylock()) {
++            fs_complete(req);
++            bql_unlock();
++            return;
++        }
++        cpu_relax();
++    } while (get_clock() < until);
++    aio_bh_schedule_oneshot(qemu_get_aio_context(), fs_complete_bh, req);
++}
++
++static void *fs_thread(void *opaque)
++{
++    for (;;) {
++        /* A thread that had nothing to do for ten seconds ends. */
++        bool work = qemu_sem_timedwait(&fs_threads.work, 10000) == 0;
++        FsRequest *req;
++
++        qemu_mutex_lock(&fs_threads.lock);
++        if (!work) {
++            if (!fs_threads.queued) {
++                fs_threads.threads--;
++                qemu_mutex_unlock(&fs_threads.lock);
++                return NULL;
++            }
++            /* A request came in this moment: its count is there to take. */
++            qemu_mutex_unlock(&fs_threads.lock);
++            continue;
++        }
++        req = QSIMPLEQ_FIRST(&fs_threads.queue);
++        QSIMPLEQ_REMOVE_HEAD(&fs_threads.queue, next);
++        fs_threads.queued--;
++        fs_threads.busy++;
++        qemu_mutex_unlock(&fs_threads.lock);
++
++        fs_serve(req);
++
++        qemu_mutex_lock(&fs_threads.lock);
++        fs_threads.busy--;
++        qemu_mutex_unlock(&fs_threads.lock);
++    }
++}
++
++/* A request goes to the threads, to a new one where all are at work. */
++static void fs_submit(FsRequest *req)
++{
++    bool start;
++
++    qemu_mutex_lock(&fs_threads.lock);
++    QSIMPLEQ_INSERT_TAIL(&fs_threads.queue, req, next);
++    fs_threads.queued++;
++    start = fs_threads.queued > fs_threads.threads - fs_threads.busy &&
++            fs_threads.threads < FS_THREADS_MAX;
++    if (start) {
++        fs_threads.threads++;
++    }
++    qemu_mutex_unlock(&fs_threads.lock);
++    qemu_sem_post(&fs_threads.work);
++    if (start) {
++        QemuThread thread;
++
++        qemu_thread_create(&thread, "fs-local", fs_thread, NULL,
++                           QEMU_THREAD_DETACHED);
++    }
++}
++
+ static void fs_handle_output(VirtIODevice *vdev, VirtQueue *vq)
+ {
+     VirtIOFSLocal *s = VIRTIO_FS_LOCAL(vdev);
+@@ -4180,7 +4340,7 @@ static void fs_handle_output(VirtIODevice *vdev, VirtQueue *vq)
+         req->vq = vq;
+         req->popped = get_clock();
+         s->inflight++;
+-        thread_pool_submit_aio(fs_worker, req, fs_complete, req);
++        fs_submit(req);
+     }
+ }
+ 
+@@ -4266,6 +4426,8 @@ static bool fs_resolve_ntdll(Error **errp)
+     pNtSetEaFile = (FsNtSetEaFile)GetProcAddress(ntdll, "NtSetEaFile");
+     pNtSetInformationFile = (FsNtSetInformationFile)GetProcAddress(
+         ntdll, "NtSetInformationFile");
++    pNtFlushBuffersFileEx = (FsNtFlushBuffersFileEx)GetProcAddress(
++        ntdll, "NtFlushBuffersFileEx");
+     pRtlNtStatusToDosError = (FsRtlNtStatusToDosError)GetProcAddress(
+         ntdll, "RtlNtStatusToDosError");
+     pNormalizeString = (FsNormalizeString)GetProcAddress(kernel,
+@@ -4505,6 +4667,10 @@ static void fs_class_init(ObjectClass *klass, const void *data)
+     vdc->get_features = fs_get_features;
+     vdc->get_config = fs_get_config;
+     vdc->reset = fs_reset;
++
++    qemu_mutex_init(&fs_threads.lock);
++    qemu_sem_init(&fs_threads.work, 0);
++    QSIMPLEQ_INIT(&fs_threads.queue);
+ }
+ 
+ static const TypeInfo fs_info = {

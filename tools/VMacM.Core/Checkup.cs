@@ -65,6 +65,18 @@ namespace VMacM
                     Add("Windows", Finding.Ok, pc);
             });
 
+            Try("Large pages", () =>
+            {
+                if (LargePages.Allowed)
+                    Add("Large pages", Finding.Ok, "this account may lock pages in memory: VMs take their memory in large pages");
+                else if (LargePages.AtNextSignIn)
+                    Add("Large pages", Finding.Ok, "this account may lock pages in memory from its next sign-in to Windows",
+                        "Sign out of Windows and in again: VMs then take their memory in large pages.");
+                else
+                    Add("Large pages", Finding.Ok, "not in use: this account may not lock pages in memory",
+                        "\"vmacmsrvctl large-pages on\" gives it the right: macOS then starts programs and builds faster, and a running VM's memory stays in the PC's memory.");
+            });
+
             Try("Programs", () =>
             {
                 var missing = new[] { Paths.Qemu, Paths.ReimsCtl, Paths.QemuImg }.Where(f => !File.Exists(f)).Select(Path.GetFileName).ToList();

@@ -1,0 +1,485 @@
+A thread for the VM's disk: overlapped requests, and the interrupt from the thread.
+
+A request of macOS to its disk waited for the thread of QEMU's main loop three times: until that
+thread took it off the queue and gave it to a thread of the pool, until it took the pool's result
+and completed the request, and, where the device had an IOThread for the first two, until it
+raised the interrupt, which without an irqfd of the host's kernel only the main loop's thread did.
+The main loop's thread also serves the display's timers, the network, USB and the monitor. A
+read of 4 KiB that Windows answered from its cache took 150 us in macOS, a few of them in Windows.
+
+reims-ctl gives the vmapple machine's disk an IOThread and aio=native on Windows (patches/reims
+0023). This patch makes the two worth it:
+
+- hw/virtio/virtio.c: an IOThread raises a queue's interrupt itself where it gets the BQL within
+  20 us (bql_trylock(), new in system/cpus.c). Otherwise the interrupt goes through the notifier
+  to the main loop as before: the IOThread never waits for the BQL, whose holder may be waiting
+  for the IOThread. This holds where QEMU itself reads the notifier, that is without an irqfd.
+  The thread raised 98 of 100 interrupts of a disk itself, and 91 where it tried once.
+- block/win32-aio.c: the image's AioContext waits on the completion port and takes the finished
+  requests off it. Before, a thread of each image did nothing but wait at the port and pass each
+  request on, two more changes of thread. A request that Windows answers from its cache is done
+  when the call returns, in the thread that made it.
+- block/file-win32.c: with overlapped I/O the flush goes through a second handle of the file,
+  which is not overlapped. Windows has the flush only as a call that waits, and on a handle for
+  overlapped I/O such a call waits for the handle's own signal, which another request can give.
+
+Measured in macOS with the test VM's disk image on an NVMe drive (and on a SATA SSD), the build
+before and this one, each with its compiler profile:
+
+- Reads of 4 KiB past macOS's cache, one after another: 6,400 and 12,400 a second (6,500 and
+  13,900). Eight at once: 23,900 and 51,500 (25,200 and 52,200).
+- fsync(): 2,560 and 4,120 a second (2,450 and 4,730).
+- A file of 3 GB that Windows does not hold: 661 and 1,546 MB/s (242 and 461). macOS asks for
+  several megabytes at once, which one synchronous handle read one after another.
+- A database that keeps each of 1500 changes with F_FULLFSYNC: 9.0 and 7.2 s (8.8 and 6.7).
+- A copy of 33,500 small files: 91 and 88 s (101 and 93). macOS's own processor time decides
+  there, as for git and for unpacking an archive, which take as long as before.
+- While QEMU writes a new file of kept code, as in the first start after an update, 3000
+  programs start in 4.8 s, where they took 5.5.
+
+Tried and left out: requests past Windows' cache (cache.direct=on) start macOS 5 s later and take
+twice as long for the database, since every read that macOS no longer holds comes from the drive
+again and every write waits for it. An I/O ring does what overlapped requests do: 160,016 and
+159,972 requests a second at eight at once, measured outside QEMU on the same file. The IOThread
+bound to a small core of the processor gives nothing: Windows places it as well.
+
+Checked: 3 GB written through the new path compare equal to their source, read back past
+macOS's cache, and under a load of compilers, program starts and websites 14 copies of 256 MiB
+kept their MD5 sums. Three resets of the machine, a pause and a resume, a shutdown and a forced
+end, each while six programs read the disk, two wrote and one synced: QEMU goes on or ends as it
+must, macOS starts again, and its check of the file system finds nothing. An installation of
+macOS from Apple's image takes 393 to 399 s, as before.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/block/file-win32.c b/block/file-win32.c
+index 95daeeb..ba4c72a 100644
+--- a/block/file-win32.c
++++ b/block/file-win32.c
+@@ -56,6 +56,16 @@ typedef struct RawWin32AIOData {
+ 
+ typedef struct BDRVRawState {
+     HANDLE hfile;
++    /*
++     * With overlapped I/O (aio=native): a second handle of the file, not
++     * overlapped, for the flush.  Windows has the flush only as a call that
++     * waits.  On a handle for overlapped I/O such a call waits for the
++     * handle's own signal, which another request of the handle can give as
++     * it finishes: the call could return before its flush is done.  A flush
++     * through any handle writes what was written through every handle of the
++     * file.
++     */
++    HANDLE hsync;
+     int type;
+     char drive_path[16]; /* format: "d:\" */
+     QEMUWin32AIOState *aio;
+@@ -71,6 +81,7 @@ typedef struct BDRVRawState {
+ 
+ typedef struct BDRVRawReopenState {
+     HANDLE hfile;
++    HANDLE hsync;
+     bool needs_alignment;
+     uint32_t probed_req_align;
+     uint32_t probed_mem_align;
+@@ -518,6 +529,22 @@ static void raw_parse_flags(int flags, bool use_aio, int *access_flags,
+     }
+ }
+ 
++/* The handle for flushes of a file that is open for overlapped I/O. */
++static HANDLE raw_open_sync(HANDLE hfile, int access_flags, int flags,
++                            const char *filename, Error **errp)
++{
++    HANDLE h = ReOpenFile(hfile, access_flags,
++                          FILE_SHARE_READ | FILE_SHARE_WRITE,
++                          flags & BDRV_O_NOCACHE ? FILE_FLAG_NO_BUFFERING : 0);
++
++    if (h == INVALID_HANDLE_VALUE) {
++        error_setg_win32(errp, GetLastError(),
++                         "Could not open '%s' a second time", filename);
++        return NULL;
++    }
++    return h;
++}
++
+ static void raw_parse_filename(const char *filename, QDict *options,
+                                Error **errp)
+ {
+@@ -660,6 +687,11 @@ static int raw_open(BlockDriverState *bs, QDict *options, int flags,
+             goto fail_handle;
+         }
+ 
++        s->hsync = raw_open_sync(s->hfile, access_flags, flags, filename, errp);
++        if (!s->hsync) {
++            ret = -EINVAL;
++            goto fail_handle;
++        }
+         win32_aio_attach_aio_context(s->aio, bdrv_get_aio_context(bs));
+     }
+ 
+@@ -799,7 +831,8 @@ static int coroutine_fn raw_co_flush_to_disk(BlockDriverState *bs)
+ {
+     BDRVRawState *s = bs->opaque;
+ 
+-    return paio_co_submit(bs, s->hfile, 0, NULL, 0, QEMU_AIO_FLUSH);
++    return paio_co_submit(bs, s->hsync ? s->hsync : s->hfile, 0, NULL, 0,
++                          QEMU_AIO_FLUSH);
+ }
+ 
+ static void raw_close(BlockDriverState *bs)
+@@ -810,6 +843,10 @@ static void raw_close(BlockDriverState *bs)
+         win32_aio_detach_aio_context(s->aio, bdrv_get_aio_context(bs));
+     }
+     CloseHandle(s->hfile);
++    if (s->hsync) {
++        CloseHandle(s->hsync);
++        s->hsync = NULL;
++    }
+     if (s->aio) {
+         win32_aio_cleanup(s->aio);
+         s->aio = NULL;
+@@ -1011,6 +1048,12 @@ static int raw_reopen_prepare(BDRVReopenState *state,
+             error_setg_win32(errp, GetLastError(), "Could not enable AIO");
+             goto fail_handle;
+         }
++        rs->hsync = raw_open_sync(rs->hfile, access_flags, state->flags,
++                                  state->bs->filename, errp);
++        if (!rs->hsync) {
++            ret = -EINVAL;
++            goto fail_handle;
++        }
+     }
+ 
+     state->opaque = rs;
+@@ -1035,6 +1078,10 @@ static void raw_reopen_commit(BDRVReopenState *state)
+ 
+     CloseHandle(s->hfile);
+     s->hfile = rs->hfile;
++    if (s->hsync) {
++        CloseHandle(s->hsync);
++    }
++    s->hsync = rs->hsync;
+     s->needs_alignment = rs->needs_alignment;
+     s->probed_req_align = rs->probed_req_align;
+     s->probed_mem_align = rs->probed_mem_align;
+@@ -1052,6 +1099,9 @@ static void raw_reopen_abort(BDRVReopenState *state)
+     }
+ 
+     CloseHandle(rs->hfile);
++    if (rs->hsync) {
++        CloseHandle(rs->hsync);
++    }
+ 
+     g_free(rs);
+     state->opaque = NULL;
+diff --git a/block/win32-aio.c b/block/win32-aio.c
+index 783b265..babcdc8 100644
+--- a/block/win32-aio.c
++++ b/block/win32-aio.c
+@@ -37,7 +37,6 @@
+ 
+ enum {
+     WIN32_AIO_KEY_IO = 1,
+-    WIN32_AIO_KEY_STOP,
+ };
+ 
+ #define WIN32_AIO_BOUNCE_MAX_CACHED 16
+@@ -58,7 +57,19 @@ typedef struct Win32AioBounceBucket {
+ 
+ struct QEMUWin32AIOState {
+     HANDLE hIOCP;
+-    QemuThread waiter_thread;
++    /*
++     * The completion port as what its AioContext waits on: Windows signals a
++     * port's handle for as long as the port holds the packet of a finished
++     * request.
++     */
++    EventNotifier e;
++    /*
++     * A coroutine that goes on from win32_aio_completed() may close its
++     * image, or wait in a loop that runs the function again: the state is
++     * freed once every run of the function has returned.
++     */
++    unsigned completing;
++    bool closed;
+     AioContext *aio_ctx;
+     bool skip_iocp_on_success;
+     QemuMutex pool_lock;
+@@ -69,7 +80,6 @@ struct QEMUWin32AIOState {
+ typedef struct Win32AioCoReq {
+     OVERLAPPED ov;
+     Coroutine *co;
+-    AioContext *req_ctx;
+     DWORD win32_err;
+     DWORD transferred;
+ } Win32AioCoReq;
+@@ -143,39 +153,41 @@ static void win32_aio_bounce_free(QEMUWin32AIOState *aio, void *buf, int bucket)
+     qemu_vfree(buf);
+ }
+ 
+-static void *win32_aio_waiter(void *opaque)
++/*
++ * Takes the finished requests off the port and has their coroutines go on:
++ * one of this AioContext at once, one of another in its own.  Before, a
++ * thread of each image did nothing but wait at the port and pass each
++ * request on, so that every request that Windows did not finish at once cost
++ * two changes of thread on its way back.
++ */
++static void win32_aio_free(QEMUWin32AIOState *aio);
++
++static void win32_aio_completed(EventNotifier *e)
+ {
+-    QEMUWin32AIOState *s = opaque;
++    QEMUWin32AIOState *s = container_of(e, QEMUWin32AIOState, e);
+ 
++    s->completing++;
+     for (;;) {
+         DWORD count = 0;
+         ULONG_PTR key;
+-        OVERLAPPED *ov;
++        OVERLAPPED *ov = NULL;
+         Win32AioCoReq *req;
+-        AioContext *ctx;
+-        Coroutine *co;
+-        BOOL ok = GetQueuedCompletionStatus(s->hIOCP, &count, &key, &ov,
+-                                            INFINITE);
++        BOOL ok = GetQueuedCompletionStatus(s->hIOCP, &count, &key, &ov, 0);
+         DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+ 
+         if (!ov) {
+-            if (!ok) {
+-                error_report("GetQueuedCompletionStatus failed: %lu", err);
+-                abort();
+-            }
+-            assert(key == WIN32_AIO_KEY_STOP);
++            /* No packet is left (WAIT_TIMEOUT). */
+             break;
+         }
+-
+         assert(key == WIN32_AIO_KEY_IO);
+         req = container_of(ov, Win32AioCoReq, ov);
+-        ctx = req->req_ctx;
+-        co = req->co;
+         req->win32_err = err;
+         req->transferred = err == ERROR_HANDLE_EOF ? 0 : count;
+-        aio_co_schedule(ctx, co);
++        aio_co_wake(req->co);
++    }
++    if (--s->completing == 0 && s->closed) {
++        win32_aio_free(s);
+     }
+-    return NULL;
+ }
+ 
+ int coroutine_fn win32_aio_co_submit(BlockDriverState *bs,
+@@ -220,7 +232,10 @@ int coroutine_fn win32_aio_co_submit(BlockDriverState *bs,
+     }
+     buf = bounce_buf ? bounce_buf : qiov->iov[0].iov_base;
+ 
+-    /* The waiter can queue the coroutine before the system call returns. */
++    /*
++     * Where another thread runs the port's AioContext, it can queue the
++     * coroutine before the system call returns.
++     */
+     req = (Win32AioCoReq) {
+         .ov = {
+             .Offset = (DWORD)offset,
+@@ -228,7 +243,6 @@ int coroutine_fn win32_aio_co_submit(BlockDriverState *bs,
+             .hEvent = NULL,
+         },
+         .co = qemu_coroutine_self(),
+-        .req_ctx = qemu_get_current_aio_context(),
+     };
+     if (is_read) {
+         ok = ReadFile(hfile, buf, (DWORD)bytes,
+@@ -293,11 +307,7 @@ void win32_aio_detach_aio_context(QEMUWin32AIOState *aio,
+ {
+     assert(aio->aio_ctx == old_context);
+     /* Block layer drain has waited for all requests to finish. */
+-    if (!PostQueuedCompletionStatus(aio->hIOCP, 0, WIN32_AIO_KEY_STOP, NULL)) {
+-        error_report("PostQueuedCompletionStatus failed: %lu", GetLastError());
+-        abort();
+-    }
+-    qemu_thread_join(&aio->waiter_thread);
++    aio_set_event_notifier(old_context, &aio->e, NULL, NULL, NULL);
+     aio->aio_ctx = NULL;
+ }
+ 
+@@ -306,8 +316,8 @@ void win32_aio_attach_aio_context(QEMUWin32AIOState *aio,
+ {
+     assert(!aio->aio_ctx);
+     aio->aio_ctx = new_context;
+-    qemu_thread_create(&aio->waiter_thread, "win32-aio", win32_aio_waiter, aio,
+-                       QEMU_THREAD_JOINABLE);
++    aio_set_event_notifier(new_context, &aio->e, win32_aio_completed, NULL,
++                           NULL);
+ }
+ 
+ QEMUWin32AIOState *win32_aio_init(void)
+@@ -320,6 +330,7 @@ QEMUWin32AIOState *win32_aio_init(void)
+     }
+     s = g_new0(QEMUWin32AIOState, 1);
+     s->hIOCP = port;
++    s->e.event = port;
+     qemu_mutex_init(&s->pool_lock);
+     s->pool_align = qemu_real_host_page_size();
+     return s;
+@@ -328,6 +339,15 @@ QEMUWin32AIOState *win32_aio_init(void)
+ void win32_aio_cleanup(QEMUWin32AIOState *aio)
+ {
+     assert(!aio->aio_ctx);
++    if (aio->completing) {
++        aio->closed = true;
++        return;
++    }
++    win32_aio_free(aio);
++}
++
++static void win32_aio_free(QEMUWin32AIOState *aio)
++{
+     for (int i = 0; i < ARRAY_SIZE(aio->pool); i++) {
+         Win32AioBounceBucket *pool = &aio->pool[i];
+ 
+diff --git a/hw/virtio/virtio.c b/hw/virtio/virtio.c
+index c9f9e5b..9bbf8cd 100644
+--- a/hw/virtio/virtio.c
++++ b/hw/virtio/virtio.c
+@@ -20,7 +20,9 @@
+ #include "qemu/log.h"
+ #include "qemu/main-loop.h"
+ #include "qemu/module.h"
++#include "qemu/processor.h"
+ #include "qemu/target-info.h"
++#include "qemu/timer.h"
+ #include "qom/object_interfaces.h"
+ #include "hw/core/cpu.h"
+ #include "hw/virtio/virtio.h"
+@@ -153,6 +155,12 @@ struct VirtQueue
+     VirtIOHandleOutput handle_output;
+     VirtIODevice *vdev;
+     EventNotifier guest_notifier;
++    /*
++     * QEMU itself reads guest_notifier, in the main loop, and raises the
++     * queue's interrupt there (no irqfd of the host's kernel does):
++     * virtio_irq_deferred_fn()
++     */
++    bool guest_notifier_read_here;
+     EventNotifier host_notifier;
+     bool host_notifier_enabled;
+     QLIST_ENTRY(VirtQueue) node;
+@@ -2721,6 +2729,56 @@ static void virtio_notify_irqfd_deferred_fn(void *opaque)
+     event_notifier_set(notifier);
+ }
+ 
++/* Takes the BQL where no other thread keeps it for 20 us; never waits for it. */
++static bool virtio_irq_bql(void)
++{
++    int64_t until;
++
++    if (bql_trylock()) {
++        return true;
++    }
++    until = get_clock() + 20 * SCALE_US;
++    do {
++        cpu_relax();
++        if (bql_trylock()) {
++            return true;
++        }
++    } while (get_clock() < until);
++    return false;
++}
++
++/*
++ * An IOThread's interrupt for the guest, at the end of the thread's
++ * defer_call_begin()/defer_call_end() section.
++ *
++ * The interrupt's path needs the BQL.  With an irqfd of the host's kernel the
++ * notifier is the interrupt.  Without one, as under TCG, the main loop reads
++ * the notifier and raises the interrupt: the guest's request waits until the
++ * main loop's thread wakes and gets to it.  Where the IOThread gets the BQL
++ * within 20 us, it raises the interrupt itself: a thread holds the BQL for a
++ * moment at a time, as a rule, and one try found it taken for 9 of 100
++ * interrupts of a disk.  The IOThread never waits for the BQL, whose holder
++ * may be waiting for this thread.
++ */
++static void virtio_irq_deferred_fn(void *opaque)
++{
++    VirtQueue *vq = opaque;
++
++    trace_virtio_notify_irqfd_deferred_fn(vq->vdev, vq);
++    if (qatomic_read(&vq->guest_notifier_read_here)) {
++        bool locked = bql_locked();
++
++        if (locked || virtio_irq_bql()) {
++            virtio_notify_vector(vq->vdev, vq->vector);
++            if (!locked) {
++                bql_unlock();
++            }
++            return;
++        }
++    }
++    event_notifier_set(&vq->guest_notifier);
++}
++
+ static void virtio_irq(VirtQueue *vq)
+ {
+     /*
+@@ -2747,7 +2805,7 @@ static void virtio_irq(VirtQueue *vq)
+      * function.
+      */
+     if (qemu_in_iothread()) {
+-        defer_call(virtio_notify_irqfd_deferred_fn, &vq->guest_notifier);
++        defer_call(virtio_irq_deferred_fn, vq);
+     } else {
+         virtio_notify_vector(vq->vdev, vq->vector);
+     }
+@@ -4065,6 +4123,9 @@ int virtio_set_guest_notifier(VirtIODevice *vdev, int n, bool assign,
+ 
+     event_notifier_set_handler(notifier,
+                                (assign && !with_irqfd) ? read_fn : NULL);
++    if (!is_config) {
++        qatomic_set(&vq->guest_notifier_read_here, assign && !with_irqfd);
++    }
+ 
+     if (!assign) {
+         /* Test and clear notifier before closing it,*/
+diff --git a/include/qemu/main-loop.h b/include/qemu/main-loop.h
+index 533d4c2..351916d 100644
+--- a/include/qemu/main-loop.h
++++ b/include/qemu/main-loop.h
+@@ -368,6 +368,15 @@ bool qemu_in_main_thread(void);
+ #define bql_lock() bql_lock_impl(__FILE__, __LINE__)
+ void bql_lock_impl(const char *file, int line);
+ 
++/**
++ * bql_trylock: Lock the Big QEMU Lock (BQL) if no thread holds it.
++ *
++ * Returns true with the BQL locked, false at once where another thread holds
++ * it.  For a thread that must not wait for the BQL, because a holder of the
++ * BQL may be waiting for that thread.
++ */
++bool bql_trylock(void);
++
+ /**
+  * bql_unlock: Unlock the Big QEMU Lock (BQL).
+  *
+diff --git a/system/cpus.c b/system/cpus.c
+index 9857322..09e2fcd 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -521,6 +521,16 @@ void bql_lock_impl(const char *file, int line)
+     bql_lock_fn(&bql, file, line);
+ }
+ 
++/*
++ * Takes the BQL where nobody holds it and returns true, without waiting:
++ * for a thread that a holder of the BQL may be waiting for.
++ */
++bool bql_trylock(void)
++{
++    g_assert(!bql_locked());
++    return qemu_mutex_trylock(&bql) == 0;
++}
++
+ void bql_unlock(void)
+ {
+     g_assert(bql_locked());

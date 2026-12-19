@@ -78,7 +78,7 @@ At each start, macOS waits at its login window until you sign in. vMac-M's agent
 
 **Colors and HDR.** macOS draws in Display P3 on most Macs, which holds more colors than sRGB. On a screen whose colors Windows manages (**Use HDR** or **Automatically manage color for apps** in Windows' Settings > System > Display), macOS's display is a Display P3 one and its colors reach the screen whole. With **Use HDR** on, macOS's display is an HDR one too: photos, videos and apps draw brighter than white, and white is as bright as Windows' own (**SDR content brightness** in Windows' settings). macOS draws for a screen five times as bright as white. Where yours gives less, vMac-M fits the brightest parts to it, so that nothing is cut off. HDR can be switched on and off while macOS runs. Elsewhere the display stays sRGB, as the screen shows every picture as sRGB. **Settings > Hardware > Colors**, or `vmacmctl set VM --display-colors p3`, gives a wide color screen that Windows does not manage the same colors. In Coherence, each window of macOS shows in the colors of the screen it is on. Pictures you take of macOS's screen are sRGB in any case.
 
-<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, translated code, displays, window size, pictures a second, the display at rest and variable refresh; colors, the graphics adapter and SSH from Windows follow below"></p>
+<p align="center"><img src="images/settings-hardware.png" width="520" alt="The Hardware tab of a VM's settings: processors, memory, large pages, translated code, displays, window size, pictures a second and the display at rest; variable refresh, colors, the graphics adapter and SSH from Windows follow below"></p>
 
 **Shaders.** Each Metal shader of macOS and its apps is translated and compiled for your graphics adapter the first time it draws. vMac-M keeps the results in `cache\graphics` of its data folder and has those of earlier starts ready in the background as a VM starts, so that windows and animations do not wait for them a second time. A new graphics driver compiles them anew.
 
@@ -250,8 +250,9 @@ What you copy in Windows, macOS pastes, and the other way round, in every runnin
 - A program that deletes a file it still has open can go on reading and writing it. macOS no longer tells it the file's size: its driver asks for that by the file's name.
 - Programs map files to memory, as Xcode, Swift and databases do. Builds in shared folders work as on the Mac's own disk.
 - Changes in macOS show in Windows at once; changes in Windows show in macOS within a second, as long as macOS keeps what it knows of a file.
+- What a program wrote is on its way to the drive when the program closes the file, as on a Mac. A program that asks macOS to wait until the drive holds its data for good gets that wait.
 
-macOS reads and writes a shared folder at about 50 MB/s. A large build is quicker on macOS's own disk.
+macOS reads a shared folder at about 110 MB/s and writes it at about 85. A large build is quicker on macOS's own disk.
 
 ## Copying files, and pictures of the screen
 
@@ -463,6 +464,23 @@ The file grows to 4 GB, and only while its drive keeps 8 GB free; a drive with l
 Clones, snapshots, archives and backups leave the file out: each VM builds its own. The VMs of jobs, which go with their jobs, share one file for each template, so that a job starts with what the jobs before it translated.
 
 **Settings > Hardware > Translated code**, or `vmacmctl set VM --keep-code off`, turns it off and deletes the file. **Disk cleanup** deletes the files of the VMs that are shut down where you check **Translated code**: QEMU then translates everything again, once.
+
+## Large pages
+
+Windows keeps memory in pages of 4 KB, and your PC's processor looks up where each page lies. It remembers a few thousand of these lookups; a VM with 16 GB of memory has four million pages, so the processor looks pages up again and again while macOS runs. A large page of 2 MB takes the place of 512 small ones.
+
+QEMU takes large pages for a VM's memory, for the code it translated and for its jump tables where your Windows account has the right "Lock pages in memory". On the test PC, a build of an app of 13 source files then takes 4.5 seconds, not 5.0; a folder is copied and compared in 1.4 seconds, not 1.5; and 3000 small programs start in 4.6 seconds, not 4.8. Compressing files and work in a database take as long as before.
+
+Your account gets the right from `vmacmsrvctl large-pages on`, which asks for administrator rights, or from Windows' Local Security Policy (**Local Policies > User Rights Assignment > Lock pages in memory**). Sign out of Windows and in again afterwards: only sessions that begin after the change have the right. `vmacmsrvctl large-pages` says whether your session has it and how much memory of each running VM lies in large pages; `vmacmsrvctl large-pages off` takes the right away again.
+
+What to know about them:
+
+- Windows gives a VM all of its large pages as it starts and never moves them to the page file. A VM of 16 GB then holds 16 GB of the PC's memory, and 3.75 GB more for translated code, from its start to its end.
+- QEMU takes them only while that leaves Windows an eighth of the PC's memory, 4 GB at least. With less free, and where Windows finds no large pages, the VM starts in pages of 4 KB as before, and QEMU's log says so (`data\vms\NAME\logs\qemu.log`).
+- A VM's start takes a second or two longer: Windows looks for the pages in that time.
+- A VM that vMac-M's service starts runs in Windows' system account, which has the right.
+
+**Settings > Hardware > Large pages**, or `vmacmctl set VM --large-pages off`, keeps one VM out of them. `vmacmctl list VM -i` shows how much of a running VM's memory lies in large pages.
 
 ## Free memory
 

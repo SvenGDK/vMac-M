@@ -1,0 +1,364 @@
+Large pages for the guest's memory and the jump caches.
+
+The host's processor translates each address that QEMU uses through its own TLB, which holds a
+few thousand pages. A guest with 16 GiB has four million pages of 4 KiB; emulated code reaches
+its memory through QEMU's software TLB and jumps through each vCPU's jump cache, and every such
+access can miss the host's TLB and walk the host's page tables. The code store has been in large
+pages of 2 MiB since patch 0001, where the account may lock pages in memory. The same now holds
+for:
+
+- The guest's RAM (util/oslib-win32.c, qemu_win32_ram_alloc): a section made with SEC_LARGE_PAGES
+  and mapped with FILE_MAP_LARGE_PAGES. The graphics library maps single pages of 4 KiB of that
+  section into other address ranges; Windows 11 allows such views of a large-page section, and
+  QEMU tries one before it takes the section (qemu_win32_views_small_pages). Where Windows
+  refuses, the RAM is in small pages as before.
+- Each vCPU's jump cache (accel/tcg/cpu-exec.c, tb_jmp_cache_alloc), 2.6 MiB that every jump to
+  an address that translated code computes reads.
+
+QEMU takes large pages only while Windows keeps an eighth of the PC's memory, 4 GiB at least,
+after them (qemu_win32_memory_to_lock): Windows never writes them to the page file. The variable
+QEMU_LARGE_PAGES chooses: unset or "on" for all three uses, "off" for none, "code" or "ram" for
+one. QEMU's log says which the guest's memory got.
+
+Measured with the finished build in four starts of macOS, two without large pages and two with
+all three, kept code in use: 13 source files compile and link in 5.0 and in 4.5 s; a folder is
+copied and compared in 1.5 and in 1.4 s; 3000 programs start in 4.8 and in 4.6 s; a shell starts
+a program 400 times in 5.0 and in 4.7 s; a JavaScript program takes 0.36 and 0.35 s. gzip, SQLite
+and unpacking archives take the same. With the code store alone in large pages, as before this
+patch where the account had the right, a development build stood between the two. The start
+command returns after 2.3 to 2.6 s, not 1.7: Windows looks for 16 GiB of large pages in that time.
+
+Checked: a guest of 16 GiB has 19.7 GiB in large pages (its memory and the code store), and the
+graphics device maps its pages of that memory as before. A guest too large for the memory that is
+free starts in small pages and says so in the log; QEMU_LARGE_PAGES=off leaves none.
+
+Part of vMac-M by SvenGDK, Copyright (C) 2026 SvenGDK, under the license of the code it changes.
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index d86a3eb..a38115d 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -1158,6 +1158,35 @@ int cpu_exec(CPUState *cpu)
+     return excp;
+ }
+ 
++/*
++ * A vCPU's jump cache. Each jump to an address that translated code computes
++ * reads one of its 131,072 entries: in large pages, where Windows gives them,
++ * the processor has the page of every entry at hand.
++ */
++static CPUJumpCache *tb_jmp_cache_alloc(void)
++{
++#ifdef _WIN32
++    CPUJumpCache *jc = qemu_win32_large_alloc(sizeof(CPUJumpCache));
++
++    if (jc) {
++        jc->large_pages = true;
++        return jc;
++    }
++#endif
++    return g_new0(CPUJumpCache, 1);
++}
++
++static void tb_jmp_cache_free(CPUJumpCache *jc)
++{
++#ifdef _WIN32
++    if (jc->large_pages) {
++        qemu_win32_large_free(jc);
++        return;
++    }
++#endif
++    g_free(jc);
++}
++
+ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+ {
+     static bool tcg_target_initialized;
+@@ -1193,7 +1222,7 @@ bool tcg_exec_realizefn(CPUState *cpu, Error **errp)
+         cpu->neg.f64_inf[i / 2] = 0x7ff0000000000000ull;
+     }
+ 
+-    cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
++    cpu->tb_jmp_cache = tb_jmp_cache_alloc();
+     cpu->neg.jmp_cache = cpu->tb_jmp_cache->array;
+     cpu->neg.jmp_gen[0] = tb_jmp_cache_new_gen(cpu->tb_jmp_cache);
+     cpu->neg.jmp_gen[1] = tb_jmp_cache_new_gen(cpu->tb_jmp_cache);
+@@ -1214,5 +1243,5 @@ void tcg_exec_unrealizefn(CPUState *cpu)
+ #endif /* !CONFIG_USER_ONLY */
+ 
+     tlb_destroy(cpu);
+-    g_free_rcu(cpu->tb_jmp_cache, rcu);
++    call_rcu(cpu->tb_jmp_cache, tb_jmp_cache_free, rcu);
+ }
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index 45f9bee..40ea351 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -60,6 +60,8 @@ typedef struct CPUJumpCacheEntry {
+ 
+ typedef struct CPUJumpCache {
+     struct rcu_head rcu;
++    /* In large pages of Windows: the entries are read at every jump. */
++    bool large_pages;
+     CPUJumpCacheEntry array[TB_JMP_CACHE_SIZE];
+     /* The number of the page each entry's TB is in; the vCPU's alone. */
+     uint32_t page[TB_JMP_CACHE_SIZE];
+diff --git a/include/system/os-win32.h b/include/system/os-win32.h
+index 08d3212..94721a8 100644
+--- a/include/system/os-win32.h
++++ b/include/system/os-win32.h
+@@ -282,6 +282,23 @@ void *qemu_win32_ram_alloc(size_t size, uint64_t *align, HANDLE *h,
+                            Error **errp);
+ void qemu_win32_map_free(void *ptr, HANDLE h, Error **errp);
+ 
++/*
++ * The size of a large page where this process may have them for @use ("code",
++ * the translated code, or "ram", the guest's memory), else 0: Windows gives
++ * large pages to an account with the right to lock pages in memory, and
++ * QEMU_LARGE_PAGES in the environment turns them off ("off") or leaves them
++ * to one use ("code", "ram").
++ */
++size_t qemu_win32_large_page_size(const char *use);
++/* Whether @size bytes can stay in memory for good, with room left for Windows. */
++bool qemu_win32_memory_to_lock(uint64_t size);
++/*
++ * @size bytes of zeros in large pages for a table that translated code reads
++ * all the time ("code"), or NULL; qemu_win32_large_free() gives them back.
++ */
++void *qemu_win32_large_alloc(size_t size);
++void qemu_win32_large_free(void *ptr);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/tcg/region.c b/tcg/region.c
+index 022bc8e..fda0b0d 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -638,29 +638,11 @@ static int alloc_code_gen_buffer(size_t tb_size, int splitwx, Error **errp)
+     return PROT_READ | PROT_WRITE;
+ }
+ #elif defined(_WIN32)
+-/* Whether the process can allocate large pages. */
+-static bool enable_large_pages(void)
++/* Whether the code store is in large pages, which stay in memory for good. */
++static bool enable_large_pages(size_t size)
+ {
+-    TOKEN_PRIVILEGES privileges = {
+-        .PrivilegeCount = 1,
+-        .Privileges[0].Attributes = SE_PRIVILEGE_ENABLED,
+-    };
+-    bool ok = false;
+-    HANDLE token;
+-
+-    if (!GetLargePageMinimum() ||
+-        !OpenProcessToken(GetCurrentProcess(),
+-                          TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+-        return false;
+-    }
+-    if (LookupPrivilegeValue(NULL, SE_LOCK_MEMORY_NAME,
+-                             &privileges.Privileges[0].Luid) &&
+-        AdjustTokenPrivileges(token, FALSE, &privileges, 0, NULL, NULL)) {
+-        /* It succeeds where the user doesn't have the privilege, too. */
+-        ok = GetLastError() == ERROR_SUCCESS;
+-    }
+-    CloseHandle(token);
+-    return ok;
++    return qemu_win32_large_page_size("code") &&
++           qemu_win32_memory_to_lock(size);
+ }
+ 
+ /*
+@@ -716,7 +698,7 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+      * nothing in a process, as a rule, and next to nothing before.
+      */
+     buf = NULL;
+-    for (int large = enable_large_pages(); !buf && large >= 0; large--) {
++    for (int large = enable_large_pages(size); !buf && large >= 0; large--) {
+         size_t room;
+ 
+         region.large_pages = large;
+diff --git a/util/oslib-win32.c b/util/oslib-win32.c
+index 6d2d161..d20804a 100644
+--- a/util/oslib-win32.c
++++ b/util/oslib-win32.c
+@@ -34,6 +34,7 @@
+ #include "qemu/sockets.h"
+ #include "qemu/cutils.h"
+ #include "qemu/error-report.h"
++#include "qemu/units.h"
+ #include <malloc.h>
+ 
+ static int get_allocation_granularity(void)
+@@ -894,6 +895,158 @@ void *qemu_win32_map_alloc(size_t size, HANDLE *h, Error **errp)
+     return bits;
+ }
+ 
++size_t qemu_win32_large_page_size(const char *use)
++{
++    static int may = -1;
++    const char *choice = g_getenv("QEMU_LARGE_PAGES");
++
++    if (choice && *choice && strcmp(choice, "on") && strcmp(choice, use)) {
++        return 0;
++    }
++    if (may < 0) {
++        TOKEN_PRIVILEGES privileges = {
++            .PrivilegeCount = 1,
++            .Privileges[0].Attributes = SE_PRIVILEGE_ENABLED,
++        };
++        HANDLE token;
++
++        may = 0;
++        if (GetLargePageMinimum() &&
++            OpenProcessToken(GetCurrentProcess(),
++                             TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
++            if (LookupPrivilegeValue(NULL, SE_LOCK_MEMORY_NAME,
++                                     &privileges.Privileges[0].Luid) &&
++                AdjustTokenPrivileges(token, FALSE, &privileges, 0, NULL,
++                                      NULL)) {
++                /* It succeeds where the account lacks the right, too. */
++                may = GetLastError() == ERROR_SUCCESS;
++            }
++            CloseHandle(token);
++        }
++    }
++    return may ? GetLargePageMinimum() : 0;
++}
++
++/*
++ * Large pages are never paged out: Windows and its programs keep an eighth of
++ * the PC's memory, 4 GiB at least, of what is free now.
++ */
++bool qemu_win32_memory_to_lock(uint64_t size)
++{
++    MEMORYSTATUSEX mem = { .dwLength = sizeof(mem) };
++
++    if (!GlobalMemoryStatusEx(&mem)) {
++        return false;
++    }
++    return mem.ullAvailPhys >= size &&
++           mem.ullAvailPhys - size >= MAX(mem.ullTotalPhys / 8, 4 * GiB);
++}
++
++void *qemu_win32_large_alloc(size_t size)
++{
++    size_t page = qemu_win32_large_page_size("code");
++
++    if (!page) {
++        return NULL;
++    }
++    return VirtualAlloc(NULL, ROUND_UP(size, page),
++                        MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES,
++                        PAGE_READWRITE);
++}
++
++void qemu_win32_large_free(void *ptr)
++{
++    VirtualFree(ptr, 0, MEM_RELEASE);
++}
++
++/*
++ * Whether a single small page of a section of large pages maps on its own, at
++ * a place reserved for it, as a device's library views pages of the guest
++ * (reims-vgpu, MapViewOfFile3 into a placeholder).  Windows 11 does it;
++ * Microsoft's description of SEC_LARGE_PAGES allows only views of whole large
++ * pages, so an older Windows may refuse.
++ */
++static bool qemu_win32_views_small_pages(HANDLE section)
++{
++    typedef PVOID (WINAPI *Alloc2)(HANDLE, PVOID, SIZE_T, ULONG, ULONG,
++                                   void *, ULONG);
++    typedef PVOID (WINAPI *Map3)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T,
++                                 ULONG, ULONG, void *, ULONG);
++    HMODULE base = GetModuleHandleA("kernelbase.dll");
++    Alloc2 alloc2 = base ? (void *)GetProcAddress(base, "VirtualAlloc2") : NULL;
++    Map3 map3 = base ? (void *)GetProcAddress(base, "MapViewOfFile3") : NULL;
++    size_t page = qemu_real_host_page_size();
++    void *place, *view;
++
++    if (!alloc2 || !map3) {
++        return false;
++    }
++    place = alloc2(NULL, NULL, page, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
++                   PAGE_NOACCESS, NULL, 0);
++    if (!place) {
++        return false;
++    }
++    /* Its second page: no start of a large one. */
++    view = map3(section, NULL, place, page, page, MEM_REPLACE_PLACEHOLDER,
++                PAGE_READWRITE, NULL, 0);
++    if (!view) {
++        VirtualFree(place, 0, MEM_RELEASE);
++        return false;
++    }
++    UnmapViewOfFile(view);
++    return true;
++}
++
++/*
++ * The guest's RAM in large pages: a section of them, which Windows fills with
++ * memory at once, and a view of it in large pages. Other views of the section
++ * may be of small pages, at any page of it, as a device's library maps single
++ * pages of the guest. NULL where the account may not lock pages, where the
++ * PC has too little memory free, where Windows finds no large pages for all
++ * of it, and where it maps no small page of them: the RAM is of small pages
++ * then.
++ */
++static void *qemu_win32_large_ram_alloc(size_t size, HANDLE *h)
++{
++    size_t page = size >= 64 * MiB ? qemu_win32_large_page_size("ram") : 0;
++    uint64_t whole;
++    HANDLE section;
++    void *ptr;
++
++    if (!page) {
++        return NULL;
++    }
++    whole = ROUND_UP((uint64_t)size, page);
++    if (!qemu_win32_memory_to_lock(whole)) {
++        info_report("The guest's memory is in small pages: large ones would "
++                    "leave Windows too little memory.");
++        return NULL;
++    }
++    section = CreateFileMapping(INVALID_HANDLE_VALUE, NULL,
++                                PAGE_READWRITE | SEC_COMMIT | SEC_LARGE_PAGES,
++                                (DWORD)(whole >> 32), (DWORD)whole, NULL);
++    if (!section) {
++        info_report("The guest's memory is in small pages: Windows has no "
++                    "%" PRIu64 " MiB of large ones (error %lu).",
++                    whole / MiB, GetLastError());
++        return NULL;
++    }
++    ptr = qemu_win32_views_small_pages(section) ?
++          MapViewOfFile(section, FILE_MAP_ALL_ACCESS | FILE_MAP_LARGE_PAGES,
++                        0, 0, whole) : NULL;
++    if (!ptr) {
++        CloseHandle(section);
++        info_report("The guest's memory is in small pages: this Windows maps "
++                    "no views of large ones as the graphics device needs "
++                    "them.");
++        return NULL;
++    }
++    info_report("The guest's memory is in large pages (%" PRIu64 " MiB).",
++                whole / MiB);
++    *h = section;
++    return ptr;
++}
++
+ /*
+  * RAM another mapping can share: a view of a section the paging file backs,
+  * committed whole (SEC_COMMIT, CreateFileMapping's default) as
+@@ -904,8 +1057,11 @@ void *qemu_win32_map_alloc(size_t size, HANDLE *h, Error **errp)
+ void *qemu_win32_ram_alloc(size_t size, uint64_t *align, HANDLE *h,
+                            Error **errp)
+ {
+-    void *ptr = qemu_win32_map_alloc(size, h, errp);
++    void *ptr = qemu_win32_large_ram_alloc(size, h);
+ 
++    if (!ptr) {
++        ptr = qemu_win32_map_alloc(size, h, errp);
++    }
+     if (ptr && align) {
+         *align = MAX(get_allocation_granularity(), getpagesize());
+     }
