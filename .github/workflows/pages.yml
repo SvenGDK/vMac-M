@@ -1,0 +1,64 @@
+# vMac-M by SvenGDK
+# Copyright (C) 2026 SvenGDK
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Publishes the website in the folder www with GitHub Pages: at every push to main that changes it, once a day,
+# and when started by hand. Before it uploads the folder, it writes the newest release into www/release.json,
+# from which the pages show its version, size, date and SHA-256.
+# Once, in the repository's Settings > Pages, set Source to "GitHub Actions".
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'www/**'
+      - '.github/workflows/pages.yml'
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One publication at a time; one that runs finishes before the next starts.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Write the newest release into release.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Without a release, or where GitHub does not answer, the release.json of the repository stays.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '{
+                version: (.tag_name | ltrimstr("v")), date: .published_at, page: .html_url
+              } + ([.assets[] | select(.name | endswith("Setup.exe")) | {size, digest, url: .browser_download_url}] | first // {})' \
+              > "$RUNNER_TEMP/release.json"; then
+            mv "$RUNNER_TEMP/release.json" www/release.json
+          fi
+          cat www/release.json
+
+      - name: Set up GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload the folder www
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: www
+
+      - name: Publish it
+        id: deployment
+        uses: actions/deploy-pages@v5
