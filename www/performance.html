@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How fast vMac-M runs macOS on a PC: benchmarks | vMac-M</title>
+<meta name="description" content="Measured speeds of macOS in vMac-M: start, programs, disk, shared folders and video on the GPU, and the 35 changes to QEMU and 24 to Reims behind them.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/performance.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="How fast vMac-M runs macOS on a PC">
+<meta property="og:description" content="Measured speeds of macOS in vMac-M: start, programs, disk, shared folders and video on the GPU, and the 35 changes to QEMU and 24 to Reims behind them.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/performance.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/performance.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: How fast macOS runs: start, programs, disk and video, before and after">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="How fast vMac-M runs macOS on a PC">
+<meta name="twitter:description" content="Measured speeds of macOS in vMac-M: start, programs, disk, shared folders and video on the GPU, and the 35 changes to QEMU and 24 to Reims behind them.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/performance.jpg">
+<meta name="twitter:image:alt" content="vMac-M: How fast macOS runs: start, programs, disk and video, before and after">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/performance.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Performance","item":"https://svengdk.github.io/vMac-M/performance.html"}]},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/performance.html#webpage","url":"https://svengdk.github.io/vMac-M/performance.html","name":"How fast vMac-M runs macOS on a PC: benchmarks | vMac-M","description":"Measured speeds of macOS in vMac-M: start, programs, disk, shared folders and video on the GPU, and the 35 changes to QEMU and 24 to Reims behind them.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/performance.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/performance.html#breadcrumb"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html" aria-current="page">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html" aria-current="page">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Performance</li></ol></nav>
+
+<h1>How fast <span class="serif">macOS runs</span></h1>
+<p class="lead">An emulated processor is much slower than a real one, and vMac-M&#8217;s changes to QEMU and Reims close a large part of that gap. Each number on this page comes from a test on the same PC.</p>
+
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#benchmarks">Before and after</a></li><li><a href="#translated-code">Translated code</a></li><li><a href="#disk">Disk</a></li><li><a href="#shared-folders">Shared folders</a></li><li><a href="#large-pages">Large pages</a></li><li><a href="#floating-point">Floating point and vectors</a></li><li><a href="#graphics">Graphics requests</a></li><li><a href="#video">Video</a></li><li><a href="#qemu">Changes to QEMU</a></li><li><a href="#reims">Changes to Reims</a></li><li><a href="#metal2vulkan">Changes to metal2vulkan</a></li></ol></details></aside><div class="doc-body"><h2 id="benchmarks" data-toc="Before and after">Before and after</h2>
+<p>Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in the same VM with 12 processors and 16 GB of memory. <em>Before</em> is the QEMU of Reims without any of vMac-M&#8217;s changes.</p>
+<figure class="chart" aria-labelledby="chart-title">
+  <figcaption>
+    <h3 class="chart-title" id="chart-title">Times as fast as before</h3>
+    <p class="chart-sub">The same tests with and without vMac-M&#8217;s changes, longest gain first. Point at a bar, or move to it with Tab, for its seconds.</p>
+  </figcaption>
+  <ol class="bars" style="--max:16">
+    <li class="bar" tabindex="0" style="--v:16"><span class="bar-name">Start 3000 small programs</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">16x</span></span><span class="bar-tip" role="tooltip"><b>16 times as fast</b><br><span>74 s before, 4.6 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:6.3"><span class="bar-name">Run a JavaScript program 24 times at once</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">6.3x</span></span><span class="bar-tip" role="tooltip"><b>6.3 times as fast</b><br><span>6.3 s before, 1.0 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:5.9"><span class="bar-name">Copy a folder and compare it</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">5.9x</span></span><span class="bar-tip" role="tooltip"><b>5.9 times as fast</b><br><span>7.7 s before, 1.3 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:5.8"><span class="bar-name">Load five websites at once</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">5.8x</span></span><span class="bar-tip" role="tooltip"><b>5.8 times as fast</b><br><span>57 s before, 9.8 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:4.7"><span class="bar-name">Find out what a picture shows (machine learning)</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">4.7x</span></span><span class="bar-tip" role="tooltip"><b>4.7 times as fast</b><br><span>4.7 s before, 1.0 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:3.8"><span class="bar-name">Run a JavaScript program</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">3.8x</span></span><span class="bar-tip" role="tooltip"><b>3.8 times as fast</b><br><span>1.2 s before, 0.32 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:3.7"><span class="bar-name">Start macOS, until its first screen shows</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">3.7x</span></span><span class="bar-tip" role="tooltip"><b>3.7 times as fast</b><br><span>161 s before, 44 s with vMac-M</span></span></li>
+    <li class="bar" tabindex="0" style="--v:2.2"><span class="bar-name">Unpack 24 archives at once</span><span class="bar-track"><span class="bar-fill"></span><span class="bar-val">2.2x</span></span><span class="bar-tip" role="tooltip"><b>2.2 times as fast</b><br><span>26 s before, 12 s with vMac-M</span></span></li>
+  </ol>
+  <div class="chart-axis" aria-hidden="true"><span></span><ol><li style="left:0%">0</li><li style="left:25%">4</li><li style="left:50%">8</li><li style="left:75%">12</li><li style="left:100%">16x</li></ol></div>
+</figure>
+<div class="table-wrap"><table class="table--stack">
+  <caption>The measurements of the chart</caption>
+  <thead><tr><th>Test</th><th class="num">Before</th><th class="num">vMac-M</th><th class="num">Times as fast</th></tr></thead>
+  <tbody>
+    <tr><th>Start macOS, until its first screen shows</th><td class="num" data-label="Before">161 s</td><td class="num" data-label="vMac-M">44 s</td><td class="num" data-label="Times as fast">3.7</td></tr>
+    <tr><th>Load five websites at once</th><td class="num" data-label="Before">57 s</td><td class="num" data-label="vMac-M">9.8 s</td><td class="num" data-label="Times as fast">5.8</td></tr>
+    <tr><th>Run a JavaScript program</th><td class="num" data-label="Before">1.2 s</td><td class="num" data-label="vMac-M">0.32 s</td><td class="num" data-label="Times as fast">3.8</td></tr>
+    <tr><th>Run it 24 times at once</th><td class="num" data-label="Before">6.3 s</td><td class="num" data-label="vMac-M">1.0 s</td><td class="num" data-label="Times as fast">6.3</td></tr>
+    <tr><th>Start 3000 small programs</th><td class="num" data-label="Before">74 s</td><td class="num" data-label="vMac-M">4.6 s</td><td class="num" data-label="Times as fast">16</td></tr>
+    <tr><th>Unpack 24 archives at once</th><td class="num" data-label="Before">26 s</td><td class="num" data-label="vMac-M">12 s</td><td class="num" data-label="Times as fast">2.2</td></tr>
+    <tr><th>Copy a folder and compare it</th><td class="num" data-label="Before">7.7 s</td><td class="num" data-label="vMac-M">1.3 s</td><td class="num" data-label="Times as fast">5.9</td></tr>
+    <tr><th>Find out what a picture shows (machine learning)</th><td class="num" data-label="Before">4.7 s</td><td class="num" data-label="vMac-M">1.0 s</td><td class="num" data-label="Times as fast">4.7</td></tr>
+  </tbody>
+</table></div>
+<p>Safari opens in about 5 seconds, and a new window of a running Safari in 2. So when you&#8217;re done in Safari, close its window but don&#8217;t quit it.</p>
+
+<h2 id="translated-code" data-toc="Translated code">Translated code that stays</h2>
+<p>A program takes longest the first time it runs after a start of the VM, because QEMU translates its code first. vMac-M keeps the translated code of each VM on the drive, up to 4 GB, and takes it from there the next time. A start of macOS then spends 11 seconds of processor time on translation, not 40, and the first run of a JavaScript program takes 0.55 seconds, not 0.68. The start itself takes as long as before, 36 seconds until the Dock: macOS&#8217;s processors have other work in that time.</p>
+<p>Before QEMU takes a piece from the file, it compares macOS&#8217;s code byte for byte and checks the piece&#8217;s checksum, and it translates one piece in 2048 anew to compare the two.</p>
+
+<h2 id="disk" data-toc="Disk">Disk</h2>
+<div class="stats">
+  <div class="stat"><span class="stat-value">12,400</span><span class="stat-label">reads of 4 KB a second from macOS&#8217;s disk</span><span class="stat-delta">51,500 with eight programs at once</span></div>
+  <div class="stat"><span class="stat-value">1,550<small>MB/s</small></span><span class="stat-label">reading a 3 GB file that Windows doesn&#8217;t hold in memory, from an NVMe drive</span><span class="stat-delta">460 MB/s from a SATA SSD</span></div>
+  <div class="stat"><span class="stat-value">7.2<small>s</small></span><span class="stat-label">for a database that keeps each of 1,500 changes safe</span></div>
+</div>
+<p class="mt">The disk has a thread of its own that hands Windows macOS&#8217;s requests as they come and tells macOS itself when one is done. What macOS deletes gives its room back to Windows.</p>
+
+<h2 id="shared-folders" data-toc="Shared folders">Shared folders</h2>
+<p>macOS reads a large file from a folder of Windows at 109&nbsp;MB/s and writes one at 86&nbsp;MB/s. Copying 4,568 small files into the folder takes 54 seconds. A large build is quicker on macOS&#8217;s own disk.</p>
+
+<h2 id="large-pages" data-toc="Large pages">Large pages</h2>
+<p>Where your Windows account may lock pages in memory, macOS&#8217;s memory, QEMU&#8217;s translated code and its jump tables lie in pages of 2 MB. <code>vmacmsrvctl large-pages on</code> gives your account that right; sign out of Windows and in again afterwards. The table at the top is without it.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Test</th><th class="num">Pages of 4 KB</th><th class="num">Large pages</th></tr></thead>
+  <tbody>
+    <tr><th>Build an app of 13 source files</th><td class="num" data-label="Pages of 4 KB">4.7 s</td><td class="num" data-label="Large pages">4.4 s</td></tr>
+    <tr><th>Copy a folder and compare it</th><td class="num" data-label="Pages of 4 KB">1.3 s</td><td class="num" data-label="Large pages">1.2 s</td></tr>
+    <tr><th>Start 3000 small programs</th><td class="num" data-label="Pages of 4 KB">4.6 s</td><td class="num" data-label="Large pages">4.2 s</td></tr>
+  </tbody>
+</table></div>
+<p>Compressing files and work in a database take the same time. A VM in large pages holds its memory, and 3.75 GB more for translated code, from its start to its end.</p>
+
+<h2 id="floating-point" data-toc="Floating point and vectors">Floating point and vectors</h2>
+<p>A program that computes with floating-point numbers runs about three times as fast as before QEMU patch 0030.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Test</th><th class="num">Before</th><th class="num">Now</th></tr></thead>
+  <tbody>
+    <tr><th>A step of a simulation of nine bodies</th><td class="num" data-label="Before">9.5 ms</td><td class="num" data-label="Now">3.4 ms</td></tr>
+    <tr><th>A picture of the Mandelbrot set</th><td class="num" data-label="Before">9.2 ms</td><td class="num" data-label="Now">2.2 ms</td></tr>
+    <tr><th>A filter over 100,000 samples</th><td class="num" data-label="Before">34.4 ms</td><td class="num" data-label="Now">7.3 ms</td></tr>
+    <tr><th>Pictures Core Graphics draws in the same time</th><td class="num" data-label="Before">86</td><td class="num" data-label="Now">144</td></tr>
+    <tr><th>A table lookup on 16 bytes</th><td class="num" data-label="Before">14.8 ns</td><td class="num" data-label="Now">1.2 ns</td></tr>
+    <tr><th>Zero 64 MB of memory</th><td class="num" data-label="Before">9.6 ms</td><td class="num" data-label="Now">4.5 ms</td></tr>
+    <tr><th>Copy 4 KB of memory</th><td class="num" data-label="Before">282 ns</td><td class="num" data-label="Now">193 ns</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="graphics" data-toc="Graphics requests">Graphics requests</h2>
+<p>A request that an app waits for goes from macOS to the graphics card and back in 0.16&nbsp;ms. A compute pass takes 184&nbsp;&micro;s, not 239, and 1 MiB goes into a texture and back in 347&nbsp;&micro;s, not 415.</p>
+<p>While apps open and windows move, macOS sends 20 to 40 requests a second and spends 4 to 9&nbsp;ms on building each; QEMU and Reims pass one on in 1 to 3&nbsp;ms, and a finished frame is on its way to the screen 0.5 to 2&nbsp;ms later. The time of macOS&#8217;s drawing is the time its processors take. <a href="developers.html#graphics-trace"><code>vmacmctl graphics-trace</code></a> shows these times for your own VM.</p>
+
+<h2 id="video" data-toc="Video">Video encoding and playback</h2>
+<p>macOS&#8217;s encoders for H.264 and HEVC run on the PC&#8217;s graphics adapter. Measured in the same VM with macOS&#8217;s own encoder, VideoToolbox, 150 frames each, every picture decoded again and compared with its source. Pictures a second:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Video</th><th class="num">Emulated processor</th><th class="num">GeForce RTX 4080 SUPER</th><th class="num">Intel UHD Graphics 770</th></tr></thead>
+  <tbody>
+    <tr><th>H.264, 1920x1080</th><td class="num" data-label="Emulated processor">10</td><td class="num" data-label="GeForce RTX 4080 SUPER">165</td><td class="num" data-label="Intel UHD Graphics 770">137</td></tr>
+    <tr><th>HEVC, 1920x1080</th><td class="num" data-label="Emulated processor">1.7</td><td class="num" data-label="GeForce RTX 4080 SUPER">169</td><td class="num" data-label="Intel UHD Graphics 770">131</td></tr>
+    <tr><th>HEVC with 10 bits, 1920x1080</th><td class="num" data-label="Emulated processor"></td><td class="num" data-label="GeForce RTX 4080 SUPER">204</td><td class="num" data-label="Intel UHD Graphics 770">112</td></tr>
+    <tr><th>H.264, 3840x2160</th><td class="num" data-label="Emulated processor"></td><td class="num" data-label="GeForce RTX 4080 SUPER">83</td><td class="num" data-label="Intel UHD Graphics 770">57</td></tr>
+    <tr><th>HEVC, 3840x2160</th><td class="num" data-label="Emulated processor"></td><td class="num" data-label="GeForce RTX 4080 SUPER">109</td><td class="num" data-label="Intel UHD Graphics 770">61</td></tr>
+  </tbody>
+</table></div>
+<p>AV1, for which macOS has no encoder of its own, runs at 206 pictures a second in 1920x1080 and 106 in 3840x2160 on the RTX 4080 SUPER. The UHD Graphics 770 has no AV1 encoder; GeForce RTX 40, Radeon RX 7000, Intel Arc and later have one.</p>
+<p>The adapter also decodes the videos, and a picture stays in its memory until it shows. Pictures a second that a test program in macOS decoded and drew on the RTX 4080 SUPER, in a VM with 6 processors:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Video</th><th class="num">1920x1080</th><th class="num">3840x2160</th></tr></thead>
+  <tbody>
+    <tr><th>H.264</th><td class="num" data-label="1920x1080">274</td><td class="num" data-label="3840x2160">141</td></tr>
+    <tr><th>HEVC with 10 bits</th><td class="num" data-label="1920x1080">291</td><td class="num" data-label="3840x2160">199</td></tr>
+    <tr><th>AV1</th><td class="num" data-label="1920x1080">345</td><td class="num" data-label="3840x2160">181</td></tr>
+    <tr><th>AV1 with 10 bits</th><td class="num" data-label="1920x1080">383</td><td class="num" data-label="3840x2160">228</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="qemu" data-toc="Changes to QEMU">What vMac-M changes in QEMU</h2>
+<p>The changes are in <code>patches\qemu</code> of the repository, and each number comes from the test that depends on the change the most. <em>Before</em> is without the change; where a patch builds on earlier ones, its <em>Before</em> has those. The compiler also optimizes QEMU as a whole, with a profile recorded while macOS ran.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Patch</th><th>What it changes</th><th>Test</th><th class="num">Before</th><th class="num">Now</th></tr></thead>
+  <tbody>
+    <tr><th><code>0001</code> code generator and code store</th><td data-label="What it changes">QEMU keeps 3.75 GB of translated code instead of 1 GB, and empties the oldest parts while macOS runs on. Memory accesses and calls take fewer instructions.</td><td data-label="Test">Run a JavaScript program</td><td class="num" data-label="Before">1.2 s</td><td class="num" data-label="Now">0.32 s</td></tr>
+    <tr><th><code>0002</code> memory and processors</th><td data-label="What it changes">The processors no longer all stop when one of them changes the memory map.</td><td data-label="Test">Wake another thread and wait for it</td><td class="num" data-label="Before">235 &micro;s</td><td class="num" data-label="Now">22 &micro;s</td></tr>
+    <tr><th><code>0003</code> Apple processor</th><td data-label="What it changes">Signed pointers, system calls and interrupts work without a detour through QEMU.</td><td data-label="Test">Start a program</td><td class="num" data-label="Before">71 ms</td><td class="num" data-label="Now">16 ms</td></tr>
+    <tr><th><code>0004</code> vector arithmetic</th><td data-label="What it changes">The vector unit of your PC computes what macOS computes with vectors.</td><td data-label="Test">Multiply and add four numbers</td><td class="num" data-label="Before">16 to 61 ns</td><td class="num" data-label="Now">1.7 ns</td></tr>
+    <tr><th><code>0005</code> virtual Mac</th><td data-label="What it changes">The processor offers what an M1 has, with memory pages of 16 KB, and macOS no longer hangs at the start with sound devices.</td><td data-label="Test">Start macOS</td><td class="num" data-label="Before">161 s</td><td class="num" data-label="Now">44 s</td></tr>
+    <tr><th><code>0006</code> mouse</th><td data-label="What it changes">macOS gets the next movement of the mouse once it followed the one before.</td><td data-label="Test">Longest stop of the pointer while websites load</td><td class="num" data-label="Before">Seconds</td><td class="num" data-label="Now">0.06 s</td></tr>
+    <tr><th><code>0007</code> Windows</th><td data-label="What it changes">Each processor of macOS has a core of its own, the fast cores first, and Windows no longer slows QEMU down to save power.</td><td data-label="Test">How late a short sleep ends</td><td class="num" data-label="Before">Up to 2 ms</td><td class="num" data-label="Now">0.03 ms</td></tr>
+    <tr><th><code>0008</code> disk images</th><td data-label="What it changes">What macOS deletes gives its room back to Windows, and a VM&#8217;s disk can read through a shared one.</td><td data-label="Test">Room a deleted 2 GB file takes on Windows</td><td class="num" data-label="Before">2,055 MB</td><td class="num" data-label="Now">9 MB</td></tr>
+    <tr><th><code>0009</code> shared folders</th><td data-label="What it changes">Folders of Windows in macOS through virtio-fs: owners, permissions, links, extended attributes, and files mapped to memory.</td><td data-label="Test">Read a large file</td><td class="num" data-label="Before"></td><td class="num" data-label="Now">109 MB/s</td></tr>
+    <tr><th><code>0010</code> disks and smart cards</th><td data-label="What it changes">macOS 27 sees disks given to it as internal ones, and the card of a reader of the PC goes into macOS&#8217;s smart card reader.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0011</code> storage daemon</th><td data-label="What it changes">qemu-storage-daemon serves a drive of the PC to a VM.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0012</code> processor speed</th><td data-label="What it changes">The SHA instructions with which macOS checks code signatures run on your PC&#8217;s SHA instructions, and timers no longer wait for QEMU&#8217;s global lock.</td><td data-label="Test">Hash 256 MB with SHA-256</td><td class="num" data-label="Before">1.33 s</td><td class="num" data-label="Now">0.73 s</td></tr>
+    <tr><th><code>0013</code> project folders</th><td data-label="What it changes">The shared folder of projects holds links to project folders anywhere on Windows: Xcode opens a project of Visual Studio where it lies.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0014</code> fewer exits</th><td data-label="What it changes">An instruction that reads or writes a device ends its translated code after it, instead of running again on its own each time. Each processor remembers four times as many jump targets.</td><td data-label="Test">Run a database program (SQLite)</td><td class="num" data-label="Before">3.03 s</td><td class="num" data-label="Now">2.2 s</td></tr>
+    <tr><th><code>0015</code> shorter code</th><td data-label="What it changes">Translated code does its routine steps in fewer instructions.</td><td data-label="Test">Run a JavaScript program 24 times at once</td><td class="num" data-label="Before">1.5 s</td><td class="num" data-label="Now">1.1 s</td></tr>
+    <tr><th><code>0016</code> flags</th><td data-label="What it changes">QEMU works the condition flags out only where something reads them: a comparison and its branch are one comparison and one branch of your PC.</td><td data-label="Test">Unpack 24 archives at once</td><td class="num" data-label="Before">14 s</td><td class="num" data-label="Now">12 s</td></tr>
+    <tr><th><code>0017</code> halted processors</th><td data-label="What it changes">A processor with nothing to do watches for new work for a moment before it sleeps, where it has a core of its own.</td><td data-label="Test">How late a sleep of 0.1 ms ends</td><td class="num" data-label="Before">0.48 ms</td><td class="num" data-label="Now">0.03 ms</td></tr>
+    <tr><th><code>0018</code> corrections</th><td data-label="What it changes">Fixes in shared folders, the smart card reader&#8217;s T=1 protocol, programs with pages of 4 KB, the cores of the service&#8217;s VMs, and the handles of each connection.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0019</code> viewer size</th><td data-label="What it changes">A viewer through QEMU&#8217;s display server gives a VM with no window the size and scale of the PC&#8217;s screen, up to 8192 by 4320 pixels.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0020</code> kept code</th><td data-label="What it changes">QEMU keeps the code it translated in a file of the VM, and translates nothing twice.</td><td data-label="Test">First run of a JavaScript program after a start</td><td class="num" data-label="Before">0.68 s</td><td class="num" data-label="Now">0.55 s</td></tr>
+    <tr><th><code>0021</code> runs of accesses</th><td data-label="What it changes">The first access of a row through one register checks the address for the whole row.</td><td data-label="Test">Start 3000 small programs</td><td class="num" data-label="Before">5.4 s</td><td class="num" data-label="Now">4.2 s</td></tr>
+    <tr><th><code>0022</code> jump cache pages</th><td data-label="What it changes">When macOS maps one page anew, QEMU forgets the jump targets of that page alone.</td><td data-label="Test"></td><td class="num" data-label="Before"></td><td class="num" data-label="Now"></td></tr>
+    <tr><th><code>0023</code> vector arithmetic inline</th><td data-label="What it changes">Translated code computes additions, multiplications and multiply-adds of floating-point vectors itself.</td><td data-label="Test">Find out what a picture shows</td><td class="num" data-label="Before">1.9 s</td><td class="num" data-label="Now">1.5 s</td></tr>
+    <tr><th><code>0024</code> half precision</th><td data-label="What it changes">The vector unit of your PC computes eight numbers of 16 bits together, with the same results and status bits.</td><td data-label="Test">Multiply and add eight numbers of 16 bits</td><td class="num" data-label="Before">54 ns</td><td class="num" data-label="Now">6.0 ns</td></tr>
+    <tr><th><code>0025</code> flushes where needed</th><td data-label="What it changes">When macOS changes a memory map, only the processors that use those addresses stop: 1.3 million stops in a start of macOS, where there were 26.7 million.</td><td data-label="Test">Start 3000 small programs</td><td class="num" data-label="Before">4.9 s</td><td class="num" data-label="Now">4.2 s</td></tr>
+    <tr><th><code>0026</code> large pages</th><td data-label="What it changes">macOS&#8217;s memory, translated code and jump tables lie in pages of 2 MB, where your account may lock pages in memory.</td><td data-label="Test">Build an app of 13 source files</td><td class="num" data-label="Before">5.0 s</td><td class="num" data-label="Now">4.5 s</td></tr>
+    <tr><th><code>0027</code> release and acquire</th><td data-label="What it changes">A slow instruction that ran before every Load-Acquire, 1,890 million times in a start of macOS, now runs after each Store-Release.</td><td data-label="Test">Read a variable that threads share</td><td class="num" data-label="Before">4.6 ns</td><td class="num" data-label="Now">0.9 ns</td></tr>
+    <tr><th><code>0028</code> disk thread</th><td data-label="What it changes">The disk has a thread of its own, which hands Windows the requests as they come and tells macOS itself when one is done.</td><td data-label="Test">Read 4 KB, eight programs at once</td><td class="num" data-label="Before">23,900/s</td><td class="num" data-label="Now">51,500/s</td></tr>
+    <tr><th><code>0029</code> shared folder requests</th><td data-label="What it changes">Threads of the shared folder&#8217;s own take macOS&#8217;s requests to Windows and give macOS the answer.</td><td data-label="Test">Read a large file from a shared folder</td><td class="num" data-label="Before">71 MB/s</td><td class="num" data-label="Now">109 MB/s</td></tr>
+    <tr><th><code>0030</code> floating point inline</th><td data-label="What it changes">Translated code computes with single floating-point numbers on your PC&#8217;s vector unit, and keeps them in its registers.</td><td data-label="Test">A step of a simulation of nine bodies</td><td class="num" data-label="Before">9.5 ms</td><td class="num" data-label="Now">3.4 ms</td></tr>
+    <tr><th><code>0031</code> vector integers inline</th><td data-label="What it changes">Narrowing, table lookups, bit counts and sums of a vector&#8217;s elements, each computed at once.</td><td data-label="Test">Look 16 bytes up in a table</td><td class="num" data-label="Before">14.8 ns</td><td class="num" data-label="Now">1.2 ns</td></tr>
+    <tr><th><code>0032</code> whole registers and zeroing</th><td data-label="What it changes">A vector register moves to and from memory in one piece, and zeroing memory and divisions are instructions of your PC.</td><td data-label="Test">Zero 64 MB of memory</td><td class="num" data-label="Before">9.6 ms</td><td class="num" data-label="Now">4.5 ms</td></tr>
+    <tr><th><code>0033</code> blocks by place</th><td data-label="What it changes">Each processor remembers the code it ran by its place in memory, whichever program it belongs to.</td><td data-label="Test">Table searches while 3000 programs start</td><td class="num" data-label="Before">21.9 million</td><td class="num" data-label="Now">2.2 million</td></tr>
+    <tr><th><code>0034</code> graphics interrupt</th><td data-label="What it changes">The thread that has the graphics card&#8217;s result tells macOS itself, without waking QEMU&#8217;s main thread.</td><td data-label="Test">A compute pass that an app waits for</td><td class="num" data-label="Before">239 &micro;s</td><td class="num" data-label="Now">184 &micro;s</td></tr>
+    <tr><th><code>0035</code> runs at page ends</th><td data-label="What it changes">A copy loop that reads across the end of a memory page stays in its translated code.</td><td data-label="Test">Copy 4 KB of memory</td><td class="num" data-label="Before">282 ns</td><td class="num" data-label="Now">193 ns</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="reims" data-toc="Changes to Reims">What vMac-M changes in Reims</h2>
+<p>Reims is the graphics card in the VM. The changes are in <code>patches\reims</code>.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Patch</th><th>What it gives macOS</th></tr></thead>
+  <tbody>
+    <tr><th><code>0001</code> window</th><td data-label="What it gives macOS">The pointer shows as soon as the mouse moves after typing, and Windows waits for a running macOS as it shuts down.</td></tr>
+    <tr><th><code>0002</code> display</th><td data-label="What it gives macOS">A display that had been off shows its picture again.</td></tr>
+    <tr><th><code>0003</code> VM window</th><td data-label="What it gives macOS">The window carries the VM&#8217;s name and icon, and hides for Coherence while macOS draws on in it.</td></tr>
+    <tr><th><code>0004</code> VM disks</th><td data-label="What it gives macOS">A disk can be an image on top of another, as linked clones and snapshots need, and gives deleted room back.</td></tr>
+    <tr><th><code>0005</code> video in surfaces</th><td data-label="What it gives macOS">A photo that macOS decodes tile by tile shows whole.</td></tr>
+    <tr><th><code>0006</code> Ambrosia</th><td data-label="What it gives macOS"><code>reims-ctl</code> runs vMac-M&#8217;s build of Ambrosia, which comes with the programs, and no other.</td></tr>
+    <tr><th><code>0007</code> shared pool</th><td data-label="What it gives macOS">Pictures reach the GPU almost eight times as fast: 2,400 MB/s instead of 315.</td></tr>
+    <tr><th><code>0008</code> refill after copy</th><td data-label="What it gives macOS">The card takes a window&#8217;s pixels once the GPU&#8217;s drawing has reached its memory.</td></tr>
+    <tr><th><code>0009</code> tile landing</th><td data-label="What it gives macOS">Each tile of a picture that macOS decodes as a grid, such as a HEIC photo, lands where macOS asks.</td></tr>
+    <tr><th><code>0010</code> no cursor in Coherence</th><td data-label="What it gives macOS">Windows&#8217; pointer is the only one over macOS&#8217;s windows.</td></tr>
+    <tr><th><code>0011</code> display rate limit</th><td data-label="What it gives macOS">The display runs at 60 pictures a second, or at the VM&#8217;s setting, so pictures on a 240 Hz screen show evenly.</td></tr>
+    <tr><th><code>0012</code> Metal formats, validation, descriptions</th><td data-label="What it gives macOS">Xcode&#8217;s Device Hub shows an iPhone it draws in 3D, apps run with Metal&#8217;s validation, and every Metal object describes itself in the debugger.</td></tr>
+    <tr><th><code>0013</code> display corrections</th><td data-label="What it gives macOS">A picture shows at once as the display wakes, a 75 Hz screen runs at 75, and the display follows the screen its window is on.</td></tr>
+    <tr><th><code>0014</code> video encoding</th><td data-label="What it gives macOS">The graphics adapter encodes H.264 and HEVC through Direct3D 12 Video Encode: 1920x1080 H.264 at 165 pictures a second in place of 10.</td></tr>
+    <tr><th><code>0015</code> display rest</th><td data-label="What it gives macOS">The display runs at one refresh a second while nobody looks at it.</td></tr>
+    <tr><th><code>0016</code> presentation</th><td data-label="What it gives macOS">Full-screen pictures go straight to the screen with G-SYNC and FreeSync, a window sends only the pixels that changed, and the display shows Display P3 and HDR.</td></tr>
+    <tr><th><code>0017</code> shader cache</th><td data-label="What it gives macOS">The shaders of earlier starts are ready 0.2 s after a VM starts, and macOS waits 0.6 ms at most for one.</td></tr>
+    <tr><th><code>0018</code> Coherence windows</th><td data-label="What it gives macOS">Each window in Coherence has a picture of its own, with its round corners and its shadow.</td></tr>
+    <tr><th><code>0019</code> ray tracing</th><td data-label="What it gives macOS">Metal&#8217;s ray tracing runs on the card&#8217;s ray tracing units: 11.3 billion rays a second through a million triangles on a GeForce RTX 4080 SUPER.</td></tr>
+    <tr><th><code>0020</code> AV1 video</th><td data-label="What it gives macOS">AV1 plays right, film grain included, pictures stay in the card&#8217;s memory, and a card with an AV1 encoder gives macOS one.</td></tr>
+    <tr><th><code>0021</code> mesh shaders</th><td data-label="What it gives macOS">Object and mesh shaders draw on graphics cards that have them.</td></tr>
+    <tr><th><code>0022</code> shader validation</th><td data-label="What it gives macOS">Xcode&#8217;s Shader Validation works, and shows the line of a shader that reads or writes where it may not.</td></tr>
+    <tr><th><code>0023</code> disk thread</th><td data-label="What it gives macOS">The disk has a thread of its own, and the table of where its data lies covers the whole disk, up to 4,096 GB.</td></tr>
+    <tr><th><code>0024</code> request trace</th><td data-label="What it gives macOS"><code>vmacmctl graphics-trace</code> times the graphics requests of a running VM.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="metal2vulkan" data-toc="Changes to metal2vulkan">metal2vulkan, Ambrosia and macOS</h2>
+<p>Reims translates Metal&#8217;s shaders to Vulkan&#8217;s with metal2vulkan. Its changes in <code>patches\metal2vulkan</code> belong to Reims&#8217; patches above:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Patch</th><th>What it adds</th></tr></thead>
+  <tbody>
+    <tr><th><code>0001</code> external drawables</th><td data-label="What it adds">Pictures that Windows&#8217; DXGI shows, and which pixels of a picture a drawing reached</td></tr>
+    <tr><th><code>0002</code> pipeline cache</th><td data-label="What it adds">Compiled shaders that stay from one start to the next</td></tr>
+    <tr><th><code>0003</code> ray tracing</th><td data-label="What it adds">Metal&#8217;s ray tracing over Vulkan&#8217;s ray queries: triangles, boxes, curves, motion</td></tr>
+    <tr><th><code>0004</code> Direct3D 11 planes</th><td data-label="What it adds">Word of each video picture that Direct3D shares, at the moment Windows needs it</td></tr>
+    <tr><th><code>0005</code> mesh shaders</th><td data-label="What it adds">Object and mesh shaders as Vulkan&#8217;s task and mesh shaders</td></tr>
+    <tr><th><code>0006</code> shader validation</th><td data-label="What it adds">The checks of Metal&#8217;s Shader Validation, built into each shader that asks for them</td></tr>
+  </tbody>
+</table></div>
+<p><b>Ambrosia</b>, the firmware that starts macOS, is built from its source code with the changes in <code>patches\ambrosia</code>:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Change</th><th>Test</th><th class="num">Before</th><th class="num">Now</th></tr></thead>
+  <tbody>
+    <tr><th>The kernel&#8217;s calls for its signed pointers are answered in the kernel&#8217;s own code</th><td data-label="Test">Calls of the firmware while 400 programs start</td><td class="num" data-label="Before">55,600/s</td><td class="num" data-label="Now">None</td></tr>
+    <tr><th>Its own LZFSE decoder unpacks the kernel straight to where it runs</th><td data-label="Test">Unpack macOS&#8217;s kernel</td><td class="num" data-label="Before">1.16 s</td><td class="num" data-label="Now">0.43 s</td></tr>
+    <tr><th>It reads the kernel&#8217;s symbols once</th><td data-label="Test">Prepare the graphics driver for the kernel</td><td class="num" data-label="Before">0.73 s</td><td class="num" data-label="Now">under 0.1 s</td></tr>
+    <tr><th>All of these</th><td data-label="Test">From QEMU&#8217;s start to macOS&#8217;s kernel</td><td class="num" data-label="Before">3.0 s</td><td class="num" data-label="Now">1.4 s</td></tr>
+  </tbody>
+</table></div>
+<p><b>macOS</b> gets three settings before its first start: sleep is off, because the VM can&#8217;t wake up; the screen saver is off, for new accounts too, because it keeps several processors busy; and macOS doesn&#8217;t download its updates, which it can&#8217;t install in the VM and which take 10 GB and more.</p>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

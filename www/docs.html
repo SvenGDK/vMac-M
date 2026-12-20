@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>vMac-M documentation: guides, commands and reference | vMac-M</title>
+<meta name="description" content="vMac-M's documentation: every feature, every command of vmacmctl and vmacmsrvctl, the PowerShell module, CI, the editors, and building from source.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/docs.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M documentation">
+<meta property="og:description" content="vMac-M's documentation: every feature, every command of vmacmctl and vmacmsrvctl, the PowerShell module, CI, the editors, and building from source.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/docs.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/docs.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: Every feature and command: the guide, the commands, CI and the editors">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M documentation">
+<meta name="twitter:description" content="vMac-M's documentation: every feature, every command of vmacmctl and vmacmsrvctl, the PowerShell module, CI, the editors, and building from source.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/docs.jpg">
+<meta name="twitter:image:alt" content="vMac-M: Every feature and command: the guide, the commands, CI and the editors">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/docs.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Documentation","item":"https://svengdk.github.io/vMac-M/docs.html"}]},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/docs.html#webpage","url":"https://svengdk.github.io/vMac-M/docs.html","name":"vMac-M documentation: guides, commands and reference | vMac-M","description":"vMac-M's documentation: every feature, every command of vmacmctl and vmacmsrvctl, the PowerShell module, CI, the editors, and building from source.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/docs.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/docs.html#breadcrumb"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html" aria-current="page">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html" aria-current="page">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Documentation</li></ol></nav>
+
+<h1>Documentation</h1>
+<p class="lead">The guides live in the repository beside the source code, so they change with it. This page points to each, and lists the commands you use most.</p>
+
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#guides">Guides</a></li><li><a href="#site">On this site</a></li><li><a href="#commands">Commands you use most</a></li><li><a href="#keys">Keys</a></li><li><a href="#files">Files and folders</a></li></ol></details></aside><div class="doc-body"><h2 id="guides" data-toc="Guides">Guides</h2>
+<div class="doc-links">
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/README.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v14H6a2 2 0 0 0-2 2.5Z"/><path d="M4 19.5A2 2 0 0 0 6 21h14"/><path d="M8.5 7h7M8.5 10.5h5"/></svg></span><h3>Overview</h3></div><p>What vMac-M does, what it needs, the installation, everyday use, and what works and what doesn&#8217;t.</p><span class="path">README.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/GUIDE.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 6H21M8.5 12H21M8.5 18H21M4 6h.01M4 12h.01M4 18h.01"/></svg></span><h3>Guide</h3></div><p>Each feature in detail: views, Coherence, sharing, VMs, devices, video, system tools, and where vMac-M keeps what.</p><span class="path">docs/GUIDE.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m7 9 3 3-3 3"/><path d="M12.5 15H17"/></svg></span><h3>Commands</h3></div><p>Every command and option of <code>vmacmctl</code> and <code>vmacmsrvctl</code>, the PowerShell module&#8217;s 105 cmdlets, and the commands in WSL.</p><span class="path">docs/CLI.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CI.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 6h3a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H7"/><path d="M13 12h4"/></svg></span><h3>Build agents and CI</h3></div><p>Jobs in one-time VMs, runners for GitHub Actions and GitLab, signing, templates from a vmacfile, and the control plane.</p><span class="path">docs/CI.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/VISUAL-STUDIO.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg></span><h3>Visual Studio</h3></div><p>Swift and Objective-C projects of the Mac in Visual Studio 2022 and 2026.</p><span class="path">docs/VISUAL-STUDIO.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/VISUAL-STUDIO-CODE.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg></span><h3>Visual Studio Code</h3></div><p>The same in Visual Studio Code: tasks, debugging, the Test Explorer and the Simulator.</p><span class="path">docs/VISUAL-STUDIO-CODE.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/JETBRAINS.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg></span><h3>JetBrains IDEs</h3></div><p>The same in Rider, IntelliJ IDEA, Android Studio and the other IDEs of the IntelliJ Platform.</p><span class="path">docs/JETBRAINS.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/docs/BUILDING.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 0 4.9 4.9l1.3 1.3-1.4 1.4a6 6 0 0 1-6.6 1.3l-6 6a2 2 0 0 1-2.8-2.8l6-6a6 6 0 0 1 1.3-6.6l1.4-1.4 1.3 1.3a4 4 0 0 0-.4.6Z"/></svg></span><h3>Building</h3></div><p>How to build the programs from their source code, and how to set up macOS by hand.</p><span class="path">docs/BUILDING.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+  <a class="card" href="https://github.com/SvenGDK/vMac-M/blob/main/THIRD-PARTY.md"><div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><path d="m9.5 9 1.7 1.7 3.5-3.4"/><path d="M8.6 14 7 21l5-2.5 5 2.5-1.6-7"/></svg></span><h3>Software in vMac-M</h3></div><p>The projects vMac-M builds on, the ones it downloads at their first use, and their licenses.</p><span class="path">THIRD-PARTY.md</span><span class="more">Read on GitHub<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></span></a>
+</div>
+
+<h2 id="site" data-toc="On this site">On this site</h2>
+<div class="doc-links">
+  <a class="card card--flat" href="features.html"><h3>Features</h3><p>Coherence, sharing, devices, graphics, VM management and system tools.</p><span class="more">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span></a>
+  <a class="card card--flat" href="developers.html"><h3>Developers</h3><p>Xcode and your iPhone, the editors, the command line, PowerShell and WSL.</p><span class="more">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span></a>
+  <a class="card card--flat" href="download.html"><h3>Download and install</h3><p>Requirements, Setup and its options, updates, a newer macOS, and removal.</p><span class="more">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span></a>
+  <a class="card card--flat" href="help.html"><h3>Troubleshooting</h3><p>The usual problems, and what to do about each.</p><span class="more">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span></a>
+</div>
+
+<h2 id="commands" data-toc="Commands you use most">Commands you use most</h2>
+<p>Both programs take <code>help</code> and <code>help COMMAND</code>, and <code>-j</code> gives JSON where a command lists something. A VM goes by the name of its folder, as <code>vmacmctl list -a</code> shows it.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>To do this</th><th>Run</th></tr></thead>
+  <tbody>
+    <tr><th>List every VM</th><td data-label="Run"><code>vmacmctl list -a</code></td></tr>
+    <tr><th>Start macOS in its window, in Coherence or with no window</th><td data-label="Run"><code>vmacmctl start macos --view window</code></td></tr>
+    <tr><th>Shut macOS down</th><td data-label="Run"><code>vmacmctl stop macos</code></td></tr>
+    <tr><th>Switch to Coherence, and back</th><td data-label="Run"><code>vmacmctl coherence macos</code>, <code>vmacmctl window macos</code></td></tr>
+    <tr><th>Change processors and memory</th><td data-label="Run"><code>vmacmctl set macos --cpus 8 --memsize 16384</code></td></tr>
+    <tr><th>Share a folder of Windows</th><td data-label="Run"><code>vmacmctl set macos --shf-host-add Projects --path C:\Projects</code></td></tr>
+    <tr><th>Run a command in macOS</th><td data-label="Run"><code>vmacmctl exec macos 'sw_vers'</code></td></tr>
+    <tr><th>Copy files to macOS</th><td data-label="Run"><code>vmacmctl copy macos C:\Notes.txt mac:/Users/Shared/</code></td></tr>
+    <tr><th>Save a picture of the screen</th><td data-label="Run"><code>vmacmctl screenshot macos</code></td></tr>
+    <tr><th>Make a linked clone</th><td data-label="Run"><code>vmacmctl clone macos --name test --linked</code></td></tr>
+    <tr><th>Take a snapshot</th><td data-label="Run"><code>vmacmctl snapshot macos -n before-update</code></td></tr>
+    <tr><th>Connect an iPhone</th><td data-label="Run"><code>vmacmctl usb-connect macos iPhone</code></td></tr>
+    <tr><th>Offer a Mac app in Explorer&#8217;s Open with</th><td data-label="Run"><code>vmacmctl open-with macos --add TextEdit</code></td></tr>
+    <tr><th>Open one Mac app on the desktop</th><td data-label="Run"><code>vmacmctl launch-app macos Xcode</code></td></tr>
+    <tr><th>Check the installation</th><td data-label="Run"><code>vmacmsrvctl check</code></td></tr>
+    <tr><th>Give your account large pages</th><td data-label="Run"><code>vmacmsrvctl large-pages on</code></td></tr>
+    <tr><th>Install the Windows service</th><td data-label="Run"><code>vmacmsrvctl service install</code></td></tr>
+    <tr><th>Put the commands into WSL</th><td data-label="Run"><code>vmacmsrvctl wsl install</code></td></tr>
+  </tbody>
+</table></div>
+<p>The exit code is 0 where it worked, 1 where it didn&#8217;t (the reason is on the error output), 2 for a wrong command line, and 130 after <kbd>Ctrl+C</kbd>. <code>vmacmctl exec</code> and <code>run-job</code> pass on the exit code of the command in macOS.</p>
+
+<h2 id="keys" data-toc="Keys">Keys</h2>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Key</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><th><kbd>Ctrl+Alt+Windows</kbd></th><td data-label="What it does">Gives the mouse and the keyboard back to Windows from macOS&#8217;s window</td></tr>
+    <tr><th><kbd>Ctrl+Alt+Enter</kbd></th><td data-label="What it does">Shows macOS on the whole screen, and brings the window back</td></tr>
+    <tr><th>The Windows key</th><td data-label="What it does">Command</td></tr>
+    <tr><th><kbd>Ctrl+C</kbd>, <kbd>Ctrl+V</kbd> and the others</th><td data-label="What it does">In Coherence, the shortcut a Mac has for the same thing. <a href="features.html#shortcuts">Every rule</a></td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="files" data-toc="Files and folders">Files and folders</h2>
+<p>vMac-M&#8217;s folder, as the repository and the installation have it:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>File or folder</th><th>What it is</th></tr></thead>
+  <tbody>
+    <tr><th><code>Setup.exe</code></th><td data-label="What it is">Installs, updates and removes vMac-M, in a window or without one: <code>Setup.exe /?</code></td></tr>
+    <tr><th><code>Install.cmd</code></th><td data-label="What it is">Installs vMac-M and macOS, and updates them, in a console window</td></tr>
+    <tr><th><code>vMac.cmd</code></th><td data-label="What it is">Starts macOS. <code>vMac help</code> lists what else it does.</td></tr>
+    <tr><th><code>dist</code></th><td data-label="What it is">The finished programs: QEMU, Reims and Ambrosia in <code>programs.zip</code>, and vMac-M&#8217;s programs, extensions and tools for macOS in <code>tools.zip</code></td></tr>
+    <tr><th><code>docs</code></th><td data-label="What it is">The guides</td></tr>
+    <tr><th><code>build</code>, <code>patches</code></th><td data-label="What it is">What builds the programs, and the changes to QEMU, Reims, metal2vulkan and Ambrosia</td></tr>
+    <tr><th><code>tools</code>, <code>guest</code></th><td data-label="What it is">The source code of vMac-M&#8217;s programs for Windows, and of its tools for macOS</td></tr>
+    <tr><th><code>data</code></th><td data-label="What it is">macOS itself, once you installed it, or the folder that <code>data.txt</code> names</td></tr>
+  </tbody>
+</table></div>
+<p>In the data folder, <code>vms</code> holds a folder for each VM with its disk, its settings, its logs and its translated code; <code>templates</code>, <code>bases</code> and <code>archives</code> hold templates, shared disks and archived VMs; and <code>logs\vmac-m.log</code> says what vMac-M&#8217;s programs did.</p>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

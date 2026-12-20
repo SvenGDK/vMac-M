@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>vMac-M questions and answers: macOS on a Windows PC | vMac-M</title>
+<meta name="description" content="Answers about vMac-M: what it is, what your PC needs, which macOS it runs, how fast it is, Xcode and iPhones, Docker, and what a VM on a PC can't do.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/faq.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M: questions and answers">
+<meta property="og:description" content="Answers about vMac-M: what it is, what your PC needs, which macOS it runs, how fast it is, Xcode and iPhones, Docker, and what a VM on a PC can't do.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/faq.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/faq.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: Questions and answers: what it does, what it needs, and what it can't do">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M: questions and answers">
+<meta name="twitter:description" content="Answers about vMac-M: what it is, what your PC needs, which macOS it runs, how fast it is, Xcode and iPhones, Docker, and what a VM on a PC can't do.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/faq.jpg">
+<meta name="twitter:image:alt" content="vMac-M: Questions and answers: what it does, what it needs, and what it can't do">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/faq.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Questions and answers","item":"https://svengdk.github.io/vMac-M/faq.html"}]},{"@type":["WebPage","FAQPage"],"@id":"https://svengdk.github.io/vMac-M/faq.html#webpage","url":"https://svengdk.github.io/vMac-M/faq.html","name":"vMac-M questions and answers: macOS on a Windows PC | vMac-M","description":"Answers about vMac-M: what it is, what your PC needs, which macOS it runs, how fast it is, Xcode and iPhones, Docker, and what a VM on a PC can't do.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/faq.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/faq.html#breadcrumb"},"mainEntity":[{"@type":"Question","name":"What is vMac-M?","acceptedAnswer":{"@type":"Answer","text":"vMac-M runs macOS on a Windows PC: in a window, or with each of its apps in a window of its own on the Windows desktop and taskbar. It is a virtual machine, a Mac made of software. QEMU emulates the Apple processor, Reims lets your graphics card draw the picture with Metal 3, and Setup downloads macOS from Apple and sets everything up."}},{"@type":"Question","name":"Is vMac-M free?","acceptedAnswer":{"@type":"Answer","text":"Yes. vMac-M is free software under the GNU General Public License, version 2 or later. You may use it, read its source code, change it and pass it on under the same license. There is no account and no paid edition."}},{"@type":"Question","name":"Who makes vMac-M?","acceptedAnswer":{"@type":"Answer","text":"SvenGDK, on GitHub at SvenGDK/vMac-M . vMac-M builds on QEMU, Reims, metal2vulkan and Ambrosia, and the repository holds its changes to each of them."}},{"@type":"Question","name":"Is vMac-M a Hackintosh?","acceptedAnswer":{"@type":"Answer","text":"No. A Hackintosh installs macOS on the PC itself. vMac-M runs the macOS that Apple makes for its own processors in a virtual machine on Windows: Windows stays as it is, and macOS runs in a window or in Coherence beside your Windows programs."}},{"@type":"Question","name":"Is running macOS on a PC allowed?","acceptedAnswer":{"@type":"Answer","text":"Apple’s license allows macOS only on Apple hardware. vMac-M contains no part of macOS: Setup downloads macOS from Apple. Check the terms that apply to you before you install it."}},{"@type":"Question","name":"What does my PC need?","acceptedAnswer":{"@type":"Answer","text":"Windows 11, or Windows 10 version 2004 or later; an Intel or AMD processor, where fast cores matter most; 16 GB of memory, better 32 GB; an SSD with 100 GB of free space; and a graphics card from NVIDIA, AMD or Intel with its newest driver. Setup checks all of this before it changes anything. Requirements ."}},{"@type":"Question","name":"Does vMac-M run on a PC with an Arm processor?","acceptedAnswer":{"@type":"Answer","text":"No. vMac-M needs Windows for Intel and AMD processors, 64-bit, and Setup says so on a PC with an Arm processor."}},{"@type":"Question","name":"Does it run on a laptop?","acceptedAnswer":{"@type":"Answer","text":"Yes, where the laptop has an Intel or AMD processor, 16 GB of memory and an SSD with 100 GB free. On a laptop with two graphics adapters, Settings > Hardware > Graphics adapter > Automatic: the one of the window’s screen takes the adapter that drives the screen the window is on."}},{"@type":"Question","name":"Which graphics cards work?","acceptedAnswer":{"@type":"Answer","text":"NVIDIA, AMD and Intel graphics cards with their newest driver. vMac-M was tested with a GeForce RTX 4080 SUPER and an Intel UHD Graphics 770. Ray tracing and mesh shaders need a GeForce RTX, Radeon RX 6000, Intel Arc or later, and an AV1 encoder needs a GeForce RTX 40, Radeon RX 7000, Intel Arc or later."}},{"@type":"Question","name":"Do I need a Mac or an Apple Account?","acceptedAnswer":{"@type":"Answer","text":"No. Setup downloads macOS from Apple without an account. The sign-in to an Apple Account doesn’t work in a VM on a PC, so skip it during macOS’s setup."}},{"@type":"Question","name":"Which macOS does vMac-M run?","acceptedAnswer":{"@type":"Answer","text":"vMac-M was tested with macOS 27.2.1, which Setup downloads from Apple (23.8 GB). Setup also takes an IPSW file you have, or the newest one Apple offers. Another version may need changes."}},{"@type":"Question","name":"How fast is macOS in vMac-M?","acceptedAnswer":{"@type":"Answer","text":"Slower than a real Mac, and quick enough for Xcode, Safari and everyday apps. macOS starts in less than a minute, Safari opens in about 5 seconds, and a program takes longest the first time it runs after a start. Against the QEMU it builds on, vMac-M starts 3000 small programs 16 times as fast and macOS itself 3.7 times as fast. Every measurement ."}},{"@type":"Question","name":"Can I play games or edit videos?","acceptedAnswer":{"@type":"Answer","text":"Games and video editing are too much for an emulated processor. Videos play well: your graphics card decodes H.264, HEVC and AV1 for macOS, and encodes them for apps that use macOS’s encoders."}},{"@type":"Question","name":"Do the App Store, iCloud, iMessage and FaceTime work?","acceptedAnswer":{"@type":"Answer","text":"No. Apple gives a virtual Mac the identity for an Apple Account only on a real Mac. Push notifications don’t work for the same reason."}},{"@type":"Question","name":"Do Wi-Fi, Bluetooth and AirDrop work?","acceptedAnswer":{"@type":"Answer","text":"No. macOS for Apple silicon has drivers for Apple’s own Wi-Fi and Bluetooth chips only. macOS needs neither for the internet: it uses your PC’s connection and shows it as Ethernet."}},{"@type":"Question","name":"Can macOS update itself?","acceptedAnswer":{"@type":"Answer","text":"No. Set up a newer macOS next to the old one and copy your files over. A newer macOS has the steps."}},{"@type":"Question","name":"Do sound and the microphone work?","acceptedAnswer":{"@type":"Answer","text":"Sound works. macOS finds the microphone that Windows uses; that has not been tested with an app yet."}},{"@type":"Question","name":"Can I use my iPhone, camera or game controller?","acceptedAnswer":{"@type":"Answer","text":"Yes, as USB devices of the VM: iPhones and iPads, Android phones, USB drives, cameras, game controllers, disc drives and boards such as the Raspberry Pi Pico. Choose USB devices in the VM’s menu of the Control Center. USB devices ."}},{"@type":"Question","name":"Can I run several Macs at once?","acceptedAnswer":{"@type":"Answer","text":"Yes, as many as the PC’s processors and memory carry. A linked clone is ready in seconds and keeps only its own changes, and templates, snapshots and rollback mode keep each Mac as you want it. Managing VMs ."}},{"@type":"Question","name":"Can I build iPhone apps with vMac-M?","acceptedAnswer":{"@type":"Answer","text":"Yes. Xcode 27 runs in macOS, and an iPhone connected by USB gets apps installed, run and debugged as on a Mac. Xcode can’t sign in to your Apple Account in the VM; with a paid developer account, macos\\signing.sh puts your certificate and profile where Xcode finds them. Xcode and your iPhone ."}},{"@type":"Question","name":"Can I use Visual Studio, VS Code or Rider?","acceptedAnswer":{"@type":"Answer","text":"Yes. vMac-M’s developer tools bring projects of the Mac into Visual Studio 2022 and 2026, Visual Studio Code, and Rider, IntelliJ IDEA, Android Studio and the other JetBrains IDEs. Xcode in the VM builds, runs, tests and debugs them. For developers ."}},{"@type":"Question","name":"Does Docker work in macOS?","acceptedAnswer":{"@type":"Answer","text":"Through Docker Desktop on Windows. Docker Desktop for Mac needs the virtualization of a real Apple chip, which an emulated processor doesn’t have. With Docker shared in the VM’s settings, the docker command in macOS runs its containers in Docker Desktop on Windows. Docker ."}},{"@type":"Question","name":"Can vMac-M be a build agent for CI?","acceptedAnswer":{"@type":"Answer","text":"Yes. Each job runs in a VM of its own that goes when the job is done, runners for GitHub Actions and GitLab start VMs as jobs arrive, and an HTTP API lets other programs make VMs and run jobs. Build agents and CI ."}},{"@type":"Question","name":"How long does the installation take?","acceptedAnswer":{"@type":"Answer","text":"About 15 minutes after the download of macOS (23.8 GB). If it stops, run Setup again: it goes on where it stopped. macOS indexes its files and prepares its programs the first time, so give it 15 minutes more before you judge its speed."}},{"@type":"Question","name":"What does vMac-M change in Windows?","acceptedAnswer":{"@type":"Answer","text":"It puts vMac-M into the Start menu, starts it as you sign in, puts vmacmctl and vmacmsrvctl on the PATH, and lists vMac-M under Installed apps. With Portable , nothing in Windows changes, and the tools run by their paths. USB devices need usbipd-win, which vMac-M installs at their first use, with your approval."}},{"@type":"Question","name":"How do I remove vMac-M?","acceptedAnswer":{"@type":"Answer","text":"Choose vMac-M under Settings > Apps > Installed apps , or run Setup.exe /uninstall in vMac-M’s folder. It deletes your VMs only if you check that, and backups stay in your user folder. Remove vMac-M ."}},{"@type":"Question","name":"How do I report a problem?","acceptedAnswer":{"@type":"Answer","text":"Run .\\vMac report in vMac-M’s folder: it packs the logs into a ZIP file in your Downloads folder. Then open an issue on GitHub and attach it. Help > Check this installation in the Control Center often names the problem first."}}]}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html" aria-current="page">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html" aria-current="page">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Questions and answers</li></ol></nav>
+
+<h1>Questions <span class="serif">and answers</span></h1>
+<p class="lead">What vMac-M is, what it needs, and what it can&#8217;t do. For a problem with an installation, see <a href="help.html">Troubleshooting</a>.</p>
+
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#about">About vMac-M</a></li><li><a href="#requirements">Your PC</a></li><li><a href="#using">Using macOS</a></li><li><a href="#developers">Developers</a></li><li><a href="#install">Install and remove</a></li></ol></details></aside><div class="doc-body"><h2 id="about" data-toc="About vMac-M">About vMac-M</h2>
+<div class="faq">
+  <details open>
+    <summary>What is vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>vMac-M runs macOS on a Windows PC: in a window, or with each of its apps in a window of its own on the Windows desktop and taskbar. It is a virtual machine, a Mac made of software. QEMU emulates the Apple processor, Reims lets your graphics card draw the picture with Metal&nbsp;3, and Setup downloads macOS from Apple and sets everything up.</p></div>
+  </details>
+  <details>
+    <summary>Is vMac-M free?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes. vMac-M is free software under the GNU General Public License, version 2 or later. You may use it, read its source code, change it and pass it on under the same license. There is no account and no paid edition.</p></div>
+  </details>
+  <details>
+    <summary>Who makes vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>SvenGDK, on GitHub at <a href="https://github.com/SvenGDK/vMac-M">SvenGDK/vMac-M</a>. vMac-M builds on QEMU, Reims, metal2vulkan and Ambrosia, and the repository holds its changes to each of them.</p></div>
+  </details>
+  <details>
+    <summary>Is vMac-M a Hackintosh?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. A Hackintosh installs macOS on the PC itself. vMac-M runs the macOS that Apple makes for its own processors in a virtual machine on Windows: Windows stays as it is, and macOS runs in a window or in Coherence beside your Windows programs.</p></div>
+  </details>
+  <details>
+    <summary>Is running macOS on a PC allowed?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Apple&#8217;s license allows macOS only on Apple hardware. vMac-M contains no part of macOS: Setup downloads macOS from Apple. Check the terms that apply to you before you install it.</p></div>
+  </details>
+</div>
+
+<h2 id="requirements" data-toc="Your PC">Your PC</h2>
+<div class="faq">
+  <details>
+    <summary>What does my PC need?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Windows 11, or Windows 10 version 2004 or later; an Intel or AMD processor, where fast cores matter most; 16 GB of memory, better 32 GB; an SSD with 100 GB of free space; and a graphics card from NVIDIA, AMD or Intel with its newest driver. Setup checks all of this before it changes anything. <a href="download.html#requirements">Requirements</a>.</p></div>
+  </details>
+  <details>
+    <summary>Does vMac-M run on a PC with an Arm processor?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. vMac-M needs Windows for Intel and AMD processors, 64-bit, and Setup says so on a PC with an Arm processor.</p></div>
+  </details>
+  <details>
+    <summary>Does it run on a laptop?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes, where the laptop has an Intel or AMD processor, 16 GB of memory and an SSD with 100 GB free. On a laptop with two graphics adapters, <b>Settings &gt; Hardware &gt; Graphics adapter &gt; Automatic: the one of the window&#8217;s screen</b> takes the adapter that drives the screen the window is on.</p></div>
+  </details>
+  <details>
+    <summary>Which graphics cards work?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>NVIDIA, AMD and Intel graphics cards with their newest driver. vMac-M was tested with a GeForce RTX 4080 SUPER and an Intel UHD Graphics 770. Ray tracing and mesh shaders need a GeForce RTX, Radeon RX 6000, Intel Arc or later, and an AV1 encoder needs a GeForce RTX 40, Radeon RX 7000, Intel Arc or later.</p></div>
+  </details>
+  <details>
+    <summary>Do I need a Mac or an Apple Account?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. Setup downloads macOS from Apple without an account. The sign-in to an Apple Account doesn&#8217;t work in a VM on a PC, so skip it during macOS&#8217;s setup.</p></div>
+  </details>
+</div>
+
+<h2 id="using" data-toc="Using macOS">Using macOS</h2>
+<div class="faq">
+  <details>
+    <summary>Which macOS does vMac-M run?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>vMac-M was tested with macOS 27.2.1, which Setup downloads from Apple (23.8 GB). Setup also takes an IPSW file you have, or the newest one Apple offers. Another version may need changes.</p></div>
+  </details>
+  <details>
+    <summary>How fast is macOS in vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Slower than a real Mac, and quick enough for Xcode, Safari and everyday apps. macOS starts in less than a minute, Safari opens in about 5 seconds, and a program takes longest the first time it runs after a start. Against the QEMU it builds on, vMac-M starts 3000 small programs 16 times as fast and macOS itself 3.7 times as fast. <a href="performance.html">Every measurement</a>.</p></div>
+  </details>
+  <details>
+    <summary>Can I play games or edit videos?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Games and video editing are too much for an emulated processor. Videos play well: your graphics card decodes H.264, HEVC and AV1 for macOS, and encodes them for apps that use macOS&#8217;s encoders.</p></div>
+  </details>
+  <details>
+    <summary>Do the App Store, iCloud, iMessage and FaceTime work?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. Apple gives a virtual Mac the identity for an Apple Account only on a real Mac. Push notifications don&#8217;t work for the same reason.</p></div>
+  </details>
+  <details>
+    <summary>Do Wi-Fi, Bluetooth and AirDrop work?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. macOS for Apple silicon has drivers for Apple&#8217;s own Wi-Fi and Bluetooth chips only. macOS needs neither for the internet: it uses your PC&#8217;s connection and shows it as Ethernet.</p></div>
+  </details>
+  <details>
+    <summary>Can macOS update itself?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>No. Set up a newer macOS next to the old one and copy your files over. <a href="download.html#newer-macos">A newer macOS</a> has the steps.</p></div>
+  </details>
+  <details>
+    <summary>Do sound and the microphone work?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Sound works. macOS finds the microphone that Windows uses; that has not been tested with an app yet.</p></div>
+  </details>
+  <details>
+    <summary>Can I use my iPhone, camera or game controller?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes, as USB devices of the VM: iPhones and iPads, Android phones, USB drives, cameras, game controllers, disc drives and boards such as the Raspberry Pi Pico. Choose <b>USB devices</b> in the VM&#8217;s menu of the Control Center. <a href="features.html#devices">USB devices</a>.</p></div>
+  </details>
+  <details>
+    <summary>Can I run several Macs at once?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes, as many as the PC&#8217;s processors and memory carry. A linked clone is ready in seconds and keeps only its own changes, and templates, snapshots and rollback mode keep each Mac as you want it. <a href="features.html#vms">Managing VMs</a>.</p></div>
+  </details>
+</div>
+
+<h2 id="developers" data-toc="Developers">Developers</h2>
+<div class="faq">
+  <details>
+    <summary>Can I build iPhone apps with vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes. Xcode 27 runs in macOS, and an iPhone connected by USB gets apps installed, run and debugged as on a Mac. Xcode can&#8217;t sign in to your Apple Account in the VM; with a paid developer account, <code>macos\signing.sh</code> puts your certificate and profile where Xcode finds them. <a href="developers.html#xcode">Xcode and your iPhone</a>.</p></div>
+  </details>
+  <details>
+    <summary>Can I use Visual Studio, VS Code or Rider?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes. vMac-M&#8217;s developer tools bring projects of the Mac into Visual Studio 2022 and 2026, Visual Studio Code, and Rider, IntelliJ IDEA, Android Studio and the other JetBrains IDEs. Xcode in the VM builds, runs, tests and debugs them. <a href="developers.html">For developers</a>.</p></div>
+  </details>
+  <details>
+    <summary>Does Docker work in macOS?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Through Docker Desktop on Windows. Docker Desktop for Mac needs the virtualization of a real Apple chip, which an emulated processor doesn&#8217;t have. With Docker shared in the VM&#8217;s settings, the <code>docker</code> command in macOS runs its containers in Docker Desktop on Windows. <a href="features.html#docker">Docker</a>.</p></div>
+  </details>
+  <details>
+    <summary>Can vMac-M be a build agent for CI?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Yes. Each job runs in a VM of its own that goes when the job is done, runners for GitHub Actions and GitLab start VMs as jobs arrive, and an HTTP API lets other programs make VMs and run jobs. <a href="ci.html">Build agents and CI</a>.</p></div>
+  </details>
+</div>
+
+<h2 id="install" data-toc="Install and remove">Install and remove</h2>
+<div class="faq">
+  <details>
+    <summary>How long does the installation take?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>About 15 minutes after the download of macOS (23.8 GB). If it stops, run Setup again: it goes on where it stopped. macOS indexes its files and prepares its programs the first time, so give it 15 minutes more before you judge its speed.</p></div>
+  </details>
+  <details>
+    <summary>What does vMac-M change in Windows?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>It puts vMac-M into the Start menu, starts it as you sign in, puts <code>vmacmctl</code> and <code>vmacmsrvctl</code> on the PATH, and lists vMac-M under Installed apps. With <b>Portable</b>, nothing in Windows changes, and the tools run by their paths. USB devices need usbipd-win, which vMac-M installs at their first use, with your approval.</p></div>
+  </details>
+  <details>
+    <summary>How do I remove vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Choose vMac-M under <b>Settings &gt; Apps &gt; Installed apps</b>, or run <code>Setup.exe /uninstall</code> in vMac-M&#8217;s folder. It deletes your VMs only if you check that, and backups stay in your user folder. <a href="download.html#remove">Remove vMac-M</a>.</p></div>
+  </details>
+  <details>
+    <summary>How do I report a problem?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+    <div class="answer"><p>Run <code>.\vMac report</code> in vMac-M&#8217;s folder: it packs the logs into a ZIP file in your Downloads folder. Then open an issue on <a href="https://github.com/SvenGDK/vMac-M/issues">GitHub</a> and attach it. <b>Help &gt; Check this installation</b> in the Control Center often names the problem first.</p></div>
+  </details>
+</div>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

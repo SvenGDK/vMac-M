@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Features: Coherence, sharing, USB devices and graphics | vMac-M</title>
+<meta name="description" content="macOS in a window or in Coherence, shared clipboard and folders, Docker, iPhones and USB devices, Metal 3 and video on your GPU, snapshots and clones.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/features.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M features: macOS that works with Windows">
+<meta property="og:description" content="macOS in a window or in Coherence, shared clipboard and folders, Docker, iPhones and USB devices, Metal 3 and video on your GPU, snapshots and clones.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/features.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/features.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: Mac apps on the Windows desktop">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M features: macOS that works with Windows">
+<meta name="twitter:description" content="macOS in a window or in Coherence, shared clipboard and folders, Docker, iPhones and USB devices, Metal 3 and video on your GPU, snapshots and clones.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/features.jpg">
+<meta name="twitter:image:alt" content="vMac-M: Mac apps on the Windows desktop">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/features.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Features","item":"https://svengdk.github.io/vMac-M/features.html"}]},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/features.html#webpage","url":"https://svengdk.github.io/vMac-M/features.html","name":"Features: Coherence, sharing, USB devices and graphics | vMac-M","description":"macOS in a window or in Coherence, shared clipboard and folders, Docker, iPhones and USB devices, Metal 3 and video on your GPU, snapshots and clones.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/features.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/features.html#breadcrumb"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html" aria-current="page">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html" aria-current="page">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Features</li></ol></nav>
+
+<h1>Everything <span class="serif">vMac-M does</span></h1>
+<p class="lead">macOS runs beside Windows and works with it: with its windows, files, devices and graphics card. Every feature on this page works from the Control Center and from the command line.</p>
+
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#views">Views</a></li><li><a href="#coherence">Coherence</a></li><li><a href="#shortcuts">Shortcuts</a></li><li><a href="#drag-and-drop">Drag and drop</a></li><li><a href="#notifications">Notifications</a></li><li><a href="#open-with">Open with</a></li><li><a href="#sharing">Sharing</a></li><li><a href="#docker">Docker</a></li><li><a href="#network">Network and SSH</a></li><li><a href="#graphics">Graphics</a></li><li><a href="#video">Video</a></li><li><a href="#devices">USB devices</a></li><li><a href="#drives">Drives and smart cards</a></li><li><a href="#vms">Managing VMs</a></li><li><a href="#backups">Snapshots and backups</a></li><li><a href="#start">Starting with Windows</a></li><li><a href="#control-center">Control Center</a></li><li><a href="#tools">System tools</a></li><li><a href="#works">What works</a></li></ol></details></aside><div class="doc-body"><h2 id="views" data-toc="Views">Window, Coherence or no window</h2>
+<p>Each VM starts in the view its settings name, and a running VM switches between its window and Coherence at any time.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>View</th><th>What you see</th></tr></thead>
+  <tbody>
+    <tr><th>Window</th><td data-label="What you see">macOS in a window of its own, a window for each display. macOS follows the window&#8217;s size.</td></tr>
+    <tr><th>Coherence</th><td data-label="What you see">Each window of macOS in a window of Windows, on the desktop and the taskbar.</td></tr>
+    <tr><th>No window</th><td data-label="What you see">macOS runs with no window: for build agents, the Windows service, and VMs you reach through SSH or <code>vmacmctl exec</code>.</td></tr>
+  </tbody>
+</table></div>
+<figure class="shot"><a href="assets/img/shots/window-view-1600.jpg" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/window-view-1600.avif 1600w, assets/img/shots/window-view-960.avif 960w" sizes="(min-width: 80rem) 1200px, 100vw"><source type="image/webp" srcset="assets/img/shots/window-view-1600.webp 1600w, assets/img/shots/window-view-960.webp 960w" sizes="(min-width: 80rem) 1200px, 100vw"><img src="assets/img/shots/window-view-960.jpg" srcset="assets/img/shots/window-view-1600.jpg 1600w, assets/img/shots/window-view-960.jpg 960w" sizes="(min-width: 80rem) 1200px, 100vw" width="1600" height="925" alt="macOS in its window on Windows: Finder on a shared folder, and Terminal" loading="lazy" decoding="async"></picture></a><figcaption>macOS in its window: Finder on a folder shared from Windows, and Terminal.</figcaption></figure>
+<h3>Mouse, keyboard and full screen</h3>
+<ul>
+  <li>Click into macOS&#8217;s window, and it takes the mouse and the keyboard. <kbd>Ctrl+Alt+Windows</kbd> gives them back to Windows.</li>
+  <li><kbd>Ctrl+Alt+Enter</kbd> shows macOS on the whole screen, and brings the window back. With nothing of Windows over it, its pictures go straight to the screen.</li>
+  <li>The Windows key is Command. Copy and paste work as usual: what one side copies, the other pastes.</li>
+  <li>When you close the window, vMac-M asks whether to turn macOS off. That&#8217;s like pulling the plug, so shut macOS down first.</li>
+</ul>
+<h3>Pictures a second</h3>
+<p>macOS draws a picture for each refresh of its display while anything on it moves, and its emulated processor needs about 10&nbsp;ms for one. Its display runs at 60 pictures a second by default, also on a 144 or 240&nbsp;Hz screen. <b>Settings &gt; Hardware &gt; Pictures a second</b> offers 120 and the rate of your screen, and <code>vmacmctl set VM --display-refresh</code> takes any number from 24 to 480.</p>
+<h3>Signing in</h3>
+<p>At each start, macOS waits at its login window until you sign in. vMac-M&#8217;s agent, which shares the clipboard and shows Coherence, starts then. <b>Automatically log in as</b> in macOS&#8217;s System Settings &gt; Users &amp; Groups skips the login window.</p>
+
+<h2 id="coherence" data-toc="Coherence">Coherence: macOS apps on the Windows desktop</h2>
+<p>In Coherence, each window of macOS becomes a window of Windows of the same size and place, with a live picture of it, and vMac-M passes the mouse and the keyboard on to macOS. Switch with <b>Coherence</b> in the Control Center or the taskbar icon&#8217;s menu, or with <code>vmacmctl coherence macos</code>.</p>
+<ul>
+  <li>Each macOS window has its own button on the taskbar, with its app&#8217;s icon. The buttons of one app group together, as Windows groups its own.</li>
+  <li><b>Pin to taskbar</b> on such a button pins the Mac app. The pinned button opens the app, and starts the VM in Coherence first where it is off.</li>
+  <li>Each window has macOS&#8217;s rounded corners, in macOS&#8217;s own shape, and macOS&#8217;s shadow.</li>
+  <li>macOS&#8217;s menu bar shows at the top of the screen while one of its windows is in front. <b>Always show Finder&#8217;s menu bar in Coherence</b> keeps Finder&#8217;s menus, the Apple menu and Spotlight in reach with no macOS window open.</li>
+  <li>Menus, pop-ups and notifications of macOS show above the other windows, where macOS puts them.</li>
+  <li>Snap layouts, <kbd>Win</kbd> with the arrow keys, and <b>Move</b> in the window menu work on macOS windows too.</li>
+  <li><kbd>Alt+Tab</kbd> switches between the windows of Windows and macOS alike, <kbd>Ctrl+Esc</kbd> opens the Start menu, and the volume and media keys stay with Windows.</li>
+</ul>
+<h3>Each window whole</h3>
+<p>Each macOS window shows from a picture of its own: whole, whatever covers it in macOS, with its round corners, its shadow on the Windows desktop, and what is translucent in it. The pictures go from macOS&#8217;s graphics memory to Windows&#8217; desktop without leaving the graphics card, so a pixel of macOS is a pixel of Windows.</p>
+<div class="note"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6Z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg><div><p><strong>Two permissions, asked once.</strong> macOS lets vMac-M raise, move and close its windows only with <b>Accessibility</b> (<b>Device Control and Data Access</b> on macOS 27) for vMac-M Agent, and shows each window whole only with <b>Screen &amp; System Audio Recording</b> for vMac-M Windows. <b>Ask macOS for permissions</b> in the VM&#8217;s menu opens the right places.</p><p>vMac-M Windows hands the pictures to the VM&#8217;s graphics driver and to nothing else: no picture leaves your PC, and none is written to a disk. The permissions stay through updates of vMac-M.</p></div></div>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-coherence.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-coherence.avif"><source type="image/webp" srcset="assets/img/shots/settings-coherence.webp"><img src="assets/img/shots/settings-coherence.png" width="643" height="591" alt="The Coherence tab of a VM's settings: the shortcuts, the windows' own pictures, the notifications, and drag and drop" loading="lazy" decoding="async"></picture></a><figcaption>The Coherence tab of a VM&#8217;s settings.</figcaption></figure>
+
+<h2 id="shortcuts" data-toc="Shortcuts">Shortcuts of Windows in macOS</h2>
+<p>With the shortcuts of Windows, the default, a shortcut reaches macOS as the shortcut a Mac has for the same thing. With the shortcuts of the Mac, every key goes to macOS as it is. Choose in the VM&#8217;s <b>Settings &gt; Coherence</b>, or with <code>vmacmctl set VM --keymap windows</code> or <code>mac</code>.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>In Windows</th><th>In macOS</th><th>For</th></tr></thead>
+  <tbody>
+    <tr><th>Ctrl with a letter, a digit or another key that types</th><td data-label="In macOS">Command with that key</td><td data-label="For">Copy, paste, cut, undo, save, find, select all, new, open, print and every other shortcut of this kind</td></tr>
+    <tr><th><kbd>Ctrl+Y</kbd></th><td data-label="In macOS"><kbd>Command+Shift+Z</kbd></td><td data-label="For">Redo</td></tr>
+    <tr><th><kbd>Alt+F4</kbd>, <kbd>Ctrl+F4</kbd></th><td data-label="In macOS"><kbd>Command+Q</kbd>, <kbd>Command+W</kbd></td><td data-label="For">Quit the app; close the window or tab</td></tr>
+    <tr><th><kbd>F5</kbd>, <kbd>F11</kbd></th><td data-label="In macOS"><kbd>Command+R</kbd>, <kbd>Control+Command+F</kbd></td><td data-label="For">Reload; full screen</td></tr>
+    <tr><th><kbd>Home</kbd>, <kbd>End</kbd></th><td data-label="In macOS"><kbd>Command+Left</kbd>, <kbd>Command+Right</kbd></td><td data-label="For">The ends of the line; with Shift, select to there</td></tr>
+    <tr><th><kbd>Ctrl+Left</kbd>, <kbd>Ctrl+Right</kbd></th><td data-label="In macOS"><kbd>Option+Left</kbd>, <kbd>Option+Right</kbd></td><td data-label="For">By words; with Shift, select them</td></tr>
+    <tr><th><kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd></th><td data-label="In macOS"><kbd>Option+Backspace</kbd>, <kbd>Option+Delete</kbd></td><td data-label="For">Delete a word</td></tr>
+    <tr><th><kbd>Alt+Left</kbd>, <kbd>Alt+Right</kbd></th><td data-label="In macOS"><kbd>Command+Left</kbd>, <kbd>Command+Right</kbd></td><td data-label="For">Back and forward</td></tr>
+    <tr><th><kbd>PrintScreen</kbd>, <kbd>Alt+PrintScreen</kbd></th><td data-label="In macOS"><kbd>Command+Shift+3</kbd>, <kbd>Command+Shift+4</kbd></td><td data-label="For">A picture of the screen, or of a part</td></tr>
+    <tr><th><kbd>Ctrl+Shift+Esc</kbd></th><td data-label="In macOS"><kbd>Command+Option+Esc</kbd></td><td data-label="For">Force Quit</td></tr>
+    <tr><th>In Finder: <kbd>F2</kbd>, <kbd>Delete</kbd>, <kbd>Alt+Enter</kbd></th><td data-label="In macOS"><kbd>Enter</kbd>, <kbd>Command+Backspace</kbd>, <kbd>Command+I</kbd></td><td data-label="For">Rename, move to the Trash, Get Info</td></tr>
+  </tbody>
+</table></div>
+<p><b>Terminal apps</b> keep <kbd>Ctrl+C</kbd> for ending a command: <kbd>Ctrl+Shift+C</kbd> and <kbd>Ctrl+Shift+V</kbd> copy and paste there, as in Windows Terminal. <b>Shortcuts</b> under <b>Settings &gt; Coherence</b> lists every rule and takes rules of your own, as <code>vmacmctl keymap --add Ctrl+Shift+Z=Cmd+Shift+Z</code> does. The right Alt key of a keyboard with AltGr types its characters as before.</p>
+
+<h2 id="drag-and-drop" data-toc="Drag and drop">Drag and drop</h2>
+<p>In Coherence, drag files, folders and text between Windows and macOS&#8217;s windows.</p>
+<ul>
+  <li><b>From Windows to macOS.</b> A file in a folder you share with the VM arrives as that file, so what the Mac app saves there is the file of Windows. Any other file arrives as a copy, with a note beside the pointer that shows how far a large copy is and a button to stop it. Text arrives as text.</li>
+  <li><b>From macOS to Windows.</b> Drag out of a macOS window onto the desktop, into Explorer or into a program of Windows, and the files come out of macOS as you let go. <kbd>Esc</kbd> gives the drag up.</li>
+  <li><b>The first time</b>, macOS asks whether vMac-M Agent may access files on a network volume: choose <b>Allow</b>.</li>
+</ul>
+
+<h2 id="notifications" data-toc="Notifications">Notifications</h2>
+<p>macOS&#8217;s notifications show in Windows&#8217; notification center under vMac-M: the Mac app&#8217;s name and icon, the title and text, and the notification&#8217;s own buttons, such as <b>Reply</b> or <b>Accept</b>. A click opens the notification in macOS, a button presses that button there, and closing a notification in Windows closes it in macOS. <b>Settings &gt; Coherence</b> shows them while in Coherence, which is the default, always, or never. Focus assist and Windows&#8217; notification settings hold for them as for any program.</p>
+
+<h2 id="open-with" data-toc="Open with">Files between Mac apps and Windows programs</h2>
+<h3>Mac apps in Explorer&#8217;s Open with</h3>
+<p>Add a Mac app under the VM&#8217;s <b>Settings &gt; Coherence &gt; Mac apps in Windows&#8217; &#8220;Open with&#8221;</b>, or with <code>vmacmctl open-with macos --add TextEdit</code>. Explorer then lists <b>TextEdit (macOS)</b> under <b>Open with</b> for the files the app opens, with the app&#8217;s own icon, and the Start menu gets a shortcut that opens the app alone.</p>
+<ul>
+  <li>A file in a shared folder opens where it lies.</li>
+  <li>For any other file, vMac-M keeps a copy that macOS can reach, and carries what the Mac app saves back to the file of Windows within about two seconds.</li>
+  <li>Where the file changed in Windows meanwhile too, vMac-M writes over neither: macOS&#8217;s version goes beside the file, with &#8220;(from macOS)&#8221; in its name.</li>
+  <li>A VM that is off starts in Coherence first, and the file opens once someone is signed in.</li>
+</ul>
+<h3>Files of macOS in programs of Windows</h3>
+<p>In Finder, choose <b>Open With &gt; Open in Windows</b>, drop files on the app <b>Open in Windows</b>, or type <code>vmac-open report.docx</code> in Terminal. Windows opens each file with the program it has for its type, and <code>vmac-open --choose</code> lets you pick one. What the program saves comes back to the file in macOS, with its permissions, tags and Finder comment. Windows opens documents this way, and no programs or scripts.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-open-with.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-open-with.avif"><source type="image/webp" srcset="assets/img/shots/settings-open-with.webp"><img src="assets/img/shots/settings-open-with.png" width="643" height="591" alt="The lower part of the Coherence tab: macOS's files in programs of Windows, and the list of Mac apps in Windows' Open with, each with its Start menu shortcut" loading="lazy" decoding="async"></picture></a><figcaption>Mac apps that Windows offers under Open with, each with a Start menu shortcut.</figcaption></figure>
+
+<h2 id="sharing" data-toc="Sharing">Clipboard and shared folders</h2>
+<p>What you copy in Windows, macOS pastes, and the other way round. <b>Settings &gt; Sharing</b> turns it off for a VM.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>What</th><th>How it goes across</th></tr></thead>
+  <tbody>
+    <tr><th>Text</th><td data-label="How it goes across">In all languages and scripts, emoji too. Lines end as each side expects, so pasted code stays clean in Terminal and Xcode.</td></tr>
+    <tr><th>Formatted text</th><td data-label="How it goes across">RTF, as Word, TextEdit and Pages copy it</td></tr>
+    <tr><th>Web content</th><td data-label="How it goes across">HTML, as browsers copy it</td></tr>
+    <tr><th>Pictures</th><td data-label="How it goes across">PNG; macOS gets TIFF too, Windows a bitmap</td></tr>
+    <tr><th>Files</th><td data-label="How it goes across">Up to 8 files of 64 MB in all. Shared folders take files of any size.</td></tr>
+  </tbody>
+</table></div>
+<p>When one side empties its clipboard, the other side&#8217;s empties too: a paste never brings back a password that a password manager cleared.</p>
+<h3>Shared folders</h3>
+<p><b>Settings &gt; Sharing &gt; Add</b> shares a folder of Windows with macOS. macOS shows it at <code>/Volumes/NAME</code> and in Finder&#8217;s sidebar while the VM runs. A folder shared read-only can&#8217;t change from macOS.</p>
+<ul>
+  <li>Owners, permissions, extended attributes, symbolic links and hard links work. Links that Windows made show as links in macOS.</li>
+  <li>Programs map files to memory, so Xcode, Swift and databases build and run in shared folders as on the Mac&#8217;s own disk.</li>
+  <li>Names compare without regard to case, as on Windows, and a name with accents is found in either spelling.</li>
+  <li>Changes in macOS show in Windows at once, and changes in Windows show in macOS within a second.</li>
+  <li>macOS reads a large file from a shared folder at about 110&nbsp;MB/s and writes one at about 85&nbsp;MB/s.</li>
+</ul>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-sharing.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-sharing.avif"><source type="image/webp" srcset="assets/img/shots/settings-sharing.webp"><img src="assets/img/shots/settings-sharing.png" width="643" height="591" alt="The Sharing tab of a VM's settings: the clipboard, Docker and a shared folder" loading="lazy" decoding="async"></picture></a><figcaption>The Sharing tab: the clipboard, Docker, and a folder of Windows shared with macOS.</figcaption></figure>
+<h3>Copies and pictures from a terminal</h3>
+<p><code>vmacmctl copy</code> copies files and folders between Windows and a running macOS without a shared folder, which suits scripts and build agents. A path of macOS has <code>mac:</code> before it. <code>vmacmctl screenshot</code> saves a picture of the VM&#8217;s screen, also in Coherence and with no window.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> copy macos C:\Build\Assets mac:/Users/Shared/
+<span class="tok-cmd">vmacmctl</span> copy macos mac:~/Library/Logs/DiagnosticReports C:\Reports
+<span class="tok-cmd">vmacmctl</span> screenshot macos <span class="tok-opt">--out</span> C:\Builds\screen.png</code></pre></div>
+
+<h2 id="docker" data-toc="Docker">Docker</h2>
+<p>Docker Desktop for Mac can&#8217;t run in a VM on a PC, so vMac-M lets macOS&#8217;s <code>docker</code> command use Docker Desktop on Windows instead.</p>
+<ol class="steps">
+  <li><div><h3>Install Docker Desktop on Windows</h3><p>Install and start <a href="https://www.docker.com/products/docker-desktop/">Docker Desktop</a>.</p></div></li>
+  <li><div><h3>Share it with the VM</h3><p>In the VM&#8217;s <b>Settings &gt; Sharing</b>, check <b>macOS&#8217;s docker command uses Docker Desktop on Windows</b>.</p></div></li>
+  <li><div><h3>Install the docker command in macOS</h3><p>With Homebrew, for one: <code>brew install docker</code>.</p></div></li>
+</ol>
+<p><code>docker run</code>, <code>docker build</code> and <code>docker compose</code> then work with Docker Desktop&#8217;s containers, which Windows runs in Hyper-V, from Terminal, editors, build tools and <code>vmacmctl exec</code> alike. vMac-M gives macOS the Docker context <code>vmac-m</code>. Paths in <code>-v</code> options are paths of Windows&#8217; Docker: share a folder with both and mount it by its Windows path.</p>
+
+<h2 id="network" data-toc="Network and SSH">Internet, SSH and the network</h2>
+<p>macOS uses the PC&#8217;s internet connection, whichever Windows has, and shows it as Ethernet. Windows reaches macOS only through what you open.</p>
+<ul>
+  <li><b>SSH.</b> Set a number in <b>Settings &gt; Hardware &gt; SSH from Windows</b>, such as 2222, and turn on <b>Remote Login</b> in macOS&#8217;s System Settings &gt; General &gt; Sharing. <code>ssh -p 2222 you@localhost</code> then reaches macOS, and <code>vmacmctl enter macos</code> opens the same shell.</li>
+  <li><b>Folders that Windows shares over the network.</b> In Finder, press Command+K and enter <code>smb://10.0.2.2</code>. Shared folders of the VM&#8217;s settings are quicker.</li>
+  <li><b>Wi-Fi and Bluetooth.</b> macOS for Apple silicon has drivers for Apple&#8217;s own chips only, so it has neither. It doesn&#8217;t need them for the internet.</li>
+</ul>
+
+<h2 id="graphics" data-toc="Graphics">Graphics: Metal 3 on your graphics card</h2>
+<p>Your graphics card draws macOS&#8217;s screen. Reims gives macOS a graphics card of its own that draws with yours through Vulkan, and metal2vulkan translates Metal&#8217;s shaders for it.</p>
+<ul class="ticks">
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3Q13 11 21 12 13 13 12 21 11 13 3 12 11 11 12 3Z"/></svg></span><div><strong>Ray tracing and mesh shaders</strong><span>On graphics cards that have them: GeForce RTX, Radeon RX 6000, Intel Arc and later. A GeForce RTX 4080 SUPER traces 11.3 billion rays a second through a million triangles.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="8" width="10" height="12.5" rx="5"/><path d="M12 11v9.5M7 14H3M21 14h-4M9 4.5l1.5 2.5M15 4.5 13.5 7M7.3 18 4.5 20M16.7 18l2.8 2M7.3 10.2 4.5 8M16.7 10.2 19.5 8"/></svg></span><div><strong>Xcode&#8217;s API and Shader Validation</strong><span>A shader that reads or writes where it may not shows in Xcode, with its line.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></span><div><strong>HDR and Display P3</strong><span>Where Windows has them on for the screen. Tested with an HDR monitor: macOS&#8217;s colors reach it exactly.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg></span><div><strong>G-SYNC, FreeSync and Adaptive-Sync</strong><span>In full screen, the screen shows each picture as macOS finishes it. Up to four displays, each in a window.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5H11l-1 8 8.5-11H12Z"/></svg></span><div><strong>Shaders ready at the start</strong><span>The shaders of earlier starts are ready 0.2&nbsp;s after a VM starts, and macOS waits 0.6&nbsp;ms at most for one.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v8"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg></span><div><strong>Rest when nobody looks</strong><span>A window nobody can see draws one picture a second after ten seconds, and the graphics card rests with it.</span></div></li>
+</ul>
+<p>On a PC with two graphics adapters, <b>Settings &gt; Hardware &gt; Graphics adapter</b> chooses one, or the one of the screen the window opens on. When macOS draws slowly, <a href="developers.html#graphics-trace"><code>vmacmctl graphics-trace</code></a> shows where the time of its graphics requests goes.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-hardware.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-hardware.avif"><source type="image/webp" srcset="assets/img/shots/settings-hardware.webp"><img src="assets/img/shots/settings-hardware.png" width="643" height="591" alt="The Hardware tab of a VM's settings: processors, memory, large pages, translated code, displays, window size, pictures a second and the display at rest" loading="lazy" decoding="async"></picture></a><figcaption>The Hardware tab: processors, memory, large pages, translated code, displays and pictures a second.</figcaption></figure>
+
+<h2 id="video" data-toc="Video">Video</h2>
+<p>The PC&#8217;s graphics adapter decodes and encodes macOS&#8217;s video. VideoToolbox, macOS&#8217;s own video framework, finds a hardware decoder and a hardware encoder, as on a Mac.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th><span class="visually-hidden">Part</span></th><th>On your graphics adapter</th></tr></thead>
+  <tbody>
+    <tr><th>Decoding</th><td data-label="On your graphics adapter">H.264, HEVC and AV1, in 8 and 10 bits, as the adapter decodes them. AV1 with film grain too.</td></tr>
+    <tr><th>Encoding</th><td data-label="On your graphics adapter">H.264 in the Constrained Baseline, Main and High profiles, HEVC in Main and Main 10, and AV1 where the adapter encodes it: GeForce RTX 40, Radeon RX 7000, Intel Arc and later.</td></tr>
+    <tr><th>The pictures&#8217; way</th><td data-label="On your graphics adapter">From the decoder into macOS&#8217;s textures, and from macOS&#8217;s textures into the encoder, within the adapter&#8217;s memory.</td></tr>
+    <tr><th>What uses it</th><td data-label="On your graphics adapter">Every app that asks VideoToolbox for an encoder: <code>avconvert</code>, exports, and recordings of Xcode&#8217;s Simulator.</td></tr>
+  </tbody>
+</table></div>
+<p>A GeForce RTX 4080 SUPER plays 3840x2160 AV1 in macOS at 181 pictures a second, and encodes 1920x1080 H.264 at 165, where macOS&#8217;s encoder on the emulated processor makes 10. <a href="performance.html#video">Every video measurement</a>.</p>
+
+<h2 id="devices" data-toc="USB devices">USB devices</h2>
+<p>A running macOS can have a USB device of your PC, as a Mac has a device plugged into it, and uses its own drivers for it. Choose <b>USB devices</b> in the VM&#8217;s menu of the Control Center, or run <code>vmacmctl usb-connect macos DEVICE</code>. vMac-M passes the devices on through <a href="https://github.com/dorssel/usbipd-win">usbipd-win</a>, which it installs at the first use, with your approval.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Device</th><th>In macOS</th></tr></thead>
+  <tbody>
+    <tr><th>USB drives and memory cards</th><td data-label="In macOS">macOS mounts them as on a Mac, once Windows lets go of their volumes.</td></tr>
+    <tr><th>Cameras</th><td data-label="In macOS">Apps see the camera at its resolutions: a 4K webcam delivered 1080p at about 30 frames a second.</td></tr>
+    <tr><th>Game controllers</th><td data-label="In macOS">macOS&#8217;s game controller support takes a DualSense controller, for one.</td></tr>
+    <tr><th>Disc drives</th><td data-label="In macOS">macOS takes them as its own: a Blu-ray writer showed as a BD, DVD and CD writer.</td></tr>
+    <tr><th>Boards</th><td data-label="In macOS">A Raspberry Pi Pico in its boot mode shows in Finder as the drive RPI-RP2.</td></tr>
+    <tr><th>iPhones and iPads</th><td data-label="In macOS">Several at once. Xcode installs and runs apps, its debugger attaches, Instruments records, and Device Hub shows the screen. <a href="developers.html#xcode">Xcode and your iPhone</a></td></tr>
+    <tr><th>Android phones</th><td data-label="In macOS"><code>adb</code> and Android Studio install apps, show the log and copy files: 118&nbsp;MB/s to the phone and 51&nbsp;MB/s back. <a href="developers.html#android">Android phones</a></td></tr>
+    <tr><th>Bluetooth adapters</th><td data-label="In macOS">macOS for Apple silicon has no driver for them: leave them with Windows.</td></tr>
+  </tbody>
+</table></div>
+<p>A checked device goes to macOS at each start, and as you plug it in while the VM runs. Windows can&#8217;t use a device while macOS has it, and gets it back as you disconnect it or the VM stops. The mouse and keyboard you use on Windows stay Windows&#8217;.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/usb-devices.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/usb-devices.avif"><img src="assets/img/shots/usb-devices.png" width="1144" height="677" alt="The USB devices of a VM: macOS has an iPhone; a second one, unplugged, is kept for it" loading="lazy" decoding="async"></picture></a><figcaption>The USB devices of a VM: macOS has an iPhone, and a second one is kept for it.</figcaption></figure>
+
+<h2 id="drives" data-toc="Drives and smart cards">Drives and smart cards</h2>
+<h3>Drives of the PC</h3>
+<p>A drive of your PC can be macOS&#8217;s own internal disk while the VM runs: an SSD formatted for a Mac (APFS or HFS+), or any other drive. Check it in the VM&#8217;s <b>Settings &gt; Devices</b>. At each start of the VM, Windows asks for administrator rights, takes the drive offline and gives it to macOS; when the VM stops, the drive is Windows&#8217; again. The drive Windows starts from, and the drives with vMac-M and its VMs, stay Windows&#8217;.</p>
+<h3>Smart cards and security keys</h3>
+<p>YubiKeys and other security keys, CAC and PIV cards, and tokens work in macOS: in its Keychain, in Safari, and in apps that sign in with them. Check the reader in <b>Settings &gt; Devices</b>. Windows&#8217; programs keep the card too, unless you choose that macOS has it alone.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-devices.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-devices.avif"><source type="image/webp" srcset="assets/img/shots/settings-devices.webp"><img src="assets/img/shots/settings-devices.png" width="643" height="591" alt="The Devices tab of a VM's settings: smart card readers and the drives of the PC" loading="lazy" decoding="async"></picture></a><figcaption>The Devices tab: smart card readers and the drives of the PC.</figcaption></figure>
+
+<h2 id="vms" data-toc="Managing VMs">Managing VMs</h2>
+<p>Run as many Macs as your PC&#8217;s memory and drives hold, and keep each one safe.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Feature</th><th>What it does</th><th>vmacmctl</th></tr></thead>
+  <tbody>
+    <tr><th>New VM</th><td data-label="What it does">Installs macOS from Apple&#8217;s download or an IPSW file, or copies a VM</td><td data-label="vmacmctl"><code>create NAME</code></td></tr>
+    <tr><th>Clone</th><td data-label="What it does">A full copy with a disk of its own. Only the parts that hold data are copied: a disk of 256 GB with 30 GB in it takes 30 GB.</td><td data-label="vmacmctl"><code>clone VM --name NEW</code></td></tr>
+    <tr><th>Linked clone</th><td data-label="What it does">A copy made in seconds that shares the original&#8217;s disk and keeps only its own changes</td><td data-label="vmacmctl"><code>clone VM --name NEW --linked</code></td></tr>
+    <tr><th>Template</th><td data-label="What it does">A VM that doesn&#8217;t start; new VMs come from it</td><td data-label="vmacmctl"><code>clone VM --name NEW --template</code></td></tr>
+    <tr><th>Snapshots</th><td data-label="What it does">Keep the state of a VM and go back to it later</td><td data-label="vmacmctl"><code>snapshot VM</code>, <code>snapshot-switch</code></td></tr>
+    <tr><th>Rollback mode</th><td data-label="What it does">macOS forgets every change to its disk as it shuts down</td><td data-label="vmacmctl"><code>set VM --rollback-mode on</code></td></tr>
+    <tr><th>Archive</th><td data-label="What it does">Packs a VM you don&#8217;t use into one compressed file until you unarchive it</td><td data-label="vmacmctl"><code>archive VM</code></td></tr>
+    <tr><th>Backup</th><td data-label="What it does">A copy for Windows&#8217; File History, after each shutdown or when you choose</td><td data-label="vmacmctl"><code>backup VM</code></td></tr>
+    <tr><th>Start with Windows</th><td data-label="What it does">As you sign in, or as Windows starts before anyone signs in, each VM after its own delay</td><td data-label="vmacmctl"><code>set VM --autostart user-logon</code></td></tr>
+    <tr><th>Icon and group</th><td data-label="What it does">A picture of your own for the VM&#8217;s shortcuts and window, and groups in the Control Center</td><td data-label="vmacmctl"><code>set VM --icon FILE --group NAME</code></td></tr>
+  </tbody>
+</table></div>
+<figure class="shot shot--ui"><a href="assets/img/shots/new-vm.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/new-vm.avif"><source type="image/webp" srcset="assets/img/shots/new-vm.webp"><img src="assets/img/shots/new-vm.png" width="603" height="537" alt="The New VM dialog: macOS from Apple, from an IPSW file, or a copy of a VM or template" loading="lazy" decoding="async"></picture></a><figcaption>A new VM: macOS from Apple, from an IPSW file, or a copy of a VM or template.</figcaption></figure>
+<p>A clone takes the original&#8217;s settings, with a network address of its own, so that both run at once. When one of a linked clone and its original is deleted, the other&#8217;s own disk merges back into one file.</p>
+
+<h2 id="backups" data-toc="Snapshots and backups">Snapshots, rollback and backups</h2>
+<h3>Snapshots</h3>
+<p>A snapshot keeps the state of a shut-down VM: its disk and its settings. It costs no time, as the disk at that moment becomes a shared disk and the VM writes its changes into a new one. <b>Go back to it</b> returns the VM to that state; deleting a snapshot merges the VM&#8217;s changes in, a few seconds for each GB that changed.</p>
+<h3>Rollback mode</h3>
+<p>macOS starts each time as it was when rollback mode came on, and forgets every change as the VM stops: for tests, training, and build agents that need the same Mac for each run.</p>
+<h3>Archives</h3>
+<p><b>Archive</b> packs a shut-down VM into a compressed disk image and removes the VM until you unarchive it. A fresh macOS of 35 GB packs into about 28 GB.</p>
+<h3>Backups and File History</h3>
+<p>vMac-M keeps a copy of each VM in its backup folder in compressed pieces of 64 MB, and writes only the pieces that changed, so Windows&#8217; File History keeps the VM without copying its whole disk each time. A fresh macOS of 35 GB took 2 minutes the first time and 41 seconds the next. <b>File &gt; Restore from a backup</b>, or <code>vmacmctl restore FOLDER</code>, makes a VM of it again.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-backup.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-backup.avif"><source type="image/webp" srcset="assets/img/shots/settings-backup.webp"><img src="assets/img/shots/settings-backup.png" width="643" height="591" alt="The Backup and rollback tab of a VM's settings" loading="lazy" decoding="async"></picture></a><figcaption>The Backup and rollback tab of a VM&#8217;s settings.</figcaption></figure>
+
+<h2 id="start" data-toc="Starting with Windows">Starting with Windows</h2>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Starts with Windows</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><th>When I sign in to Windows</th><td data-label="What happens">vMac-M starts in the notification area as you sign in, and starts the VM.</td></tr>
+    <tr><th>As Windows starts</th><td data-label="What happens">vMac-M&#8217;s Windows service starts the VM before anyone signs in, with no window. Install the service under <b>Settings &gt; Windows service</b> in the Control Center, or with <code>vmacmsrvctl service install</code> as administrator.</td></tr>
+  </tbody>
+</table></div>
+<p>Each VM waits its own delay first, so that several VMs start one after another and Windows starts quickly. <b>Settings &gt; General</b> also gives a VM an icon of your own, a group, and the view it starts in.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/settings-general.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/settings-general.avif"><source type="image/webp" srcset="assets/img/shots/settings-general.webp"><img src="assets/img/shots/settings-general.png" width="643" height="591" alt="The General tab of a VM's settings: name, group, icon, how it starts, full screen, and starting with Windows" loading="lazy" decoding="async"></picture></a><figcaption>The General tab: name, group, icon, how the VM starts, and starting with Windows.</figcaption></figure>
+
+<h2 id="control-center" data-toc="Control Center">The Control Center</h2>
+<p><b>vMac-M</b> in the Start menu opens the Control Center. It shows each VM as a tile with its icon, state and hardware, grouped by the groups you give them, then the templates and the archived VMs. Double-click a VM to start it or bring it to the front, and right-click it for everything you can do with it. vMac-M stays in the notification area when you close the window: its icon opens the Control Center again, and its menu starts and stops your VMs.</p>
+<figure class="shot shot--ui"><a href="assets/img/shots/control-center.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/control-center.avif"><source type="image/webp" srcset="assets/img/shots/control-center.webp"><img src="assets/img/shots/control-center.png" width="848" height="514" alt="vMac-M's Control Center with the running VM macOS" loading="lazy" decoding="async"></picture></a><figcaption>The Control Center with a running VM.</figcaption></figure>
+<figure class="shot shot--ui"><a href="assets/img/shots/vm-menu.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/vm-menu.avif"><source type="image/webp" srcset="assets/img/shots/vm-menu.webp"><img src="assets/img/shots/vm-menu.png" width="848" height="552" alt="The Control Center's VM menu: show, full screen, Coherence, shut down, restart, pause, reset, turn off, open a file in macOS, save a picture of the screen, permissions, tools, settings, snapshots, USB devices, clone, back up, archive, folder, delete" loading="lazy" decoding="async"></picture></a><figcaption>The VM menu, also on a right-click of a VM.</figcaption></figure>
+
+<h2 id="tools" data-toc="System tools">System tools</h2>
+<p>In the Control Center&#8217;s <b>Tools</b> menu, and in the menu of the taskbar icon:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><th>Disk cleanup</th><td data-label="What it does">Deletes what vMac-M leaves on Windows, and caches, logs and Xcode&#8217;s build data in each running macOS. It shows the size of each part first. What macOS deletes, Windows gets back.</td></tr>
+    <tr><th>Free memory</th><td data-label="What it does">Programs on Windows give back memory they hold but don&#8217;t use, Windows&#8217; file cache empties with administrator rights, and each running macOS empties its disk cache.</td></tr>
+    <tr><th>Download and convert media</th><td data-label="What it does">Downloads videos and their sound from web pages, and converts video and sound files: MP4 (H.264 or HEVC), ProRes for Final Cut Pro, GIF, M4A, Apple Lossless, MP3, WAV. It gets yt-dlp and FFmpeg from their projects at the first use.</td></tr>
+    <tr><th>Check this installation</th><td data-label="What it does">Under <b>Help</b>: looks over your PC, vMac-M&#8217;s programs, its setup in Windows, the developer tools and each VM, and says what doesn&#8217;t work and what to do. <code>vmacmsrvctl check</code> prints the same.</td></tr>
+  </tbody>
+</table></div>
+<div class="grid grid--2">
+<figure class="shot shot--ui"><a href="assets/img/shots/disk-cleanup.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/disk-cleanup.avif"><source type="image/webp" srcset="assets/img/shots/disk-cleanup.webp"><img src="assets/img/shots/disk-cleanup.png" width="723" height="491" alt="Disk cleanup: what there is to delete on Windows and in macOS, with sizes" loading="lazy" decoding="async"></picture></a><figcaption>Disk cleanup shows what each part takes before it deletes anything.</figcaption></figure>
+<figure class="shot shot--ui"><a href="assets/img/shots/media.png" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/media.avif"><source type="image/webp" srcset="assets/img/shots/media.webp"><img src="assets/img/shots/media.png" width="603" height="471" alt="Download and convert media" loading="lazy" decoding="async"></picture></a><figcaption>Download and convert media.</figcaption></figure>
+</div>
+
+<h2 id="works" data-toc="What works">What works and what doesn&#8217;t</h2>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Feature</th><th>Works</th><th>Details</th></tr></thead>
+  <tbody>
+    <tr><th>Picture</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Your graphics card draws it, with Metal 3. Up to four displays, each in a window.</td></tr>
+    <tr><th>Ray tracing and mesh shaders</th><td data-label="Works"><span class="state state--part"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>Where the card has them</span></td><td data-label="Details">GeForce RTX, Radeon RX 6000, Intel Arc and later. Tested with a GeForce RTX 4080 SUPER.</td></tr>
+    <tr><th>Xcode&#8217;s API and Shader Validation</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">A shader that reads or writes where it may not shows in Xcode, with its line.</td></tr>
+    <tr><th>HDR and wide colors</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Display P3 and HDR where Windows has them on for the screen.</td></tr>
+    <tr><th>G-SYNC, FreeSync, Adaptive-Sync</th><td data-label="Works"><span class="state state--part"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>In full screen</span></td><td data-label="Details">Tested with a G-SYNC Compatible monitor of 48 to 240 Hz.</td></tr>
+    <tr><th>Coherence</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">macOS&#8217;s windows on the Windows desktop and taskbar</td></tr>
+    <tr><th>Keyboard and mouse</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">The wheel and the touchpad scroll as in Windows.</td></tr>
+    <tr><th>Sound</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details"></td></tr>
+    <tr><th>Microphone</th><td data-label="Works"><span class="state state--part"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>Not tested with an app</span></td><td data-label="Details">macOS finds the microphone that Windows uses.</td></tr>
+    <tr><th>Camera</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>By USB</span></td><td data-label="Details">A 4K webcam delivered 1080p at about 30 frames a second.</td></tr>
+    <tr><th>Internet</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">macOS uses the connection of your PC and shows it as Ethernet.</td></tr>
+    <tr><th>Wi-Fi, Bluetooth, AirDrop, AirPlay, Handoff</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">macOS for Apple silicon has drivers for Apple&#8217;s own chips only.</td></tr>
+    <tr><th>Clipboard, drag and drop, shared folders</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Drag and drop in Coherence, both ways</td></tr>
+    <tr><th>Drives of the PC</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">APFS too</td></tr>
+    <tr><th>Smart cards and security keys</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details"></td></tr>
+    <tr><th>SSH from Windows to macOS</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details"></td></tr>
+    <tr><th>Notifications in Windows</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">In Windows&#8217; notification center, with their buttons</td></tr>
+    <tr><th>Mac apps in Explorer&#8217;s Open with</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">The Mac app&#8217;s changes reach the file of Windows.</td></tr>
+    <tr><th>iPhone and iPad by USB</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Xcode installs apps and runs them; its debugger attaches, Instruments records.</td></tr>
+    <tr><th>Android phones by USB</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details"><code>adb</code> and Android Studio in macOS</td></tr>
+    <tr><th>Other USB devices</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">USB drives, cameras, game controllers, disc drives, boards</td></tr>
+    <tr><th>Xcode 27, Swift, Homebrew</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details"></td></tr>
+    <tr><th>iOS and watchOS Simulator</th><td data-label="Works"><span class="state state--part"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>Yes, slowly</span></td><td data-label="Details">The first start of a simulated iPhone takes about 8 minutes, later ones 3. A real iPhone is the better choice.</td></tr>
+    <tr><th>Docker</th><td data-label="Works"><span class="state state--part"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>Through Docker Desktop</span></td><td data-label="Details">From every program of macOS, with Docker Desktop on Windows</td></tr>
+    <tr><th>Build agent for CI</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Each job in a VM of its own, runners for GitHub Actions and GitLab, an HTTP API. <a href="ci.html">Build agents and CI</a></td></tr>
+    <tr><th>Videos</th><td data-label="Works"><span class="state state--yes"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg>Yes</span></td><td data-label="Details">Your graphics card decodes and encodes H.264, HEVC and, where it has AV1, AV1 too.</td></tr>
+    <tr><th>A running VM saved to a file</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">A VM&#8217;s graphics card keeps its state in the PC&#8217;s graphics adapter. Standby VMs, paused in memory, take the place of saved ones.</td></tr>
+    <tr><th>VMs inside macOS</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">The emulated processor has no virtualization of its own.</td></tr>
+    <tr><th>Apple Account: App Store, iCloud, iMessage, FaceTime</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">Apple gives a virtual Mac the identity for this only on a real Mac.</td></tr>
+    <tr><th>Push notifications</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">The same reason</td></tr>
+    <tr><th>Updates of macOS</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">Set up <a href="download.html#newer-macos">a newer macOS</a> next to the old one instead.</td></tr>
+    <tr><th>Sleep</th><td data-label="Works"><span class="state state--no"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>No</span></td><td data-label="Details">The installation turns it off.</td></tr>
+  </tbody>
+</table></div>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

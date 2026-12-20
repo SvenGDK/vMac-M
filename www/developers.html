@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Build Mac and iPhone apps on Windows with Xcode | vMac-M</title>
+<meta name="description" content="Build Mac and iPhone apps on Windows: Xcode 27 in a vMac-M VM builds, runs, tests and debugs them, also from Visual Studio, VS Code and JetBrains IDEs.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/developers.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M for developers: Mac and iPhone apps on Windows">
+<meta property="og:description" content="Build Mac and iPhone apps on Windows: Xcode 27 in a vMac-M VM builds, runs, tests and debugs them, also from Visual Studio, VS Code and JetBrains IDEs.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/developers.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/developers.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: Mac and iPhone apps on Windows, with Xcode 27, Visual Studio, VS Code and JetBrains IDEs">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M for developers: Mac and iPhone apps on Windows">
+<meta name="twitter:description" content="Build Mac and iPhone apps on Windows: Xcode 27 in a vMac-M VM builds, runs, tests and debugs them, also from Visual Studio, VS Code and JetBrains IDEs.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/developers.jpg">
+<meta name="twitter:image:alt" content="vMac-M: Mac and iPhone apps on Windows, with Xcode 27, Visual Studio, VS Code and JetBrains IDEs">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/developers.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Developers","item":"https://svengdk.github.io/vMac-M/developers.html"}]},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/developers.html#webpage","url":"https://svengdk.github.io/vMac-M/developers.html","name":"Build Mac and iPhone apps on Windows with Xcode | vMac-M","description":"Build Mac and iPhone apps on Windows: Xcode 27 in a vMac-M VM builds, runs, tests and debugs them, also from Visual Studio, VS Code and JetBrains IDEs.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/developers.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/developers.html#breadcrumb"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html" aria-current="page">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html" aria-current="page">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Developers</li></ol></nav>
+
+<h1>Mac and iPhone apps, <span class="serif">built on Windows</span></h1>
+<p class="lead">Xcode 27 runs in macOS on your PC. Build, run, test and debug Swift and Objective-C apps in Xcode itself, in Visual Studio, Visual Studio Code and the JetBrains IDEs, or from any terminal.</p>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="docs.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h14v14H6a2 2 0 0 0-2 2.5Z"/><path d="M4 19.5A2 2 0 0 0 6 21h14"/><path d="M8.5 7h7M8.5 10.5h5"/></svg>Documentation</a></div>
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#xcode">Xcode and your iPhone</a></li><li><a href="#developer-tools">Developer tools</a></li><li><a href="#visual-studio">Visual Studio</a></li><li><a href="#vs-code">Visual Studio Code</a></li><li><a href="#jetbrains">JetBrains IDEs</a></li><li><a href="#files">Files and macOS</a></li><li><a href="#command-line">Command line</a></li><li><a href="#powershell">PowerShell</a></li><li><a href="#wsl">WSL</a></li><li><a href="#docker">Docker</a></li><li><a href="#android">Android phones</a></li><li><a href="#graphics-trace">Graphics trace</a></li></ol></details></aside><div class="doc-body"><h2 id="xcode" data-toc="Xcode and your iPhone">Xcode and your iPhone</h2>
+<p>Download <b>Xcode 27.2</b> in Safari from <a href="https://developer.apple.com/download/all/">developer.apple.com/download/all</a>, and double-click it to unpack it. Xcode can&#8217;t sign in to your Apple Account in a VM on a PC. With a paid developer account, you can still put apps on your iPhone: copy <code>macos\signing.sh</code> from vMac-M&#8217;s folder into macOS and run it in Terminal.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">Terminal in macOS</span><button class="copy" type="button" aria-label="Copy the Terminal in macOS code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">sh</span> signing.sh</code></pre></div>
+<p>It guides you through Apple&#8217;s developer website, puts the certificate and the profile where Xcode finds them, and says what to set in Xcode. Run it again when they expire after a year.</p>
+<h3>Connect your iPhone or iPad</h3>
+<ol class="steps">
+  <li><div><h3>Start macOS, plug in the iPhone and unlock it</h3><p>Any iPhone or iPad with a USB cable to the PC.</p></div></li>
+  <li><div><h3>Connect it to the VM</h3><p>Choose <b>USB devices</b> in the VM&#8217;s menu of the Control Center, select the iPhone and choose <b>Connect</b>. Or run <code>vmacmctl usb-connect macos iPhone</code>.</p></div></li>
+  <li><div><h3>Approve the Windows prompt</h3><p>It comes once for each iPhone: vMac-M puts a driver on that iPhone alone, which it downloads before the first one (1&nbsp;MB).</p></div></li>
+  <li><div><h3>Choose Trust on the iPhone</h3><p>The first time. Check the iPhone in the list, and macOS takes it at each start and as you plug it in.</p></div></li>
+</ol>
+<p>Several iPhones and iPads connect at the same time. Xcode installs apps on them and runs them, its debugger attaches, Instruments records, and Device Hub shows their screen and takes screenshots. macOS switches an iPhone to the mode its developer tools need by itself; the iPhone leaves for a second and is back. While an iPhone is set up for macOS, Windows&#8217; apps don&#8217;t see it: <b>Give back to Windows</b> in the same window, or <code>vmacmctl usb-unshare iPhone</code>, returns it.</p>
+<div class="note"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6h.01"/></svg><div><p><strong>The Simulator runs, slowly.</strong> The first start of a simulated iPhone takes about 8 minutes, later ones 3. A real iPhone by USB is the better choice for running apps.</p></div></div>
+
+<h2 id="developer-tools" data-toc="Developer tools">Turn on the developer tools</h2>
+<p>vMac-M&#8217;s developer tools put its extension into Visual Studio and Visual Studio Code, its plugin into the JetBrains IDEs, and Xcode&#8217;s build service into the VMs. They are off until you turn them on, in any of these ways:</p>
+<ul>
+  <li><b>Developer tools</b> in Setup</li>
+  <li><b>Settings &gt; Developer tools</b> in the Control Center</li>
+  <li><code>vmacmsrvctl set --developer-tools on</code></li>
+  <li><code>.\Install.cmd -DeveloperTools</code> in vMac-M&#8217;s folder</li>
+</ul>
+<p>Accept Xcode&#8217;s license and let it set itself up once, by opening Xcode in macOS, or from Windows:</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> exec macos xcodebuild <span class="tok-opt">-license</span> accept
+<span class="tok-cmd">vmacmctl</span> exec macos xcodebuild <span class="tok-opt">-runFirstLaunch</span></code></pre></div>
+
+<h2 id="visual-studio" data-toc="Visual Studio">Visual Studio</h2>
+<p>vMac-M&#8217;s extension of Visual Studio 2022 (17.14 or later) and Visual Studio 2026 builds, runs, tests and debugs apps for macOS and iOS. Visual Studio gives you the editor, Solution Explorer, the Error List, the debugger, Test Explorer and code completion; Xcode in the VM gives you its compilers, simulators and LLDB.</p>
+<ul class="ticks">
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h.01M11 16.5h.01"/></svg></span><div><strong>Virtual Macs</strong><span>A window that starts, pauses, shuts down and restarts your VMs, shows them, takes snapshots and opens their settings.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span><div><strong>Projects of the Mac</strong><span>A small <code>.macproj</code> file next to an Xcode project, an Xcode workspace or a Swift package. Xcode stays in charge of targets, build settings and signing.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 0 4.9 4.9l1.3 1.3-1.4 1.4a6 6 0 0 1-6.6 1.3l-6 6a2 2 0 0 1-2.8-2.8l6-6a6 6 0 0 1 1.3-6.6l1.4-1.4 1.3 1.3a4 4 0 0 0-.4.6Z"/></svg></span><div><strong>Build, F5 and Ctrl+F5</strong><span>Errors and warnings in the Error List with the files of Windows they are about, Xcode&#8217;s debugger on this Mac, in a simulated iPhone or iPad, or on a connected device.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4.6 18.4A1.7 1.7 0 0 0 6.1 21h11.8a1.7 1.7 0 0 0 1.5-2.6L14 9V3"/><path d="M7.5 15h9"/></svg></span><div><strong>Test Explorer</strong><span>XCTest and Swift Testing, each test with its result, its time and the message of a failure.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg></span><div><strong>Code completion</strong><span>Quick Info, Go To Definition, Find All References and rename from Xcode&#8217;s language server, across Swift and Objective-C.</span></div></li>
+  <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg></span><div><strong>Archive</strong><span>An <code>.ipa</code> for iOS, or the app or an installer package for the Mac, exported for debugging, release testing, App Store Connect, enterprise or Developer ID.</span></div></li>
+</ul>
+<figure class="shot"><a href="assets/img/shots/visual-studio-1600.jpg" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/visual-studio-1600.avif 1600w, assets/img/shots/visual-studio-960.avif 960w" sizes="(min-width: 80rem) 1200px, 100vw"><source type="image/webp" srcset="assets/img/shots/visual-studio-1600.webp 1600w, assets/img/shots/visual-studio-960.webp 960w" sizes="(min-width: 80rem) 1200px, 100vw"><img src="assets/img/shots/visual-studio-960.jpg" srcset="assets/img/shots/visual-studio-1600.jpg 1600w, assets/img/shots/visual-studio-960.jpg 960w" sizes="(min-width: 80rem) 1200px, 100vw" width="1600" height="870" alt="Visual Studio with a Swift project of the Mac: Xcode in macOS built it, and its output came back to a console of Windows" loading="lazy" decoding="async"></picture></a><figcaption>Visual Studio with a Swift project of the Mac: Xcode in macOS built it, and the program&#8217;s output came back to a console of Windows.</figcaption></figure>
+<p><b>File &gt; New &gt; Project</b> offers eight templates, filtered by the language Swift or Objective-C:</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Template</th><th>What you get</th></tr></thead>
+  <tbody>
+    <tr><th>iOS App (SwiftUI)</th><td data-label="What you get">An iPhone and iPad app with unit tests</td></tr>
+    <tr><th>macOS App (SwiftUI)</th><td data-label="What you get">A Mac app with unit tests</td></tr>
+    <tr><th>iOS and macOS App (SwiftUI)</th><td data-label="What you get">One app for both, with unit tests</td></tr>
+    <tr><th>iOS App (Objective-C)</th><td data-label="What you get">A UIKit app in Objective-C that calls a class written in Swift, with unit tests</td></tr>
+    <tr><th>Command Line Tool (Swift)</th><td data-label="What you get">A program for the Terminal</td></tr>
+    <tr><th>Command Line Tool (Objective-C)</th><td data-label="What you get">The same in Objective-C</td></tr>
+    <tr><th>Swift Package (Library)</th><td data-label="What you get">A library with Swift Testing tests</td></tr>
+    <tr><th>Swift Package (Executable)</th><td data-label="What you get">A command line program as a package</td></tr>
+  </tbody>
+</table></div>
+<p>The same templates are in Visual Studio Code, the JetBrains IDEs and <code>vmacmctl xcode-new</code>. <a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/VISUAL-STUDIO.md">The Visual Studio guide</a> has every setting.</p>
+
+<h2 id="vs-code" data-toc="Visual Studio Code">Visual Studio Code</h2>
+<p>The developer tools also put vMac-M&#8217;s extension into Visual Studio Code 1.90 or later. Open a folder with an Xcode project, an Xcode workspace or a <code>Package.swift</code>, and the <b>vMac-M</b> icon in the activity bar opens the views <b>Virtual Macs</b> and <b>Destinations</b>.</p>
+<ul>
+  <li>The active project, scheme, configuration, destination and VM in the status bar</li>
+  <li><b>Build</b> as a task of the type <code>vmac-m</code>, with errors in the Problems list; <kbd>Ctrl+Shift+B</kbd> runs it</li>
+  <li><kbd>F5</kbd> with Xcode&#8217;s debugger, and <kbd>Ctrl+F5</kbd> in a terminal</li>
+  <li>The Test Explorer for XCTest and Swift Testing, read from the sources on Windows, with no VM needed for the list</li>
+  <li>Code completion, hover, Go to Definition, Find All References and rename from Xcode&#8217;s language server</li>
+  <li>Commands for the Simulator: boot, shut down, erase, screenshot, video, open a URL, send a test push notification</li>
+  <li><b>Archive</b> to an <code>.ipa</code>, the Mac app or an installer package, in the project&#8217;s folder on Windows</li>
+</ul>
+<p>A debug configuration in <code>launch.json</code> has the type <code>vmac-m</code>; the active project, scheme and destination fill every field you leave out:</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">launch.json</span><button class="copy" type="button" aria-label="Copy the launch.json code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code>{
+    <span class="tok-key">"version"</span>: <span class="tok-str">"0.2.0"</span>,
+    <span class="tok-key">"configurations"</span>: [
+        {
+            <span class="tok-key">"type"</span>: <span class="tok-str">"vmac-m"</span>,
+            <span class="tok-key">"request"</span>: <span class="tok-str">"launch"</span>,
+            <span class="tok-key">"name"</span>: <span class="tok-str">"Debug MyTool"</span>,
+            <span class="tok-key">"project"</span>: <span class="tok-str">"${workspaceFolder}/MyTool.xcodeproj"</span>,
+            <span class="tok-key">"scheme"</span>: <span class="tok-str">"MyTool"</span>,
+            <span class="tok-key">"destination"</span>: <span class="tok-str">"mac"</span>,
+            <span class="tok-key">"args"</span>: [<span class="tok-str">"--verbose"</span>, <span class="tok-str">"input.txt"</span>]
+        }
+    ]
+}</code></pre></div>
+<p><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/VISUAL-STUDIO-CODE.md">The Visual Studio Code guide</a> has the tasks, the settings and the keys.</p>
+
+<h2 id="jetbrains" data-toc="JetBrains IDEs">JetBrains IDEs</h2>
+<p>The developer tools also put vMac-M&#8217;s plugin into Rider, IntelliJ IDEA, Android Studio and the other IDEs of the IntelliJ Platform from version 2026.2 on, once you started the IDE. The <b>vMac-M</b> menu is under <b>Tools</b>.</p>
+<ul>
+  <li><b>Virtual Macs</b>: a tool window that starts, pauses, shuts down and restarts your VMs, takes snapshots and opens their settings</li>
+  <li>The Xcode projects, workspaces and Swift packages of the open folder, with the active project and its destination in the status bar and the main toolbar</li>
+  <li>Run configurations for Run, Debug and Tests, with Xcode&#8217;s debugger: line breakpoints with conditions, stepping, variables, watches and Evaluate Expression</li>
+  <li>Tests in the IDE&#8217;s test tree, with a run marker beside each test in the editor</li>
+  <li>Code completion, documentation, Go to Declaration, Find Usages and rename from Xcode&#8217;s language server</li>
+</ul>
+<p><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/JETBRAINS.md">The JetBrains guide</a> has the run configurations and the settings.</p>
+
+<h2 id="files" data-toc="Files and macOS">How your files get to macOS</h2>
+<p>Your project stays on Windows, where you edit it. Before each build, debug session, test run and code completion session, vMac-M brings a copy of the project&#8217;s folder on the Mac&#8217;s own disk up to date, and Xcode works on that copy, as it was made to.</p>
+<ul>
+  <li>The first copy sends the whole folder. After that, only changed and deleted files go across.</li>
+  <li>Version control folders, <code>bin</code>, <code>obj</code>, <code>.vs</code>, <code>DerivedData</code>, <code>.build</code> and <code>.swiftpm</code> stay out.</li>
+  <li>What a build writes into the project&#8217;s folder, such as sources that tools generate, comes back to Windows.</li>
+  <li><b>Open in Xcode</b> opens the project in Xcode on macOS&#8217;s screen, on your folder of Windows itself through the VM&#8217;s shared folders.</li>
+</ul>
+
+<h2 id="command-line" data-toc="Command line">The command line</h2>
+<p><code>vmacmctl</code> controls VMs, and <code>vmacmsrvctl</code> vMac-M on the PC, from PowerShell, the Command Prompt, Windows Terminal and the shells of WSL. <kbd>Tab</kbd> completes commands, options, VM names and values.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> list <span class="tok-opt">-a</span>
+<span class="tok-cmd">vmacmctl</span> start macos <span class="tok-opt">--view</span> headless
+<span class="tok-cmd">vmacmctl</span> exec macos <span class="tok-str">'sw_vers'</span>
+<span class="tok-cmd">vmacmctl</span> exec macos <span class="tok-opt">--user</span> me <span class="tok-str">'cd /Volumes/Projects/app &amp;&amp; swift build'</span>
+<span class="tok-cmd">vmacmctl</span> copy macos mac:/Users/me/app/build/App.zip C:\Builds
+<span class="tok-cmd">vmacmctl</span> screenshot macos <span class="tok-opt">--out</span> C:\Builds\screen.png
+<span class="tok-cmd">vmacmctl</span> stop macos</code></pre></div>
+<p><code>vmacmctl exec</code> passes on what a command prints, and its exit code. One argument runs in the shell, so pipes and quotes work as in Terminal; <code>--user</code> runs it as that user, in a login shell with the user&#8217;s PATH, Homebrew&#8217;s too. In a script whose own input stays open, as on many CI systems, add <code>-n</code>.</p>
+<h3>Xcode from any terminal</h3>
+<p>The editors use these commands, which also work by themselves in any terminal or build script. <code>PROJECT</code> is a <code>.xcodeproj</code>, a <code>.xcworkspace</code>, a <code>Package.swift</code>, or a folder with one of them.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><th><code>xcode-build</code>, <code>xcode-clean</code></th><td data-label="What it does">Builds a project in the VM&#8217;s Xcode, with errors and warnings about the files of Windows</td></tr>
+    <tr><th><code>xcode-test</code></th><td data-label="What it does">Runs the tests, all or one; writes JSON, JUnit XML and Xcode&#8217;s result bundle while they run</td></tr>
+    <tr><th><code>xcode-run</code></th><td data-label="What it does">Builds and starts what it built: a command line program here in the terminal, a Mac app on macOS&#8217;s screen, an iOS app in a simulated or connected device</td></tr>
+    <tr><th><code>xcode-archive</code></th><td data-label="What it does">Archives a scheme and brings what Xcode exports to Windows: an <code>.ipa</code>, a Mac app or an installer package</td></tr>
+    <tr><th><code>xcode-simulator</code></th><td data-label="What it does">Boots, erases and records simulated devices, installs and launches apps, opens URLs, sends test push notifications</td></tr>
+    <tr><th><code>xcode-log</code></th><td data-label="What it does">Shows the log of macOS or of a simulated device as it is written</td></tr>
+    <tr><th><code>xcode-destinations</code>, <code>xcode-info</code></th><td data-label="What it does">Lists where projects can run, and the Xcodes of macOS</td></tr>
+    <tr><th><code>xcode-tests</code></th><td data-label="What it does">Lists a project&#8217;s tests from its sources on Windows, with no VM and no build</td></tr>
+    <tr><th><code>xcode-new</code>, <code>xcode-open</code>, <code>xcode-shell</code></th><td data-label="What it does">Makes a project from a template, opens a project in Xcode, runs a command with Xcode&#8217;s tools on the PATH</td></tr>
+  </tbody>
+</table></div>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> xcode-build C:\Projects\MyApp <span class="tok-opt">--destination</span> <span class="tok-str">"simulator:iPhone 17"</span>
+<span class="tok-cmd">vmacmctl</span> xcode-test C:\Projects\MyApp <span class="tok-opt">--results</span> results.json
+<span class="tok-cmd">vmacmctl</span> xcode-run C:\Projects\MyTool -- <span class="tok-opt">--verbose</span> input.txt
+<span class="tok-cmd">vmacmctl</span> xcode-archive C:\Projects\MyApp <span class="tok-opt">--method</span> app-store-connect
+<span class="tok-cmd">vmacmctl</span> xcode-simulator record <span class="tok-str">"iPhone 17"</span> <span class="tok-opt">--out</span> demo.mp4 <span class="tok-opt">--seconds</span> <span class="tok-num">20</span>
+<span class="tok-cmd">vmacmctl</span> xcode-log <span class="tok-opt">--destination</span> <span class="tok-str">"simulator:iPhone 17"</span> <span class="tok-opt">--process</span> MyApp</code></pre></div>
+<p><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">The command reference</a> lists every command and option.</p>
+
+<h2 id="powershell" data-toc="PowerShell">PowerShell module</h2>
+<p>The module <code>vMacM</code> has 105 cmdlets for what <code>vmacmctl</code> and <code>vmacmsrvctl</code> do. They return objects, so VMs go through the pipeline, in Windows PowerShell 5.1 and PowerShell 7. New terminals find the module by themselves.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">Get-VMac</span> | <span class="tok-cmd">Where-Object</span> State <span class="tok-opt">-eq</span> running | <span class="tok-cmd">Stop-VMac</span>
+<span class="tok-var">$build</span> = Invoke-VMacBuild C:\Source\App <span class="tok-opt">-Configuration</span> Release <span class="tok-opt">-Destination</span> generic:iOS
+<span class="tok-cmd">if</span> (<span class="tok-cmd">-not</span> <span class="tok-var">$build</span>.Succeeded) { <span class="tok-var">$build</span>.Errors | <span class="tok-cmd">Format-Table</span> File, Line, Message }
+<span class="tok-cmd">Test-VMacProject</span> C:\Source\App <span class="tok-opt">-Quiet</span> | <span class="tok-cmd">Where-Object</span> Outcome <span class="tok-opt">-eq</span> failed | <span class="tok-cmd">Format-List</span> Id, Messages</code></pre></div>
+
+<h2 id="wsl" data-toc="WSL">WSL</h2>
+<p><code>vmacmsrvctl wsl install</code> puts <code>vmacmctl</code> and <code>vmacmsrvctl</code> into your WSL 2 distributions, with Tab completion for bash, zsh and fish. There they take paths of Linux, end their lines as Linux does, and stop on <kbd>Ctrl+C</kbd> as in PowerShell. <code>vmacmsrvctl wsl remove</code> takes them out again.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">bash in WSL</span><button class="copy" type="button" aria-label="Copy the bash in WSL code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">cd</span> /mnt/c/Projects/App &amp;&amp; <span class="tok-cmd">vmacmctl</span> xcode-build .
+<span class="tok-cmd">vmacmctl</span> xcode-build ~/src/Package
+<span class="tok-cmd">vmacmctl</span> exec macos <span class="tok-str">'sw_vers'</span> | <span class="tok-cmd">grep</span> ProductVersion</code></pre></div>
+
+<h2 id="docker" data-toc="Docker">Docker and Homebrew</h2>
+<p>Homebrew and the Mac&#8217;s command line tools install in macOS as on any Mac. With Docker shared in the VM&#8217;s <b>Settings &gt; Sharing</b>, the <code>docker</code> command in macOS runs its containers in Docker Desktop on Windows, from Terminal, editors and build tools. <a href="features.html#docker">How to set it up</a>.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> set macos <span class="tok-opt">--shf-host-add</span> Projects <span class="tok-opt">--path</span> C:\Users\me\Projects <span class="tok-opt">--mode</span> rw <span class="tok-opt">--docker</span> on
+<span class="tok-cmd">vmacmctl</span> start macos
+<span class="tok-cmd">vmacmctl</span> exec macos <span class="tok-opt">--user</span> me <span class="tok-str">'docker run --rm hello-world'</span></code></pre></div>
+
+<h2 id="android" data-toc="Android phones">Android phones</h2>
+<p>An Android phone goes to macOS as a USB device, and Android Studio and <code>adb</code> in macOS work with it as on a Mac.</p>
+<ol class="steps">
+  <li><div><h3>Turn on USB debugging</h3><p>On the phone, turn on <b>Developer options</b> and <b>USB debugging</b>.</p></div></li>
+  <li><div><h3>Connect it to the VM</h3><p>Plug the phone in and choose <b>USB devices</b> in the VM&#8217;s menu of the Control Center, or run <code>vmacmctl usb-connect macos NAME</code>.</p></div></li>
+  <li><div><h3>Allow this Mac</h3><p>On the phone, allow USB debugging for this Mac the first time. In macOS, <code>adb devices</code> lists it.</p></div></li>
+</ol>
+<p>Tested with a Samsung phone with Android 17 and adb 37: shell commands, <code>adb install</code> and <code>adb uninstall</code>, <code>adb logcat</code>, screenshots, <code>adb forward</code> and <code>adb reverse</code>, and files at 118&nbsp;MB/s to the phone and 51&nbsp;MB/s back.</p>
+
+<h2 id="graphics-trace" data-toc="Graphics trace">Where graphics time goes</h2>
+<p>When macOS draws slowly, <code>vmacmctl graphics-trace</code> times the graphics requests macOS sends while you use it, and names the step that takes longest. <code>Measure-VMacGraphics</code> returns the same as objects in PowerShell.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> graphics-trace macos <span class="tok-opt">--seconds</span> <span class="tok-num">10</span></code></pre></div>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">Output</span><button class="copy" type="button" aria-label="Copy the Output code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-out">macOS on macOS sent 372 graphics requests in 10.0 s, 37 a second.
+
+  A request's way                                             average   share
+  macOS hands a request over -&gt; QEMU has it                  0.538 ms    12 %
+  QEMU has it                -&gt; Reims passed it on            2.56 ms    59 %
+  Reims passed it on         -&gt; the GPU finished             0.922 ms    21 %
+  the GPU finished           -&gt; macOS takes the interrupt    0.324 ms     7 %
+
+Before the hand-over, macOS builds a request for 4.49 ms on average.
+Most of the time is macOS's own work before the hand-over: look first at how fast macOS's processors run in the VM.</span></code></pre></div>
+<p>Where macOS&#8217;s own work before the hand-over outweighs the four steps, as in this example, macOS&#8217;s processors hold the picture back and not the graphics adapter: give the VM more processors, or close what keeps the PC&#8217;s fast cores busy.</p>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>macOS build agents and CI runners on a Windows PC | vMac-M</title>
+<meta name="description" content="Run macOS builds and tests on a Windows PC: a one-time VM for each job, runners for GitHub Actions and GitLab, signing for one build, and an HTTP API.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/ci.html">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M: macOS build agents on a Windows PC">
+<meta property="og:description" content="Run macOS builds and tests on a Windows PC: a one-time VM for each job, runners for GitHub Actions and GitLab, signing for one build, and an HTTP API.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/ci.html">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/ci.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: macOS build agents on Windows: a VM for each job, runners for GitHub Actions and GitLab">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M: macOS build agents on a Windows PC">
+<meta name="twitter:description" content="Run macOS builds and tests on a Windows PC: a one-time VM for each job, runners for GitHub Actions and GitLab, signing for one build, and an HTTP API.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/ci.jpg">
+<meta name="twitter:image:alt" content="vMac-M: macOS build agents on Windows: a VM for each job, runners for GitHub Actions and GitLab">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","@id":"https://svengdk.github.io/vMac-M/ci.html#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://svengdk.github.io/vMac-M/"},{"@type":"ListItem","position":2,"name":"Build agents and CI","item":"https://svengdk.github.io/vMac-M/ci.html"}]},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/ci.html#webpage","url":"https://svengdk.github.io/vMac-M/ci.html","name":"macOS build agents and CI runners on a Windows PC | vMac-M","description":"Run macOS builds and tests on a Windows PC: a one-time VM for each job, runners for GitHub Actions and GitLab, signing for one build, and an HTTP API.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/ci.jpg","width":1200,"height":630},"dateModified":"2026-12-20","breadcrumb":{"@id":"https://svengdk.github.io/vMac-M/ci.html#breadcrumb"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html" aria-current="page">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html" aria-current="page">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="page-hero"><div class="wrap"><div class="page-hero-inner">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li aria-current="page">Build agents and CI</li></ol></nav>
+
+<h1>macOS build agents <span class="serif">on a Windows PC</span></h1>
+<p class="lead">vMac-M runs builds and tests of macOS for your CI system. Each job gets a VM of its own that goes when the job is done, and the runners start VMs as jobs arrive and stop them when the queue is empty.</p>
+
+</div></div></section><div class="wrap doc"><aside class="toc" aria-label="On this page"><details open><summary>On this page<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></summary><ol><li><a href="#jobs">Jobs in one-time VMs</a></li><li><a href="#templates">Templates from a vmacfile</a></li><li><a href="#github">GitHub Actions</a></li><li><a href="#gitlab">GitLab Runner</a></li><li><a href="#signing">Signing</a></li><li><a href="#simulators">Simulators that are ready</a></li><li><a href="#reports">Test reports</a></li><li><a href="#api">The control plane</a></li><li><a href="#launch-app">One Mac app on the desktop</a></li><li><a href="#service">Without a window</a></li><li><a href="#timing">How long a job takes</a></li><li><a href="#troubleshooting">When something doesn&#8217;t work</a></li></ol></details></aside><div class="doc-body"><h2 id="jobs" data-toc="Jobs in one-time VMs">Jobs in one-time VMs</h2>
+<p><code>run-job</code> makes a linked clone of a template in under a second, starts it with no window, runs a script in macOS, brings the artifacts to Windows and deletes the clone. Nothing a job does reaches the template or another job, so jobs of one template run side by side, as many as the PC&#8217;s processors and memory carry.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> run-job xcode-27 <span class="tok-opt">--script</span> build.sh <span class="tok-opt">--copy</span> . <span class="tok-opt">--artifact</span> <span class="tok-str">"build/*.ipa"</span> <span class="tok-opt">--out</span> artifacts</code></pre></div>
+<p>What the script prints shows in the terminal while it runs, and the exit code is the script&#8217;s: 124 where it ran out of time, 130 after <kbd>Ctrl+C</kbd>. The clone goes in every case, also after a failure.</p>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>The job</th><th>Option</th></tr></thead>
+  <tbody>
+    <tr><th>Runs a script, or a command</th><td data-label="Option"><code>--script FILE</code>, or a command after the options: <code>vmacmctl run-job xcode-27 xcodebuild -version</code></td></tr>
+    <tr><th>Runs as</th><td data-label="Option">the user macOS signs in by itself, so the Simulator and the keychain work; <code>--user NAME</code> names another</td></tr>
+    <tr><th>Starts with files of Windows</th><td data-label="Option"><code>--copy PATH</code>, or <code>--copy PATH=MACPATH</code></td></tr>
+    <tr><th>Knows variables and secrets</th><td data-label="Option"><code>--env NAME=VALUE</code>, and <code>--pass-env NAME</code> for a variable of the build agent. They reach the script in a file only its user reads, never on a command line.</td></tr>
+    <tr><th>Leaves artifacts</th><td data-label="Option"><code>--artifact MACPATH</code> with <code>*</code> and <code>?</code>, into <code>--out FOLDER</code></td></tr>
+    <tr><th>Writes results while it runs</th><td data-label="Option"><code>--results FOLDER</code>: macOS has it at <code>$VMACM_RESULTS</code>, and what the job writes there is on Windows at once</td></tr>
+    <tr><th>Stops after</th><td data-label="Option"><code>--timeout SECONDS</code>, 3600 by default</td></tr>
+    <tr><th>Stays for a look after a failure</th><td data-label="Option"><code>--keep failed</code>; <code>-j</code> prints the result as JSON</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="templates" data-toc="Templates from a vmacfile">Templates from a vmacfile</h2>
+<p>A vmacfile describes a template. <code>vmacmctl build</code> makes it: macOS from Apple&#8217;s installer or a clone of another template, an account, settings, Xcode, simulator runtimes, Homebrew packages, a CI runner, files and scripts of your own. A build that stopped goes on from its step when you run the command again.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> build <span class="tok-opt">-f</span> vmacfile.yaml</code></pre></div>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">vmacfile.yaml</span><button class="copy" type="button" aria-label="Copy the vmacfile.yaml code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-key">name</span>: xcode-<span class="tok-num">27</span>
+<span class="tok-key">from</span>: ipsw<span class="tok-com">                    # macOS from Apple's installer; or the name of a template to clone</span>
+<span class="tok-key">cpus</span>: <span class="tok-num">8</span>
+<span class="tok-key">memory</span>: 16G
+<span class="tok-key">disk</span>: 256G
+
+<span class="tok-key">user</span>:
+  <span class="tok-key">name</span>: ci
+  <span class="tok-key">password</span>: env:CI_PASSWORD<span class="tok-com">   # the text itself, or env:NAME for a variable of Windows</span>
+
+<span class="tok-key">settings</span>:
+  <span class="tok-key">timezone</span>: UTC
+  <span class="tok-key">remote-login</span>: true
+  <span class="tok-key">screen-lock</span>: false
+  <span class="tok-key">sudo-without-password</span>: true
+
+<span class="tok-key">xcode</span>:
+  <span class="tok-key">xip</span>: C:\Downloads\Xcode_27.<span class="tok-num">2</span>.xip
+  <span class="tok-key">simulators</span>: [iOS]
+
+<span class="tok-key">homebrew</span>:
+  <span class="tok-key">packages</span>: [xcbeautify, swiftlint, fastlane]
+
+<span class="tok-key">runner</span>:
+  <span class="tok-key">github</span>: latest
+
+<span class="tok-key">warm</span>:
+  <span class="tok-key">simulators</span>: [iPhone <span class="tok-num">17</span>]</code></pre></div>
+<p><b>No Setup Assistant to click through.</b> macOS&#8217;s own guest agent runs as root from the first start, so <code>build</code> makes the account, marks macOS&#8217;s setup as done and turns automatic login on. The first-run assistant of a new account still asks about an Apple Account: <code>build</code> reads its pages from the screen with Windows&#8217; text recognition and chooses the option that sets nothing up on each.</p>
+<p>Apple gives Xcode&#8217;s archive only to a signed-in developer account: download <code>Xcode_27.2.xip</code> from developer.apple.com yourself and name the file. <a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CI.md#templates-from-a-vmacfile">Every setting of a vmacfile</a>.</p>
+
+<h2 id="github" data-toc="GitHub Actions">Runners for GitHub Actions</h2>
+<p>A runner watches a repository&#8217;s queue. For each job that waits for its labels, it makes a clone of the template, registers GitHub&#8217;s runner in it for that one job, and lets it run; the clone goes with the job. Up to <code>--max</code> jobs run at once.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-var">$env:GH_TOKEN</span> = <span class="tok-str">'&lt;a token&gt;'</span>
+<span class="tok-cmd">vmacmsrvctl</span> runner add ios <span class="tok-opt">--repo</span> my-org/my-app <span class="tok-opt">--template</span> xcode-27 <span class="tok-opt">--max</span> <span class="tok-num">2</span> <span class="tok-opt">--token-env</span> GH_TOKEN</code></pre></div>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">.github/workflows/build.yml</span><button class="copy" type="button" aria-label="Copy the .github/workflows/build.yml code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-key">jobs</span>:
+  <span class="tok-key">build</span>:
+    <span class="tok-key">runs-on</span>: [self-hosted, macOS, ARM64, vmac-m]
+    <span class="tok-key">steps</span>:
+      - <span class="tok-key">uses</span>: actions/checkout@v4
+      - <span class="tok-key">run</span>: xcodebuild -scheme App -destination <span class="tok-str">'platform=iOS Simulator,name=iPhone 17'</span> test</code></pre></div>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th><span class="visually-hidden">Setting</span></th><th>How</th></tr></thead>
+  <tbody>
+    <tr><th>The template</th><td data-label="How">Has GitHub&#8217;s runner in <code>~/actions-runner</code>: <code>runner: github</code> in a vmacfile, or <code>vmacmctl runner-install VM github</code></td></tr>
+    <tr><th>The token</th><td data-label="How">A fine-grained token with <b>Administration: read and write</b> and <b>Actions: read</b> on the repository. It comes from a variable or the input, never the command line, and Windows keeps it encrypted for this PC.</td></tr>
+    <tr><th>The labels</th><td data-label="How"><code>self-hosted,macOS,ARM64,vmac-m</code>, or <code>--labels</code></td></tr>
+    <tr><th>Several repositories</th><td data-label="How"><code>--org NAME</code> with several <code>--repo</code>: the runners register with the organization</td></tr>
+    <tr><th>Ready VMs</th><td data-label="How"><code>--standby 1</code> keeps a VM that stands by, and a job begins within seconds</td></tr>
+    <tr><th>GitHub Enterprise Server</th><td data-label="How"><code>--api-url https://HOST/api/v3</code></td></tr>
+  </tbody>
+</table></div>
+<p>The runners work inside vMac-M&#8217;s Windows service, which starts with Windows, or in a terminal with <code>vmacmsrvctl runner run</code>. A runner looks at the queue every 20 seconds, and a clone whose runner gets no job within 5 minutes goes. <code>vmacmsrvctl runner status</code> shows each runner, the jobs that wait and the VMs at work.</p>
+<p><b>One VM that rests between jobs.</b> <code>--vm buildmac</code> watches the queue for a VM in which you registered GitHub&#8217;s runner yourself: vMac-M starts it while jobs wait, and pauses or shuts it down once none is left.</p>
+
+<h2 id="gitlab" data-toc="GitLab Runner">GitLab Runner</h2>
+<p>GitLab Runner starts the VMs itself, through its custom executor. Install GitLab Runner for Windows on the PC, register it with the executor <code>custom</code>, and add the lines that this prints to the <code>[[runners]]</code> section of its <code>config.toml</code>:</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmsrvctl</span> runner gitlab-config <span class="tok-opt">--template</span> xcode-27</code></pre></div>
+<p>From then on GitLab Runner calls <code>vmacmctl gitlab-executor</code> for each job: a clone of the template, each of the job&#8217;s scripts in macOS, and the clone&#8217;s end. <code>concurrent</code> in <code>config.toml</code> says how many jobs run at once, and the variable <code>VMACM_TEMPLATE</code> in <code>.gitlab-ci.yml</code> chooses another template for a job.</p>
+
+<h2 id="signing" data-toc="Signing">Signing certificates for one build</h2>
+<p><code>--keychain-cert</code> gives one run its signing certificate. vMac-M makes a keychain in macOS for that run, unlocked, puts the certificate and its private key in, and puts the keychain first in the user&#8217;s list, so <code>codesign</code> and <code>xcodebuild</code> find the identity and ask nothing. When the command has ended, the keychain and the profiles are gone, also after a failure.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-var">$env:BUILD_CERTIFICATE</span> = <span class="tok-str">'&lt;the .p12 file in Base64&gt;'</span>
+<span class="tok-var">$env:BUILD_CERTIFICATE_PASSWORD</span> = <span class="tok-str">'&lt;its password&gt;'</span>
+<span class="tok-cmd">vmacmctl</span> xcode-archive App.xcodeproj <span class="tok-opt">--scheme</span> App <span class="tok-opt">--destination</span> generic:iOS <span class="tok-opt">--method</span> app-store-connect `
+    <span class="tok-cmd">--keychain-cert</span> BUILD_CERTIFICATE <span class="tok-opt">--provisioning-profile</span> BUILD_PROFILE</code></pre></div>
+<p>The certificate, its password and the profiles travel through macOS&#8217;s guest agent into files only the job&#8217;s user reads; none of them stands on a command line or in a log. <code>exec</code>, <code>run-job</code>, <code>xcode-build</code>, <code>xcode-test</code> and <code>xcode-archive</code> take these options.</p>
+
+<h2 id="simulators" data-toc="Simulators that are ready">Simulators that are ready</h2>
+<p>A simulated device&#8217;s first start prepares its data for several minutes. Two things keep that out of a job:</p>
+<ul>
+  <li><b><code>simulator-warm</code></b> starts the device once inside the template itself, so that every clone made from then on starts it in a fraction of that time.</li>
+  <li><b>Standby VMs</b> go further: a clone is started ahead, its user signed in, the device running, and then paused. A paused VM keeps its memory on Windows and uses no processor time, and <code>run-job --standby</code> takes it.</li>
+</ul>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> simulator-warm xcode-27 <span class="tok-opt">--device</span> <span class="tok-str">"iPhone 17"</span> <span class="tok-opt">--standby</span> <span class="tok-num">1</span>
+<span class="tok-cmd">vmacmctl</span> run-job xcode-27 <span class="tok-opt">--standby</span> <span class="tok-opt">--script</span> ui-tests.sh <span class="tok-opt">--results</span> reports</code></pre></div>
+<p>On the test PC, a simulated iPhone 17 started in 88 seconds in a clone of a template that <code>simulator-warm</code> had prepared. A job that took a standby VM had its script running six seconds after the command, and the device answered four seconds later.</p>
+
+<h2 id="reports" data-toc="Test reports">Test reports while the tests run</h2>
+<p><code>--junit FILE</code> writes a JUnit XML report, the form CI servers read, anew after each test that ends, so a build&#8217;s page shows results during the run. <code>--result-bundle FOLDER</code> brings Xcode&#8217;s result bundle to Windows while the tests run, and holds it as the Mac has it at the end.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> xcode-test App.xcodeproj <span class="tok-opt">--destination</span> simulator:<span class="tok-str">"iPhone 17"</span> <span class="tok-opt">--junit</span> reports\junit.xml <span class="tok-opt">--result-bundle</span> reports</code></pre></div>
+<p>After a test that failed on a device, Xcode collects that device&#8217;s diagnostics, which took ten minutes on the emulated processor: vMac-M turns that off, and <code>--test-diagnostics</code> turns it on for a run whose failure needs them.</p>
+
+<h2 id="api" data-toc="The control plane">The control plane: an HTTP API</h2>
+<p>Build farms, plugins of CI servers and scripts make VMs, run jobs and follow their logs through an HTTP API that vMac-M&#8217;s service hosts. It listens on the named pipe <code>\\.\pipe\vMac-M.api</code>, which only administrators and the account that turned it on may open, and on <code>http://127.0.0.1:7310</code>, where every request brings a token.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmsrvctl</span> api enable
+<span class="tok-var">$token</span> = vmacmsrvctl api token
+<span class="tok-var">$head</span> = @{ <span class="tok-cmd">Authorization</span> = <span class="tok-str">"Bearer $token"</span> }
+<span class="tok-var">$job</span> = Invoke-RestMethod http://127.0.0.1:7310/v1/jobs <span class="tok-opt">-Method</span> Post <span class="tok-opt">-Headers</span> <span class="tok-var">$head</span> <span class="tok-opt">-ContentType</span> application/json <span class="tok-opt">-Body</span> (<span class="tok-cmd">@</span>{
+    <span class="tok-cmd">template</span> = <span class="tok-str">'xcode-27'</span>; <span class="tok-cmd">script</span> = <span class="tok-str">"xcodebuild -version`nsw_vers"</span>; <span class="tok-cmd">artifacts</span> = @(<span class="tok-str">'build/*.log'</span>); <span class="tok-cmd">out</span> = <span class="tok-str">'C:\ci\out'</span>
+} | <span class="tok-cmd">ConvertTo-Json</span>)
+<span class="tok-cmd">curl.exe</span> <span class="tok-opt">-s</span> <span class="tok-opt">-H</span> <span class="tok-str">"Authorization: Bearer $token"</span> <span class="tok-str">"http://127.0.0.1:7310/v1/jobs/$($job.id)/log?follow=1"</span></code></pre></div>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>Request</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><th><code>GET /v1/info</code></th><td data-label="What it does">vMac-M&#8217;s version, the PC&#8217;s processors, memory and free space, and how many VMs, job VMs and standby VMs there are</td></tr>
+    <tr><th><code>GET /v1/vms</code>, <code>POST /v1/vms</code></th><td data-label="What it does">Lists the VMs, or makes one from a template</td></tr>
+    <tr><th><code>POST /v1/vms/NAME/start</code>, <code>stop</code>, <code>pause</code>, <code>resume</code></th><td data-label="What it does">Controls a VM; <code>start</code> can answer once macOS has started</td></tr>
+    <tr><th><code>POST /v1/vms/NAME/exec</code></th><td data-label="What it does">Runs a command in macOS and streams what it prints as lines of JSON, with the exit code at its end</td></tr>
+    <tr><th><code>POST /v1/jobs</code>, <code>GET /v1/jobs/ID</code></th><td data-label="What it does">Runs a job as <code>run-job</code> runs it, and reports its state and result</td></tr>
+    <tr><th><code>GET /v1/jobs/ID/log</code></th><td data-label="What it does">What the job printed; <code>?follow=1</code> stays open until the job ends</td></tr>
+    <tr><th><code>GET /v1/jobs/ID/artifacts</code></th><td data-label="What it does">The job&#8217;s artifacts, for a program on another computer</td></tr>
+    <tr><th><code>POST /v1/builds</code></th><td data-label="What it does">Builds a template from a vmacfile</td></tr>
+  </tbody>
+</table></div>
+<p><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CI.md#the-control-plane">Every request and field</a>.</p>
+
+<h2 id="launch-app" data-toc="One Mac app on the desktop">One Mac app on the desktop</h2>
+<p><code>launch-app</code> opens one Mac app on the Windows desktop and nothing else of the VM: the app&#8217;s windows, each on its own, as in Coherence. A VM that runs with no window, in vMac-M&#8217;s service too, shows the app&#8217;s windows through a viewer that reads the VM&#8217;s screen, up to 30 times a second. A few seconds after the last window closes, nothing of the VM shows any more.</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> launch-app macos Xcode</code></pre></div>
+<p>Each Mac app you add to Windows&#8217; Open with also gets a shortcut in the Start menu, such as <b>Xcode (macOS)</b>, which opens the app the same way.</p>
+
+<h2 id="service" data-toc="Without a window">Without a window: the Windows service</h2>
+<p>vMac-M&#8217;s Windows service starts the VMs set to start with Windows before anyone signs in, and shuts them down before Windows shuts down. It also hosts the runners and the control plane. Install it in a terminal you opened as administrator:</p>
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmsrvctl</span> service install
+<span class="tok-cmd">vmacmctl</span> set ci-mac <span class="tok-opt">--autostart</span> start-host</code></pre></div>
+<p><b>A display that rests.</b> While nobody looks at a VM&#8217;s screen, its display runs at one refresh a second, and macOS draws next to nothing. With an animation that never ends on macOS&#8217;s screen, the PC&#8217;s graphics adapter worked 0.4&nbsp;% for the VM in place of 15&nbsp;%, and macOS&#8217;s compositor took 2&nbsp;% of a processor in place of 58&nbsp;%. Tests that drive a Mac app by its windows keep the display at its rate with <code>vmacmctl set VM --display-rest off</code>.</p>
+
+<h2 id="timing" data-toc="How long a job takes">How long a job takes</h2>
+<div class="stats stats--4">
+  <div class="stat"><span class="stat-value">&lt;1<small>s</small></span><span class="stat-label">to make the linked clone of a job</span></div>
+  <div class="stat"><span class="stat-value">97<small>s</small></span><span class="stat-label">from the command to the end of a job that printed macOS&#8217;s version, on a PC that did nothing else</span></div>
+  <div class="stat"><span class="stat-value">6<small>s</small></span><span class="stat-label">from the command to a running script, with a VM that stood by</span></div>
+  <div class="stat"><span class="stat-value">88<small>s</small></span><span class="stat-label">for a simulated iPhone 17 to start in a clone of a template that <code>simulator-warm</code> prepared</span></div>
+</div>
+<p class="mt">While other VMs work, a start took two to five minutes on the test PC, as an emulated processor shares the PC&#8217;s with them. A VM&#8217;s running state can&#8217;t be saved to a file and loaded later, because its graphics card keeps state in the PC&#8217;s graphics adapter: standby VMs stay in memory for that reason.</p>
+<div class="note"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6h.01"/></svg><div><p>The runners were tested against stand-ins of GitHub&#8217;s and GitLab&#8217;s services on the test PC, not with the services themselves. The steps of a vmacfile that unpack Xcode&#8217;s <code>.xip</code> archive and add simulator runtimes were not run in tests: Apple gives those files to a signed-in developer account.</p></div></div>
+
+<h2 id="troubleshooting" data-toc="When something doesn&#8217;t work">When something doesn&#8217;t work</h2>
+<div class="table-wrap"><table class="table--stack">
+  <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>A job runs as root, and the Simulator does not start</th><td data-label="What to do">The template signs no one in. Turn on automatic login in macOS, or build the template with a vmacfile&#8217;s <code>user</code>.</td></tr>
+    <tr><th><code>build</code> stops at the first-run assistant</th><td data-label="What to do">Windows has no text recognition for the account&#8217;s languages, or the page is new. Go through the assistant once in the VM&#8217;s window, shut the VM down, and run <code>build</code> again.</td></tr>
+    <tr><th>A runner&#8217;s status shows that GitHub answered 403 or 404</th><td data-label="What to do">The token lacks a right. <code>vmacmsrvctl runner set NAME --token-env NAME</code> saves a new one.</td></tr>
+    <tr><th>&#8220;There is no GitHub runner in ~/actions-runner&#8221;</th><td data-label="What to do">Put it into the template: <code>runner: github</code> in the vmacfile, or <code>vmacmctl runner-install</code>.</td></tr>
+    <tr><th>The control plane answers 401</th><td data-label="What to do">Send <code>Authorization: Bearer TOKEN</code> with the token of <code>vmacmsrvctl api token</code>.</td></tr>
+    <tr><th><code>vmacmctl exec</code> does nothing in a CI step</th><td data-label="What to do">The script&#8217;s own input stays open, and <code>exec</code> waits for it to end: add <code>-n</code>.</td></tr>
+    <tr><th>VMs of jobs stay in the Control Center&#8217;s group Jobs</th><td data-label="What to do">A job was cut off. <code>vmacmsrvctl cleanup</code> deletes them.</td></tr>
+  </tbody>
+</table></div>
+</div></div>
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>vMac-M: macOS on your Windows PC, free and open source</title>
+<meta name="description" content="vMac-M runs macOS on your Windows PC, in a window or with each Mac app on the Windows desktop. Xcode, iPhone by USB, Metal 3 on your GPU. Free and open source.">
+<link rel="canonical" href="https://svengdk.github.io/vMac-M/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="SvenGDK">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#090d2a">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vMac-M">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="vMac-M: macOS on your Windows PC">
+<meta property="og:description" content="vMac-M runs macOS on your Windows PC, in a window or with each Mac app on the Windows desktop. Xcode, iPhone by USB, Metal 3 on your GPU. Free and open source.">
+<meta property="og:url" content="https://svengdk.github.io/vMac-M/">
+<meta property="og:image" content="https://svengdk.github.io/vMac-M/assets/og/home.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="vMac-M: macOS on your Windows PC, in a window, or each Mac app in a window of its own">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="vMac-M: macOS on your Windows PC">
+<meta name="twitter:description" content="vMac-M runs macOS on your Windows PC, in a window or with each Mac app on the Windows desktop. Xcode, iPhone by USB, Metal 3 on your GPU. Free and open source.">
+<meta name="twitter:image" content="https://svengdk.github.io/vMac-M/assets/og/home.jpg">
+<meta name="twitter:image:alt" content="vMac-M: macOS on your Windows PC, in a window, or each Mac app in a window of its own">
+<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="assets/fonts/InstrumentSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/InstrumentSans-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css?v=afcf4800a9">
+<script>(()=>{const d=document.documentElement;d.classList.add('js');try{const t=localStorage.getItem('vmacm-theme');if(t==='dark'||t==='light')d.dataset.theme=t}catch(e){}})();</script>
+<script type="module" src="assets/js/site.js?v=958d69b858"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://svengdk.github.io/vMac-M/#website","url":"https://svengdk.github.io/vMac-M/","name":"vMac-M","description":"macOS on your Windows PC. Free and open source.","inLanguage":"en","publisher":{"@id":"https://svengdk.github.io/vMac-M/#author"}},{"@type":"Person","@id":"https://svengdk.github.io/vMac-M/#author","name":"SvenGDK","url":"https://github.com/SvenGDK"},{"@type":"SoftwareApplication","@id":"https://svengdk.github.io/vMac-M/#app","name":"vMac-M","url":"https://svengdk.github.io/vMac-M/","description":"vMac-M runs macOS on a Windows PC with an Intel or AMD processor: in a window, or each Mac app in a window of its own on the Windows desktop and taskbar. QEMU emulates the Apple processor, and the PC’s graphics card draws with Metal 3.","applicationCategory":"DeveloperApplication","applicationSubCategory":"Virtual machine","operatingSystem":"Windows 11, Windows 10 version 2004 or later","softwareVersion":"1.0.0","datePublished":"2026-12-19","downloadUrl":"https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe","installUrl":"https://svengdk.github.io/vMac-M/download.html","fileSize":"46.4 MB","memoryRequirements":"16 GB","storageRequirements":"100 GB on an SSD","processorRequirements":"Intel or AMD, 64-bit","softwareRequirements":"A graphics card from NVIDIA, AMD or Intel with its newest driver","isAccessibleForFree":true,"license":"https://www.gnu.org/licenses/old-licenses/gpl-2.0.html","offers":{"@type":"Offer","price":"0","priceCurrency":"USD","availability":"https://schema.org/InStock"},"author":{"@id":"https://svengdk.github.io/vMac-M/#author"},"image":"https://svengdk.github.io/vMac-M/assets/icons/icon-512.png","screenshot":["https://svengdk.github.io/vMac-M/assets/img/shots/coherence-1600.jpg","https://svengdk.github.io/vMac-M/assets/img/shots/window-view-1600.jpg","https://svengdk.github.io/vMac-M/assets/img/shots/visual-studio-1600.jpg"],"featureList":["macOS in a window, or each Mac app in a window of its own on the Windows desktop (Coherence)","Metal 3 on the PC’s graphics card, with ray tracing, mesh shaders, HDR and Display P3","Xcode 27, and iPhones and iPads connected by USB","Extensions for Visual Studio, Visual Studio Code and JetBrains IDEs","Shared clipboard, shared folders, drag and drop, and Docker through Docker Desktop","USB devices, drives and smart cards of the PC in macOS","Snapshots, linked clones, templates, rollback mode and backups","One-time VMs for CI jobs, runners for GitHub Actions and GitLab, and an HTTP API"]},{"@type":"SoftwareSourceCode","@id":"https://svengdk.github.io/vMac-M/#source","name":"vMac-M","codeRepository":"https://github.com/SvenGDK/vMac-M","url":"https://github.com/SvenGDK/vMac-M","programmingLanguage":["C#","C","Objective-C","Rust","TypeScript","Kotlin","PowerShell"],"license":"https://www.gnu.org/licenses/old-licenses/gpl-2.0.html","author":{"@id":"https://svengdk.github.io/vMac-M/#author"},"targetProduct":{"@id":"https://svengdk.github.io/vMac-M/#app"}},{"@type":"WebPage","@id":"https://svengdk.github.io/vMac-M/#webpage","url":"https://svengdk.github.io/vMac-M/","name":"vMac-M: macOS on your Windows PC, free and open source","description":"vMac-M runs macOS on your Windows PC, in a window or with each Mac app on the Windows desktop. Xcode, iPhone by USB, Metal 3 on your GPU. Free and open source.","isPartOf":{"@id":"https://svengdk.github.io/vMac-M/#website"},"inLanguage":"en","primaryImageOfPage":{"@type":"ImageObject","url":"https://svengdk.github.io/vMac-M/assets/og/home.jpg","width":1200,"height":630},"dateModified":"2026-12-20","about":{"@id":"https://svengdk.github.io/vMac-M/#app"}}]}</script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="brand-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#brand-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<nav class="nav" aria-label="Main"><ul><li><a href="features.html">Features</a></li><li><a href="developers.html">Developers</a></li><li><a href="ci.html">CI</a></li><li><a href="performance.html">Performance</a></li><li><a href="docs.html">Docs</a></li><li><a href="faq.html">FAQ</a></li></ul></nav>
+<div class="header-tools">
+<a class="icon-btn header-gh" href="https://github.com/SvenGDK/vMac-M" title="vMac-M on GitHub"><span class="visually-hidden">vMac-M on GitHub</span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg></a>
+<button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Switch the theme"><svg class="icon icon-moon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><svg class="icon icon-sun" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg></button>
+<a class="btn btn--primary btn--small header-dl" href="download.html"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download</a>
+<button class="icon-btn menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open the menu"><svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+</div>
+</div>
+<div class="mobile-menu" id="site-menu" hidden>
+<nav aria-label="Main, small screens"><ul><li><a href="features.html">Features<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="developers.html">Developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="ci.html">CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="performance.html">Performance<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="docs.html">Docs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="faq.html">FAQ<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="download.html">Download<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="help.html">Troubleshooting<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li><li><a href="open-source.html">Open source<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></a></li></ul></nav>
+<div class="actions"><a class="btn btn--primary" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a><a class="btn btn--ghost" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a></div>
+</div>
+</header>
+<main id="main">
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-inner">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="n">GPL</span>Free and open source, for Windows 11 and 10</p>
+      <h1 id="hero-title">macOS <span class="serif">on your Windows PC</span></h1>
+      <p class="hero-lead">In a window, or with each of its apps in a window of its own on the Windows desktop and taskbar. vMac-M is a Mac made of software: QEMU emulates the Apple processor, and your graphics card draws the picture with Metal&nbsp;3.</p>
+      <div class="actions">
+        <a class="btn btn--primary btn--large" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download for Windows</a>
+        <a class="btn btn--ghost btn--large" href="https://github.com/SvenGDK/vMac-M"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8v1.5a4 4 0 0 1-4 4h-4a4 4 0 0 0-4 3.5"/></svg>Source code</a>
+      </div>
+      <p class="hero-meta">
+        <span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12V4.5A1.5 1.5 0 0 1 4.5 3H12l9 9-9 9Z"/><circle cx="7.5" cy="7.5" r="1.3"/></svg>Version <span data-release="version">1.0.0</span></span>
+        <span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>vMac-M-Setup.exe, <span data-release="size">44 MB</span></span>
+        <span><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8 5.7-5.8"/></svg><a href="download.html#requirements">Requirements</a></span>
+      </p>
+    </div>
+    <div class="hero-art">
+      <svg class="scene" xmlns="http://www.w3.org/2000/svg" viewBox="620 40 640 520" role="img" aria-labelledby="scene-title scene-desc"><title id="scene-title">vMac-M's picture: the PC's screen, a window of Windows and a window of macOS</title><desc id="scene-desc">Three planes on one axis: the screen of a PC (01), a window of Windows in front of it (02), and a window of macOS in front of that (03), tied by thin dotted lines.</desc><defs><linearGradient id="hlit" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="262"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient><linearGradient id="hpane" gradientUnits="userSpaceOnUse" x1="0" y1="84" x2="0" y2="220"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F1F3FF"/></linearGradient><linearGradient id="hchip" gradientUnits="userSpaceOnUse" x1="0" y1="84" x2="0" y2="220"><stop offset="0" stop-color="#5A9BE8"/><stop offset="1" stop-color="#6A55D0"/></linearGradient><radialGradient id="hglowA" gradientUnits="userSpaceOnUse" cx="892.585" cy="209.078" r="470"><stop offset="0" stop-color="#4A90E2" stop-opacity=".34"/><stop offset=".55" stop-color="#4A90E2" stop-opacity=".10"/><stop offset="1" stop-color="#4A90E2" stop-opacity="0"/></radialGradient><radialGradient id="hglowV" gradientUnits="userSpaceOnUse" cx="1133.574" cy="460.445" r="430"><stop offset="0" stop-color="#6A48E0" stop-opacity=".34"/><stop offset=".55" stop-color="#6A48E0" stop-opacity=".09"/><stop offset="1" stop-color="#6A48E0" stop-opacity="0"/></radialGradient><radialGradient id="hfade" gradientUnits="userSpaceOnUse" cx="999.552" cy="518.616" r="330"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset=".45" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="hcut" gradientUnits="userSpaceOnUse" x1="0" y1="462" x2="0" y2="528"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="1"/></linearGradient><mask id="hfloor" maskUnits="userSpaceOnUse" x="0" y="0" width="1280" height="640"><rect width="1280" height="640" fill="url(#hfade)"/><rect width="1280" height="640" fill="url(#hcut)"/></mask><filter id="hsoft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="26"/></filter><filter id="hhalo" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16"/></filter><filter id="hlift" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4.5"/></filter><filter id="hshade" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="13"/></filter><clipPath id="hscreen"><rect x="5" y="5" width="410" height="252" rx="15"/></clipPath><clipPath id="hmac"><rect x="176" y="84" width="204" height="136" rx="15"/></clipPath></defs><g class="floor" mask="url(#hfloor)" fill="#C2CCFF"><circle cx="577.306" cy="526.901" r="1.05" fill-opacity=".46"/><circle cx="610.753" cy="518.401" r="1.05" fill-opacity=".46"/><circle cx="644.2" cy="509.9" r="1.05" fill-opacity=".46"/><circle cx="665.1" cy="523.504" r="1.05" fill-opacity=".46"/><circle cx="677.647" cy="501.399" r="1.05" fill-opacity=".46"/><circle cx="698.547" cy="515.003" r="1.05" fill-opacity=".46"/><circle cx="711.094" cy="492.898" r="1.05" fill-opacity=".46"/><circle cx="731.994" cy="506.502" r="1.05" fill-opacity=".46"/><circle cx="752.894" cy="520.106" r="1.05" fill-opacity=".46"/><circle cx="744.541" cy="484.397" r="1.05" fill-opacity=".46"/><circle cx="765.441" cy="498.002" r="1.05" fill-opacity=".46"/><circle cx="786.341" cy="511.606" r="1.05" fill-opacity=".46"/><circle cx="807.241" cy="525.21" r="1.05" fill-opacity=".46"/><circle cx="777.988" cy="475.897" r="1.05" fill-opacity=".46"/><circle cx="798.888" cy="489.501" r="1.05" fill-opacity=".46"/><circle cx="819.788" cy="503.105" r="1.05" fill-opacity=".46"/><circle cx="840.688" cy="516.709" r="1.05" fill-opacity=".46"/><circle cx="811.435" cy="467.396" r="1.05" fill-opacity=".46"/><circle cx="832.335" cy="481" r="1.05" fill-opacity=".46"/><circle cx="853.235" cy="494.604" r="1.05" fill-opacity=".46"/><circle cx="874.135" cy="508.208" r="1.05" fill-opacity=".46"/><circle cx="895.035" cy="521.812" r="1.05" fill-opacity=".46"/><circle cx="844.882" cy="458.895" r="1.05" fill-opacity=".46"/><circle cx="865.782" cy="472.499" r="1.05" fill-opacity=".46"/><circle cx="886.682" cy="486.103" r="1.05" fill-opacity=".46"/><circle cx="907.582" cy="499.707" r="1.05" fill-opacity=".46"/><circle cx="928.482" cy="513.312" r="1.05" fill-opacity=".46"/><circle cx="949.382" cy="526.916" r="1.05" fill-opacity=".46"/><circle cx="878.329" cy="450.394" r="1.05" fill-opacity=".46"/><circle cx="899.229" cy="463.998" r="1.05" fill-opacity=".46"/><circle cx="920.129" cy="477.602" r="1.05" fill-opacity=".46"/><circle cx="941.029" cy="491.207" r="1.05" fill-opacity=".46"/><circle cx="961.929" cy="504.811" r="1.05" fill-opacity=".46"/><circle cx="982.829" cy="518.415" r="1.05" fill-opacity=".46"/><circle cx="911.776" cy="441.893" r="1.05" fill-opacity=".46"/><circle cx="932.676" cy="455.498" r="1.05" fill-opacity=".46"/><circle cx="953.576" cy="469.102" r="1.05" fill-opacity=".46"/><circle cx="974.476" cy="482.706" r="1.05" fill-opacity=".46"/><circle cx="995.376" cy="496.31" r="1.05" fill-opacity=".46"/><circle cx="1016.276" cy="509.914" r="1.05" fill-opacity=".46"/><circle cx="1037.176" cy="523.518" r="1.05" fill-opacity=".46"/><circle cx="945.223" cy="433.393" r="1.05" fill-opacity=".46"/><circle cx="966.123" cy="446.997" r="1.05" fill-opacity=".46"/><circle cx="987.023" cy="460.601" r="1.05" fill-opacity=".46"/><circle cx="1007.923" cy="474.205" r="1.05" fill-opacity=".46"/><circle cx="1028.823" cy="487.809" r="1.05" fill-opacity=".46"/><circle cx="1049.723" cy="501.413" r="1.05" fill-opacity=".46"/><circle cx="1070.623" cy="515.017" r="1.05" fill-opacity=".46"/><circle cx="978.67" cy="424.892" r="1.05" fill-opacity=".46"/><circle cx="999.57" cy="438.496" r="1.05" fill-opacity=".46"/><circle cx="1020.47" cy="452.1" r="1.05" fill-opacity=".46"/><circle cx="1041.37" cy="465.704" r="1.05" fill-opacity=".46"/><circle cx="1062.27" cy="479.308" r="1.05" fill-opacity=".46"/><circle cx="1083.17" cy="492.912" r="1.05" fill-opacity=".46"/><circle cx="1104.07" cy="506.517" r="1.05" fill-opacity=".46"/><circle cx="1124.97" cy="520.121" r="1.05" fill-opacity=".46"/><circle cx="1012.117" cy="416.391" r="1.05" fill-opacity=".46"/><circle cx="1033.017" cy="429.995" r="1.05" fill-opacity=".46"/><circle cx="1053.917" cy="443.599" r="1.05" fill-opacity=".46"/><circle cx="1074.817" cy="457.203" r="1.05" fill-opacity=".46"/><circle cx="1095.717" cy="470.808" r="1.05" fill-opacity=".46"/><circle cx="1116.617" cy="484.412" r="1.05" fill-opacity=".46"/><circle cx="1137.517" cy="498.016" r="1.05" fill-opacity=".46"/><circle cx="1158.417" cy="511.62" r="1.05" fill-opacity=".46"/><circle cx="1179.317" cy="525.224" r="1.05" fill-opacity=".46"/><circle cx="1045.564" cy="407.89" r="1.05" fill-opacity=".46"/><circle cx="1066.464" cy="421.494" r="1.05" fill-opacity=".46"/><circle cx="1087.364" cy="435.098" r="1.05" fill-opacity=".46"/><circle cx="1108.264" cy="448.703" r="1.05" fill-opacity=".46"/><circle cx="1129.164" cy="462.307" r="1.05" fill-opacity=".46"/><circle cx="1150.064" cy="475.911" r="1.05" fill-opacity=".46"/><circle cx="1170.964" cy="489.515" r="1.05" fill-opacity=".46"/><circle cx="1191.864" cy="503.119" r="1.05" fill-opacity=".46"/><circle cx="1212.764" cy="516.723" r="1.05" fill-opacity=".46"/><circle cx="1079.011" cy="399.389" r="1.05" fill-opacity=".46"/><circle cx="1099.911" cy="412.994" r="1.05" fill-opacity=".46"/><circle cx="1120.811" cy="426.598" r="1.05" fill-opacity=".46"/><circle cx="1141.711" cy="440.202" r="1.05" fill-opacity=".46"/><circle cx="1162.611" cy="453.806" r="1.05" fill-opacity=".46"/><circle cx="1183.511" cy="467.41" r="1.05" fill-opacity=".46"/><circle cx="1204.411" cy="481.014" r="1.05" fill-opacity=".46"/><circle cx="1225.311" cy="494.618" r="1.05" fill-opacity=".46"/><circle cx="1246.211" cy="508.222" r="1.05" fill-opacity=".46"/><circle cx="1267.111" cy="521.827" r="1.05" fill-opacity=".46"/><circle cx="1112.458" cy="390.889" r="1.05" fill-opacity=".46"/><circle cx="1133.358" cy="404.493" r="1.05" fill-opacity=".46"/><circle cx="1154.258" cy="418.097" r="1.05" fill-opacity=".46"/><circle cx="1175.158" cy="431.701" r="1.05" fill-opacity=".46"/><circle cx="1196.058" cy="445.305" r="1.05" fill-opacity=".46"/><circle cx="1216.958" cy="458.909" r="1.05" fill-opacity=".46"/><circle cx="1237.858" cy="472.513" r="1.05" fill-opacity=".46"/><circle cx="1258.758" cy="486.117" r="1.05" fill-opacity=".46"/><circle cx="1279.658" cy="499.722" r="1.05" fill-opacity=".46"/><circle cx="1145.905" cy="382.388" r="1.05" fill-opacity=".46"/><circle cx="1166.805" cy="395.992" r="1.05" fill-opacity=".46"/><circle cx="1187.705" cy="409.596" r="1.05" fill-opacity=".46"/><circle cx="1208.605" cy="423.2" r="1.05" fill-opacity=".46"/><circle cx="1229.505" cy="436.804" r="1.05" fill-opacity=".46"/><circle cx="1250.405" cy="450.408" r="1.05" fill-opacity=".46"/><circle cx="1271.305" cy="464.013" r="1.05" fill-opacity=".46"/><circle cx="1179.352" cy="373.887" r="1.05" fill-opacity=".46"/><circle cx="1200.252" cy="387.491" r="1.05" fill-opacity=".46"/><circle cx="1221.152" cy="401.095" r="1.05" fill-opacity=".46"/><circle cx="1242.052" cy="414.699" r="1.05" fill-opacity=".46"/><circle cx="1262.952" cy="428.303" r="1.05" fill-opacity=".46"/><circle cx="1283.852" cy="441.908" r="1.05" fill-opacity=".46"/><circle cx="1212.799" cy="365.386" r="1.05" fill-opacity=".46"/><circle cx="1233.699" cy="378.99" r="1.05" fill-opacity=".46"/><circle cx="1254.599" cy="392.594" r="1.05" fill-opacity=".46"/><circle cx="1275.499" cy="406.199" r="1.05" fill-opacity=".46"/><circle cx="1246.246" cy="356.885" r="1.05" fill-opacity=".46"/><circle cx="1267.146" cy="370.49" r="1.05" fill-opacity=".46"/><circle cx="1279.693" cy="348.385" r="1.05" fill-opacity=".46"/></g><g class="plane plane-screen"><g transform="matrix(0.984 -0.25 0 1.06 686 198)" filter="url(#hsoft)" opacity=".75"><rect width="420" height="262" rx="20" fill="url(#hlit)"/></g><g transform="matrix(0.984 -0.25 0 1.06 686 198)"><rect x="191" y="265" width="38" height="42" fill="#DCE4FF"/><rect x="130" y="302" width="160" height="18" rx="9" fill="#DCE4FF"/><rect width="420" height="262" rx="20" fill="url(#hlit)"/><g clip-path="url(#hscreen)"><rect y="225" width="420" height="37" fill="#0A0F2C" fill-opacity=".30"/><rect x="147.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.36"/><rect x="166.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.36"/><rect x="185.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.36"/><rect x="204.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.96"/><rect x="207" y="249.4" width="6" height="1.7" rx=".85" fill="#fff" fill-opacity=".9"/><rect x="223.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.96"/><rect x="226" y="249.4" width="6" height="1.7" rx=".85" fill="#fff" fill-opacity=".9"/><rect x="242.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.36"/><rect x="261.5" y="235.5" width="11" height="11" rx="3" fill="#fff" fill-opacity="0.36"/></g><text class="num" x="17" y="27" fill="#fff" fill-opacity=".86">01</text><g clip-path="url(#hscreen)"><rect x="43" y="39" width="150" height="104" rx="6" fill="#0A0F2C" fill-opacity=".22" filter="url(#hlift)"/></g><rect class="proj" vector-effect="non-scaling-stroke" x="176" y="84" width="204" height="136" rx="15" fill="#fff" fill-opacity=".08"/><rect width="420" height="262" rx="20" fill="none" stroke="#DCE4FF" stroke-width="10"/></g></g><g class="lines lines-back"><line class="proj" x1="863.459" y1="246.569" x2="891.736" y2="264.975"/><line class="proj" x1="1055.498" y1="197.761" x2="1083.774" y2="216.167"/><line class="proj" x1="863.459" y1="381.378" x2="891.736" y2="399.784"/><line class="proj" x1="1055.498" y1="332.571" x2="1083.774" y2="350.976"/></g><g class="plane plane-windows"><g transform="matrix(0.984 -0.25 0 1.06 714.276 216.406)"><rect x="30" y="26" width="150" height="104" rx="6" fill="#fff" fill-opacity=".25"/><rect x="30" y="26" width="150" height="22" rx="6" fill="#fff" fill-opacity=".10"/><rect x="30" y="26" width="150" height="104" rx="6" fill="none" stroke="#fff" stroke-opacity=".78" stroke-width="1.25" vector-effect="non-scaling-stroke"/><line x1="30" y1="48" x2="180" y2="48" stroke="#fff" stroke-opacity=".34" stroke-width="1" vector-effect="non-scaling-stroke"/><text class="num" x="40" y="40.6" fill="#fff" fill-opacity=".9">02</text><g stroke="#fff" stroke-opacity=".86" stroke-width="1.15" stroke-linecap="round" fill="none"><line x1="126" y1="37" x2="133" y2="37"/><rect x="142.5" y="33.5" width="7" height="7" rx=".8"/><line x1="159" y1="33.5" x2="166" y2="40.5"/><line x1="166" y1="33.5" x2="159" y2="40.5"/></g><rect x="43" y="65" width="74" height="6" rx="3" fill="#fff" fill-opacity=".32"/><rect x="43" y="82" width="112" height="6" rx="3" fill="#fff" fill-opacity=".32"/><rect x="43" y="99" width="92" height="6" rx="3" fill="#fff" fill-opacity=".32"/></g></g><g class="lines lines-front"><line class="proj" x1="891.736" y1="264.975" x2="995.621" y2="332.595"/><line class="proj" x1="1083.774" y1="216.167" x2="1187.66" y2="283.787"/><line class="proj" x1="891.736" y1="399.784" x2="995.621" y2="467.405"/><line class="proj" x1="1083.774" y1="350.976" x2="1187.66" y2="418.597"/></g><g class="plane plane-mac"><g transform="translate(9 15)" filter="url(#hshade)" opacity=".5"><g transform="matrix(0.984 -0.25 0 1.06 818.162 284.026)"><rect x="176" y="84" width="204" height="136" rx="15" fill="#04071A"/></g></g><g filter="url(#hhalo)" opacity=".5"><g transform="matrix(0.984 -0.25 0 1.06 818.162 284.026)"><rect x="176" y="84" width="204" height="136" rx="15" fill="#BCCBFF"/></g></g><g transform="matrix(0.984 -0.25 0 1.06 818.162 284.026)"><rect x="176" y="84" width="204" height="136" rx="15" fill="url(#hpane)"/><g clip-path="url(#hmac)"><rect x="176" y="84" width="56" height="136" fill="#ECEFFC"/></g><circle cx="193" cy="101" r="4.8" fill="#5840C4"/><circle cx="208" cy="101" r="4.8" fill="#5840C4"/><circle cx="223" cy="101" r="4.8" fill="#5840C4"/><rect x="188" y="124" width="30" height="5" rx="2.5" fill="#C6CDF1"/><rect x="188" y="139" width="24" height="5" rx="2.5" fill="#C6CDF1"/><rect x="188" y="154" width="32" height="5" rx="2.5" fill="#C6CDF1"/><rect x="188" y="169" width="22" height="5" rx="2.5" fill="#C6CDF1"/><rect x="188" y="184" width="28" height="5" rx="2.5" fill="#C6CDF1"/><rect x="252" y="122" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="255" y="150" width="22" height="4" rx="2" fill="#D3D9F4"/><rect x="294" y="122" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="297" y="150" width="22" height="4" rx="2" fill="#D3D9F4"/><rect x="336" y="122" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="339" y="150" width="22" height="4" rx="2" fill="#D3D9F4"/><rect x="252" y="168" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="255" y="196" width="22" height="4" rx="2" fill="#D3D9F4"/><rect x="294" y="168" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="297" y="196" width="22" height="4" rx="2" fill="#D3D9F4"/><rect x="336" y="168" width="28" height="22" rx="5" fill="url(#hchip)"/><rect x="339" y="196" width="22" height="4" rx="2" fill="#D3D9F4"/><text class="num" x="367" y="104.6" text-anchor="end" fill="#5840C4" fill-opacity=".82">03</text></g></g></svg>
+      <ol class="hero-legend" aria-hidden="true">
+        <li><b>01</b>your PC&#8217;s screen</li>
+        <li><b>02</b>a window of Windows</li>
+        <li><b>03</b>a window of macOS</li>
+      </ol>
+    </div>
+  </div>
+  <div class="facts">
+    <div class="wrap">
+      <ul>
+        <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg><div><strong>macOS 27</strong>Setup downloads it from Apple. Tested with 27.2.1.</div></li>
+        <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="11" rx="2"/><circle cx="9" cy="11.5" r="3"/><path d="M15 9.5h3.5M15 13.5h3.5M5.5 17v2.5M9 17v2.5M12.5 17v2.5"/></svg><div><strong>Metal 3 on your graphics card</strong>NVIDIA, AMD and Intel, with HDR and Display P3</div></li>
+        <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.8"/><path d="M10.5 5.2h3"/><path d="M11 18.5h2"/></svg><div><strong>Xcode 27 and your iPhone</strong>Apps built, run and debugged on a device by USB</div></li>
+        <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.5 13.5H11l-1 8 8.5-11H12Z"/></svg><div><strong>One installer</strong>About 15 minutes after the download of macOS</div></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="coherence" aria-labelledby="coherence-title">
+  <div class="wrap split">
+    <div class="showcase-copy reveal">
+      <p class="eyebrow"><span class="n">01</span>Coherence</p>
+      <h2 id="coherence-title">Mac apps beside your Windows programs</h2>
+      <p class="mt-s">In Coherence, each window of macOS becomes a window of Windows. Safari, Finder, Xcode and the others sit on the Windows desktop with their own taskbar buttons and icons, macOS&#8217;s rounded corners and shadows, and macOS&#8217;s menu bar at the top of the screen while one of them is in front.</p>
+      <ul class="ticks">
+        <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3Z"/><path d="M12 14v7"/></svg></span><div><strong>Mac apps on the taskbar</strong><span>Pin one, and its button opens the app. Where the VM is off, it starts first.</span></div></li>
+        <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/></svg></span><div><strong>The shortcuts you know</strong><span><kbd>Ctrl+C</kbd>, <kbd>Ctrl+V</kbd>, <kbd>Alt+F4</kbd> and the others reach macOS as the Mac&#8217;s own. The Windows key is Command.</span></div></li>
+        <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4"/><path d="M13 3v5h5V11"/><path d="m13.5 13.5 7.5 2.7-3.2 1.4-1.4 3.2Z"/></svg></span><div><strong>Drag and drop, both ways</strong><span>Files, folders and text between Explorer and any Mac app.</span></div></li>
+        <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span><div><strong>Notifications in Windows</strong><span>macOS&#8217;s notifications in Windows&#8217; notification center, with their buttons.</span></div></li>
+        <li><span class="tick"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span><div><strong>Open with a Mac app</strong><span>Explorer&#8217;s <b>Open with</b> lists the Mac apps you add, and the Start menu gets a shortcut for each.</span></div></li>
+      </ul>
+      <div class="actions"><a class="btn btn--outline" href="features.html#coherence">More about Coherence<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a></div>
+    </div>
+    <div class="reveal"><figure class="shot frame"><a href="assets/img/shots/coherence-1600.jpg" data-zoom><picture><source type="image/avif" srcset="assets/img/shots/coherence-1600.avif 1600w, assets/img/shots/coherence-960.avif 960w" sizes="(min-width: 62rem) 46vw, 100vw"><source type="image/webp" srcset="assets/img/shots/coherence-1600.webp 1600w, assets/img/shots/coherence-960.webp 960w" sizes="(min-width: 62rem) 46vw, 100vw"><img src="assets/img/shots/coherence-960.jpg" srcset="assets/img/shots/coherence-1600.jpg 1600w, assets/img/shots/coherence-960.jpg 960w" sizes="(min-width: 62rem) 46vw, 100vw" width="1600" height="899" alt="Xcode running MyApp, a SwiftUI app, in Coherence: two windows of macOS on the Windows desktop, each with its own taskbar button, and macOS's menu bar at the top" loading="lazy" decoding="async"></picture></a><figcaption>Xcode and the app it runs, MyApp, in Coherence on the Windows desktop, each with its own taskbar button.</figcaption></figure></div>
+  </div>
+</section>
+
+<section class="section section--soft" aria-labelledby="uses-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">02</span>What you can do with it</p>
+      <h2 id="uses-title">A Mac for the work a Windows PC can&#8217;t do</h2>
+      <p>vMac-M runs the macOS that Apple makes for its own processors, on a PC with an Intel or AMD processor.</p>
+    </div>
+    <ul class="use-list reveal">
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.8"/><path d="M10.5 5.2h3"/><path d="M11 18.5h2"/></svg><span>Write apps in Xcode 27 and run them on an iPhone or iPad connected by USB</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></svg><span>Build, test and debug Swift and Objective-C apps in Visual Studio, VS Code, Rider and other JetBrains IDEs, with Xcode doing the work</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18 13.5 13.5 0 0 1 0-18Z"/></svg><span>Test websites in Safari, next to the browsers of Windows</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg><span>Open files of Windows in Mac apps, files of macOS in programs of Windows, and drag files between the two</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8 12 3.5 21 8v8L12 20.5 3 16Z"/><path d="m3 8 9 4.5L21 8"/><path d="M12 12.5v8"/></svg><span>Use Homebrew and the Mac&#8217;s command line tools, and Docker through Docker Desktop on Windows</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v14"/><circle cx="12" cy="19.2" r="1.6"/><path d="M12 13.5 7.5 11V8.3"/><path d="M12 15.5l4.5-2.5V10.3"/><path d="M10.4 5.3 12 3.5l1.6 1.8"/><rect x="6.3" y="6.1" width="2.4" height="2.4" rx=".4"/><circle cx="16.5" cy="9.1" r="1.2"/></svg><span>Use your PC&#8217;s USB devices in macOS: drives, cameras, game controllers, disc drives, boards such as the Raspberry Pi Pico</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m7 9 3 3-3 3"/><path d="M12.5 15H17"/></svg><span>Use an Android phone with <code>adb</code> and Android Studio in macOS</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 6h3a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H7"/><path d="M13 12h4"/></svg><span>Run builds and tests for GitHub Actions, GitLab and other CI systems, each job in a VM of its own</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><circle cx="6.2" cy="6.8" r=".85" fill="currentColor" stroke="none"/><circle cx="8.8" cy="6.8" r=".85" fill="currentColor" stroke="none"/><circle cx="11.4" cy="6.8" r=".85" fill="currentColor" stroke="none"/></svg><span>Open a single Mac app, such as Xcode or the Simulator, from the Start menu while the VM runs with no window</span></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3Q13 11 21 12 13 13 12 21 11 13 3 12 11 11 12 3Z"/></svg><span>Try out macOS and its programs</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="features-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">03</span>Features</p>
+      <h2 id="features-title">A complete Mac, made to work with Windows</h2>
+      <p>Every feature works from the Control Center, and from <code>vmacmctl</code> in any terminal.</p>
+    </div>
+    <div class="grid grid--4">
+      <a class="card reveal" href="features.html#graphics">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="11" rx="2"/><circle cx="9" cy="11.5" r="3"/><path d="M15 9.5h3.5M15 13.5h3.5M5.5 17v2.5M9 17v2.5M12.5 17v2.5"/></svg></span>
+        <h3>Your graphics card draws macOS</h3>
+        <p>Metal 3 on NVIDIA, AMD and Intel graphics cards. Ray tracing and mesh shaders where the card has them, HDR and Display P3, G-SYNC and FreeSync in full screen, up to four displays.</p>
+        <span class="more">Graphics<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="features.html#video">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.2v5.6l4.8-2.8Z"/></svg></span>
+        <h3>Video on the GPU</h3>
+        <p>Your graphics adapter decodes and encodes H.264, HEVC and AV1 for macOS. A GeForce RTX 4080 SUPER encodes 1920x1080 H.264 at 165 pictures a second, where the emulated processor makes 10.</p>
+        <span class="more">Video<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="features.html#sharing">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="17" rx="2"/><path d="M9 4.5v-1a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1"/><path d="M9 11h6M9 15h4"/></svg></span>
+        <h3>Shared with Windows</h3>
+        <p>Copy and paste, folders of Windows in Finder, drag and drop, Mac apps in Explorer&#8217;s Open with, and Docker Desktop for macOS&#8217;s <code>docker</code>.</p>
+        <span class="more">Sharing<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="features.html#devices">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v14"/><circle cx="12" cy="19.2" r="1.6"/><path d="M12 13.5 7.5 11V8.3"/><path d="M12 15.5l4.5-2.5V10.3"/><path d="M10.4 5.3 12 3.5l1.6 1.8"/><rect x="6.3" y="6.1" width="2.4" height="2.4" rx=".4"/><circle cx="16.5" cy="9.1" r="1.2"/></svg></span>
+        <h3>Your PC&#8217;s devices</h3>
+        <p>iPhones, iPads and Android phones, USB drives, cameras, game controllers and disc drives, drives of the PC as macOS&#8217;s own disks, and smart cards.</p>
+        <span class="more">Devices<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="features.html#vms">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg></span>
+        <h3>Many Macs, kept safe</h3>
+        <p>Linked clones in seconds, templates, snapshots, a rollback mode that forgets each run, archives, and backups that File History keeps.</p>
+        <span class="more">Managing VMs<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="features.html#tools">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span>
+        <h3>A Control Center and tools</h3>
+        <p>Start and arrange your VMs from the Control Center or the taskbar. Disk cleanup, free memory, media download and conversion, and a check of the whole installation.</p>
+        <span class="more">Tools<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="ci.html#service">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h.01M11 16.5h.01"/></svg></span>
+        <h3>Runs with no window</h3>
+        <p>vMac-M&#8217;s Windows service starts VMs before anyone signs in. A display nobody looks at rests at one picture a second, which leaves the processors and the graphics card free for the work in macOS.</p>
+        <span class="more">Service<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+      <a class="card reveal" href="developers.html#command-line">
+        <span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m7 9 3 3-3 3"/><path d="M12.5 15H17"/></svg></span>
+        <h3>A command for everything</h3>
+        <p><code>vmacmctl</code> and <code>vmacmsrvctl</code> in PowerShell, the Command Prompt and WSL, with Tab completion, and a PowerShell module with 105 cmdlets.</p>
+        <span class="more">Command line<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="section section--ink" aria-labelledby="how-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">04</span>How it works</p>
+      <h2 id="how-title">A Mac made of software</h2>
+      <p>vMac-M contains no part of macOS. Setup downloads macOS from Apple, installs it in a virtual machine, and puts vMac-M&#8217;s tools into it.</p>
+    </div>
+    <div class="stack-diagram reveal">
+      <div class="layer layer--mac">
+        <div class="layer-name"><span class="badge"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg></span><div><strong>macOS 27</strong><small>from Apple</small></div></div>
+        <ul class="layer-parts">
+          <li><b>vMac-M Agent</b>clipboard, windows for Coherence, notifications, drag and drop</li>
+          <li><b>vMac-M Windows</b>a picture of each macOS window, whole and with its shadow</li>
+          <li><b>vMac-M Shared Folders</b>folders of Windows under <code>/Volumes</code></li>
+          <li><b>vMac-M Docker</b>macOS&#8217;s <code>docker</code> command to Docker Desktop</li>
+        </ul>
+      </div>
+      <div class="layer layer--vm">
+        <div class="layer-name"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg></span><div><strong>The virtual Mac</strong><small>QEMU, Reims, Ambrosia</small></div></div>
+        <ul class="layer-parts">
+          <li><b>QEMU</b>emulates the Apple processor; vMac-M changes it in 35 places</li>
+          <li><b>Reims</b>the VM&#8217;s graphics card, drawing with yours through Vulkan</li>
+          <li><b>metal2vulkan</b>translates Metal&#8217;s shaders for your graphics card</li>
+          <li><b>Ambrosia</b>the firmware that starts macOS</li>
+        </ul>
+      </div>
+      <div class="layer">
+        <div class="layer-name"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/><circle cx="6.2" cy="6.8" r=".85" fill="currentColor" stroke="none"/><circle cx="8.8" cy="6.8" r=".85" fill="currentColor" stroke="none"/><circle cx="11.4" cy="6.8" r=".85" fill="currentColor" stroke="none"/></svg></span><div><strong>vMac-M on Windows</strong><small>Windows 11 or 10</small></div></div>
+        <ul class="layer-parts">
+          <li><b>Control Center</b>starts and manages VMs, Coherence and the clipboard</li>
+          <li><b>vmacmctl, vmacmsrvctl</b>every feature from a terminal</li>
+          <li><b>Windows service</b>VMs before sign-in, CI runners, an HTTP API</li>
+          <li><b>Setup</b>checks the PC, downloads macOS and sets it up</li>
+        </ul>
+      </div>
+      <div class="layer">
+        <div class="layer-name"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13.5" height="10.5" rx="1.5"/><path d="M6.5 18.5h5.5M9.25 14.5v4"/><rect x="18.5" y="4" width="3" height="15.5" rx="1"/><path d="M20 7h.01"/></svg></span><div><strong>Your PC</strong><small>Intel or AMD</small></div></div>
+        <ul class="layer-parts">
+          <li><b>Processor</b>up to 12 cores for macOS, the fast ones first</li>
+          <li><b>Graphics card</b>NVIDIA, AMD or Intel, with its newest driver</li>
+          <li><b>USB devices and drives</b>given to macOS while it runs</li>
+          <li><b>Folders and Docker Desktop</b>shared with macOS</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="speed-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">05</span>Performance</p>
+      <h2 id="speed-title">Measured, change by change</h2>
+      <p>vMac-M changes QEMU in 35 places and Reims in 24. The same VM on the same PC, before and after those changes:</p>
+    </div>
+    <div class="stats stats--4 reveal">
+      <div class="stat"><span class="stat-value">44<small>s</small></span><span class="stat-label">to start macOS until its first screen shows</span><span class="stat-delta">161 s before, <b>3.7 times as fast</b></span></div>
+      <div class="stat"><span class="stat-value">4.6<small>s</small></span><span class="stat-label">to start 3000 small programs</span><span class="stat-delta">74 s before, <b>16 times as fast</b></span></div>
+      <div class="stat"><span class="stat-value">0.32<small>s</small></span><span class="stat-label">to run a JavaScript program</span><span class="stat-delta">1.2 s before, <b>3.8 times as fast</b></span></div>
+      <div class="stat"><span class="stat-value">165</span><span class="stat-label">pictures a second, encoding 1920x1080 H.264 on the graphics card</span><span class="stat-delta">10 on the emulated processor</span></div>
+    </div>
+    <div class="note mt reveal"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6h.01"/></svg><div><p>Measured on an Intel Core i9-13900K with a GeForce RTX 4080 SUPER, in a VM with 12 processors and 16 GB of memory. <em>Before</em> is the QEMU of Reims without vMac-M&#8217;s changes.</p><p>An emulated processor is still much slower than a real one: a program takes a few seconds to open, and games and video editing are too much for it.</p></div></div>
+    <div class="actions mt reveal"><a class="btn btn--outline" href="performance.html">Every measurement<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a></div>
+  </div>
+</section>
+
+<section class="section section--soft" aria-labelledby="dev-title">
+  <div class="wrap split split--even">
+    <div class="showcase-copy reveal">
+      <p class="eyebrow"><span class="n">06</span>Developers</p>
+      <h2 id="dev-title">Xcode on your PC, from the editor you use</h2>
+      <p class="mt-s">vMac-M&#8217;s extensions bring projects of the Mac into Visual Studio, Visual Studio Code and the JetBrains IDEs. Xcode in the VM builds them, its debugger runs them on the Mac, in the Simulator or on your iPhone, and errors point at your files on Windows.</p>
+      <ul class="chips mt editors" aria-label="Editors and tools">
+        <li>Visual Studio 2022 and 2026</li>
+        <li>Visual Studio Code</li>
+        <li>Rider</li>
+        <li>IntelliJ IDEA</li>
+        <li>Android Studio</li>
+        <li>PowerShell</li>
+        <li>WSL</li>
+        <li>GitHub Actions</li>
+        <li>GitLab</li>
+      </ul>
+      <div class="actions"><a class="btn btn--outline" href="developers.html">For developers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a><a class="btn btn--outline" href="ci.html">Build agents and CI<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a></div>
+    </div>
+    <div class="term-stack reveal">
+<div class="code"><div class="code-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-lang">PowerShell</span><button class="copy" type="button" aria-label="Copy the PowerShell code"><svg class="icon icon-copy" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg><svg class="icon icon-check" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span class="copy-label">Copy</span></button></div><pre><code><span class="tok-cmd">vmacmctl</span> start macos <span class="tok-opt">--view</span> headless
+<span class="tok-cmd">vmacmctl</span> exec macos <span class="tok-str">'sw_vers'</span>
+<span class="tok-cmd">vmacmctl</span> xcode-build C:\Projects\MyApp
+<span class="tok-cmd">vmacmctl</span> xcode-test C:\Projects\MyApp <span class="tok-opt">--junit</span> junit.xml
+<span class="tok-cmd">vmacmctl</span> run-job xcode-27 <span class="tok-opt">--script</span> build.sh
+<span class="tok-cmd">vmacmctl</span> launch-app macos Xcode</code></pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="install-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">07</span>Install</p>
+      <h2 id="install-title">Three steps to macOS</h2>
+      <p>Setup checks your PC first and says what it lacks.</p>
+    </div>
+    <ol class="steps steps--row reveal">
+      <li><div><h3>Download</h3><p>Get <code>vMac-M-Setup.exe</code>, 44 MB. It holds all of vMac-M&#8217;s programs.</p></div></li>
+      <li><div><h3>Run Setup</h3><p>It asks where macOS goes, downloads macOS from Apple (23.8&nbsp;GB) and sets it up in about 15 minutes after the download.</p></div></li>
+      <li><div><h3>Set up macOS</h3><p>macOS opens in its own window. Go through its setup and skip the sign-in to an Apple Account, which doesn&#8217;t work in a VM on a PC.</p></div></li>
+    </ol>
+    <div class="grid grid--2 mt-l">
+      <div class="card card--flat reveal">
+        <div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13.5" height="10.5" rx="1.5"/><path d="M6.5 18.5h5.5M9.25 14.5v4"/><rect x="18.5" y="4" width="3" height="15.5" rx="1"/><path d="M20 7h.01"/></svg></span><h3>What you need</h3></div>
+        <ul>
+          <li>Windows 11, or Windows 10 version 2004 or later</li>
+          <li>An Intel or AMD processor: fast cores matter most</li>
+          <li>16 GB of memory, better 32 GB</li>
+          <li>An SSD with 100 GB of free space</li>
+          <li>A graphics card from NVIDIA, AMD or Intel with its newest driver</li>
+        </ul>
+        <a class="more" href="download.html#requirements">Requirements in detail<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a>
+      </div>
+      <div class="card card--flat reveal">
+        <div class="card-head"><span class="badge badge--soft"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6Z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg></span><h3>What Setup does</h3></div>
+        <ul>
+          <li>Picks the best drive, an SSD with 100 GB free, and lets you choose another</li>
+          <li>Gives macOS as many processors and as much memory as suit your PC</li>
+          <li>Puts vMac-M into the Start menu and the PATH, or changes nothing in Windows with <b>Portable</b></li>
+          <li>Goes on where it stopped when you run it again</li>
+          <li>Removes vMac-M again under <b>Installed apps</b></li>
+        </ul>
+        <a class="more" href="download.html#install">The installation<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section section--soft" aria-labelledby="limits-title">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <p class="eyebrow"><span class="n">08</span>Good to know</p>
+      <h2 id="limits-title">What a VM on a PC can&#8217;t do</h2>
+      <p>These limits come from macOS and from the PC&#8217;s hardware.</p>
+    </div>
+    <ul class="limits reveal">
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg><div><strong>Apple Account, App Store, iCloud, iMessage, FaceTime</strong>Apple gives a virtual Mac the identity for these only on a real Mac.</div></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg><div><strong>Wi-Fi, Bluetooth, AirDrop, AirPlay, Handoff</strong>macOS has drivers for Apple&#8217;s chips only. It uses your PC&#8217;s internet connection as Ethernet.</div></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg><div><strong>Updates of macOS</strong>macOS can&#8217;t update itself in the VM. Set up a newer macOS next to the old one.</div></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg><div><strong>VMs inside macOS</strong>Docker runs through Docker Desktop on Windows instead. The Simulators run, slowly.</div></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><div><strong>Speed of an emulated processor</strong>Programs take seconds to open. Games and video editing are too much for it.</div></li>
+      <li><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg><div><strong>Sleep</strong>The VM can&#8217;t wake up, so the installation turns sleep off.</div></li>
+    </ul>
+    <div class="actions mt reveal"><a class="btn btn--outline" href="features.html#works">What works and what doesn&#8217;t<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a></div>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="faq-title">
+  <div class="wrap wrap--text">
+    <div class="section-head section-head--center reveal">
+      <p class="eyebrow"><span class="n">09</span>Questions</p>
+      <h2 id="faq-title">Asked often</h2>
+    </div>
+    <div class="faq reveal">
+      <details>
+        <summary>Is vMac-M free?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+        <div class="answer"><p>Yes. vMac-M is free software under the GNU General Public License, version 2 or later. You can use it, read its source code, change it and pass it on. There is no account and no paid edition.</p></div>
+      </details>
+      <details>
+        <summary>Do I need a Mac or an Apple Account?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+        <div class="answer"><p>No. Setup downloads macOS from Apple without an account. Inside the VM, the sign-in to an Apple Account doesn&#8217;t work, so skip it during macOS&#8217;s setup. Xcode downloads in Safari from Apple&#8217;s developer website.</p></div>
+      </details>
+      <details>
+        <summary>Which macOS does it run?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+        <div class="answer"><p>vMac-M was tested with macOS 27.2.1, which Setup downloads from Apple (23.8 GB). It also takes an IPSW file you have, or the newest one Apple offers. Another version may need changes.</p></div>
+      </details>
+      <details>
+        <summary>How fast is macOS in vMac-M?<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></summary>
+        <div class="answer"><p>Slower than a real Mac, and quick enough for Xcode, Safari and everyday apps. macOS starts in under a minute, Safari opens in about 5 seconds, and a program takes longest the first time it runs after a start. Games and video editing are too much for an emulated processor.</p></div>
+      </details>
+    </div>
+    <div class="actions actions--center mt reveal"><a class="btn btn--outline" href="faq.html">All questions and answers<svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></a></div>
+  </div>
+</section>
+
+<section class="section section--tight" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="cta reveal">
+      <h2 id="cta-title">macOS, <span class="serif">one installer away</span></h2>
+      <p>Free and open source. Setup brings everything else, and tells you first whether your PC can run it.</p>
+      <div class="actions">
+        <a class="btn btn--primary btn--large" href="https://github.com/SvenGDK/vMac-M/releases/latest/download/vMac-M-Setup.exe"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7 10.5 5 5 5-5"/><path d="M5 20.5h14"/></svg>Download vMac-M</a>
+        <a class="btn btn--ghost btn--large" href="download.html">Requirements and options</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<div class="footer-grid">
+<div class="footer-brand"><a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false" width="32" height="32"><defs><linearGradient id="foot-tile" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="984"><stop offset="0" stop-color="#4A90E2"/><stop offset="1" stop-color="#5840C4"/></linearGradient></defs><rect x="40" y="40" width="944" height="944" rx="210" fill="url(#foot-tile)"/><rect x="190" y="220" width="644" height="440" rx="46" fill="#fff" fill-opacity=".2745"/><rect x="268" y="298" width="290" height="210" rx="26" fill="#fff" fill-opacity=".588"/><rect x="190" y="220" width="644" height="440" rx="46" fill="none" stroke="#fff" stroke-width="34"/><rect x="462" y="676" width="100" height="92" rx="14" fill="#fff"/><rect x="340" y="760" width="344" height="52" rx="26" fill="#fff"/><rect x="446" y="380" width="312" height="214" rx="26" fill="#fff"/><circle cx="486" cy="416" r="12" fill="#5840C4"/><circle cx="526" cy="416" r="12" fill="#5840C4"/><circle cx="566" cy="416" r="12" fill="#5840C4"/></svg><span>vMac-M</span></a>
+<p>macOS on your Windows PC: in a window, or each Mac app in a window of its own. Free and open source.</p></div>
+<div><h2>Product</h2><ul><li><a href="features.html">Features</a></li><li><a href="performance.html">Performance</a></li><li><a href="download.html">Download</a></li><li><a href="download.html#requirements">Requirements</a></li></ul></div>
+<div><h2>Developers</h2><ul><li><a href="developers.html">Xcode and the editors</a></li><li><a href="ci.html">Build agents and CI</a></li><li><a href="docs.html">Documentation</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/docs/CLI.md">Command reference</a></li></ul></div>
+<div><h2>Help</h2><ul><li><a href="faq.html">Questions and answers</a></li><li><a href="help.html">Troubleshooting</a></li><li><a href="https://github.com/SvenGDK/vMac-M/issues">Report a problem</a></li></ul></div>
+<div><h2>Project</h2><ul><li><a href="open-source.html">Open source</a></li><li><a href="https://github.com/SvenGDK/vMac-M">Source code on GitHub</a></li><li><a href="https://github.com/SvenGDK/vMac-M/releases">Releases</a></li><li><a href="https://github.com/SvenGDK/vMac-M/blob/main/LICENSE">License</a></li></ul></div>
+</div>
+<div class="footer-legal">
+<p>vMac-M is free software under the GNU General Public License, version 2 or later. Copyright &copy; 2026 SvenGDK.</p>
+<p>Apple, Mac, macOS, iPhone, iPad, Xcode, Metal and Safari are trademarks of Apple Inc. Windows and Visual Studio are trademarks of the Microsoft group of companies. Other names belong to their owners. vMac-M is an independent project, not affiliated with or endorsed by Apple or Microsoft, and contains no part of macOS.</p>
+<p>This site sets no cookies, has no analytics, and loads nothing from other sites. GitHub Pages hosts it.</p>
+</div>
+</div>
+</footer>
+<a class="to-top" href="#top" aria-label="Back to the top"><svg class="icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg></a>
+</body>
+</html>

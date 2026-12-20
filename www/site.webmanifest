@@ -1,0 +1,37 @@
+{
+  "name": "vMac-M",
+  "short_name": "vMac-M",
+  "description": "macOS on your Windows PC. Free and open source.",
+  "id": "./",
+  "start_url": "./",
+  "display": "minimal-ui",
+  "background_color": "#090d2a",
+  "theme_color": "#090d2a",
+  "lang": "en",
+  "icons": [
+    {
+      "src": "assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "assets/icons/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
